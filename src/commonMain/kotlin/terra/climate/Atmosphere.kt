@@ -1,6 +1,8 @@
 package terra.climate
 
 import kotlin.math.*
+import terra.world.TerrainGenerator.Companion.REFERENCE_HEIGHT
+import terra.world.TerrainGenerator.Companion.REFERENCE_WIDTH
 import terra.world.TerrainGenerationSettings
 import terra.world.TerrainNoise
 import terra.world.World
@@ -17,63 +19,109 @@ internal class Atmosphere(private val world: World) {
     private val latitude = DoubleArray(height) { asin(1 - 2.0 * (it + 0.5) / height) }
     private val westExposure = DoubleArray(height) { (1 - cos(4 * latitude[it])) * 0.5 }
     private val eastWind = DoubleArray(height) { 12 * westExposure[it] - 6 }
-    private val elevation = DoubleArray(count) { world.elevationMeters(it % width, it / width) }
+    private val land = BooleanArray(count)
+    private val westMoisture = DoubleArray(width)
+    private val eastMoisture = DoubleArray(width)
+    private val westRain = DoubleArray(width)
+    private val eastRain = DoubleArray(width)
+    private val oceanExposure = DoubleArray(count)
+    private val slopeRain = DoubleArray(count)
+    private val mixingRadius = max(1, (height / REFERENCE_HEIGHT * 4).roundToInt())
+    private val cellSpacing = REFERENCE_WIDTH / width
+    private val inlandDecay = exp(-cellSpacing / 68.0)
+    private val terrainResponse = 1 - exp(-cellSpacing / 2.8)
+    private val elevation = DoubleArray(count)
     private val continentality = DoubleArray(count)
     private val noise = TerrainNoise(TerrainGenerationSettings())
     private val regionalNoise = DoubleArray(count) { i ->
-        noise.periodic((i % width + 0.5) * 283 / width, (i / width + 0.5) * 212 / height,
+        noise.periodic((i % width + 0.5) * REFERENCE_WIDTH / width, (i / width + 0.5) * REFERENCE_HEIGHT / height,
             world.seed + 421, 3, 55.0)
     }
     private val weatherWidth = 64
     private val weatherHeight = 32
     private val weather = DoubleArray(weatherWidth * weatherHeight) {
-        noise.periodic(it % weatherWidth * 283.0 / weatherWidth, it / weatherWidth * 212.0 / weatherHeight,
+        noise.periodic(it % weatherWidth * REFERENCE_WIDTH / weatherWidth, it / weatherWidth * REFERENCE_HEIGHT / weatherHeight,
             world.seed + 951, 3, 18.0)
     }
 
     init { refreshGeography() }
 
     fun refreshGeography() {
-        for (i in 0 until count) elevation[i] = world.elevationMeters(i % width, i / width)
+        for (i in 0 until count) {
+            val x = i % width
+            val y = i / width
+            elevation[i] = world.elevationMeters(x, y)
+            land[i] = world.isLand(x, y)
+        }
         for (y in 0 until height) {
-            val lat = abs(latitude[y]) * 180 / PI
-            val tropics = exp(-(lat / 17).pow(2))
-            val tropicalRain = 1750 * tropics
-            val temperateRain = 850 * exp(-((lat - 52) / 17).pow(2))
-            val exposure = Array(2) { DoubleArray(width) }
-            val uplift = Array(2) { DoubleArray(width) }
-            for (direction in 0..1) {
-                var oceanMoisture = 0.0
-                var previousElevation = 0.0
-                // Two circuits remove the artificial seam at the first longitude.
-                repeat(width * 2) { step ->
-                    val x = if (direction == 0) step % width else width - 1 - step % width
-                    val i = y * width + x
-                    val rise = max(0.0, elevation[i] - previousElevation)
-                    if (!world.isLand(x, y)) oceanMoisture = 1.0
-                    else oceanMoisture *= exp(-2.0 / width - rise / 2500)
-                    exposure[direction][x] = oceanMoisture
-                    uplift[direction][x] = oceanMoisture * rise
-                    previousElevation = elevation[i]
-                }
-            }
+            crossLatitude(y, 1, westMoisture, westRain)
+            crossLatitude(y, -1, eastMoisture, eastRain)
+            val west = westExposure[y]
             for (x in 0 until width) {
                 val i = y * width + x
-                // Blend both ocean exposures, instead of reversing an entire row at a latitude boundary.
-                val west = westExposure[y]
-                val oceanMoisture = exposure[0][x] * west + exposure[1][x] * (1 - west)
-                val rise = uplift[0][x] * west + uplift[1][x] * (1 - west)
+                oceanExposure[i] = westMoisture[x] * west + eastMoisture[x] * (1 - west)
+                slopeRain[i] = westRain[x] * west + eastRain[x] * (1 - west)
+            }
+        }
+        for (y in 0 until height) {
+            val latitudeDegrees = latitude[y] * 180 / PI
+            val sun = sin(latitude[y]).pow(2)
+            for (x in 0 until width) {
+                val i = y * width + x
                 val regional = regionalNoise[i]
-                continentality[i] = 1 - oceanMoisture
-                temperatureC[i] = 29 - 53 * sin(latitude[y]).pow(2) - elevation[i] * 0.006 + regional * 2
-                // Tropical moisture recycling keeps humid interiors; subtropical interiors stay dry.
-                annualRain[i] = ((180 + tropicalRain + temperateRain) *
-                    (0.30 + 0.30 * tropics + (0.70 - 0.30 * tropics) * oceanMoisture) * (1 + regional * 0.35) +
-                    rise * 0.65).coerceIn(40.0, 4000.0)
-                // Annual potential evaporation; cold land stays moist without becoming a desert.
+                // Regional departures keep the climate belts from drawing straight lines across continents.
+                val lat = abs(latitudeDegrees + 13 * regional)
+                val tropical = exp(-(lat / 16).pow(2))
+                val stormTrack = exp(-((lat - 52) / 16).pow(2))
+                // Mix nearby inland air so peninsulas and passes cannot draw row-wide rain stripes.
+                var maritime = oceanExposure[i] * (mixingRadius + 1)
+                var weight = mixingRadius + 1
+                if (land[i]) {
+                    for (offset in -mixingRadius..mixingRadius) {
+                        if (offset == 0 || y + offset !in 0 until height) continue
+                        val neighbor = i + offset * width
+                        if (!land[neighbor]) continue
+                        val contribution = mixingRadius + 1 - abs(offset)
+                        maritime += oceanExposure[neighbor] * contribution
+                        weight += contribution
+                    }
+                }
+                maritime /= weight
+                continentality[i] = 1 - maritime
+                temperatureC[i] = 28 - 41 * sun - 6 * sun * continentality[i] - elevation[i] * 0.006 + regional * 3
+                val localRain = 90 + 540 * tropical + 160 * stormTrack
+                val oceanRain = maritime * (270 + 1250 * tropical + 720 * stormTrack)
+                annualRain[i] = ((localRain + oceanRain + 1100 * slopeRain[i]) * (1 + 0.35 * regional))
+                    .coerceIn(40.0, 4000.0)
                 evaporation[i] = max(180.0, 350 + 32 * max(0.0, temperatureC[i] + 5))
                 moisture[i] = (annualRain[i] / evaporation[i]).coerceIn(0.0, 1.0)
             }
+        }
+    }
+
+    private fun crossLatitude(y: Int, direction: Int, vapor: DoubleArray, rain: DoubleArray) {
+        val row = y * width
+        val north = max(0, y - 1) * width
+        val south = min(height - 1, y + 1) * width
+        var moisture = 0.0
+        var airHeight = 0.0
+        // A second circuit carries moisture and windward relief through the longitude seam.
+        repeat(width * 2) { step ->
+            val x = if (direction > 0) step % width else width - 1 - step % width
+            val i = row + x
+            if (land[i]) {
+                val ground = 0.6 * elevation[i] + 0.2 * (elevation[north + x] + elevation[south + x])
+                val lift = (ground - airHeight) * terrainResponse
+                airHeight += lift
+                val condensed = moisture * (1 - exp(-max(0.0, lift) / 1400))
+                moisture = (moisture - condensed) * inlandDecay
+                rain[x] = condensed * 6 / cellSpacing
+            } else {
+                airHeight *= 1 - terrainResponse
+                moisture = 1.0
+                rain[x] = 0.0
+            }
+            vapor[x] = moisture
         }
     }
 

@@ -25,6 +25,7 @@ class World(
 
     internal var plateIds = IntArray(tileCount)
     internal var plateBoundaries = ByteArray(tileCount)
+    internal var plateLines = emptyList<PlateLine>()
     internal var plateCount = 0
     internal var movingPlateCount = 0
     var geographyRevision: Long = 0
@@ -69,14 +70,16 @@ class World(
         biomeRevision++
     }
 
-    internal fun applyGeography(elevation: DoubleArray, vegetationSource: IntArray) {
-        val oldTrees = trees.copyOf()
-        val oldGrass = grasses.copyOf()
+    internal fun copyVegetation(treeCover: DoubleArray, grassCover: DoubleArray) {
+        trees.copyInto(treeCover)
+        grasses.copyInto(grassCover)
+    }
+
+    internal fun applyGeography(elevation: DoubleArray, treeCover: DoubleArray, grassCover: DoubleArray) {
         for (i in cells.indices) {
             val land = elevation[i] >= seaLevel
-            val source = vegetationSource[i]
-            trees[i] = if (land && source >= 0) oldTrees[source] else 0.0
-            grasses[i] = if (land && source >= 0) oldGrass[source] else 0.0
+            trees[i] = if (land) treeCover[i] else 0.0
+            grasses[i] = if (land) grassCover[i] else 0.0
             val terrain = when {
                 !land -> Terrain.OCEAN
                 elevation[i] > settings.mountainThreshold -> Terrain.MOUNTAINS
@@ -101,7 +104,8 @@ class World(
         for (i in terrainChanges.indices) if (terrainChanges[i]) changedTiles[next++] = i
 
         return WorldSnapshot(
-            generation, width, height, biomeRevision, geographyRevision, seaLevel, plateIds, plateCount, movingPlateCount, plateBoundaries, cells.copyOf(), landBiomeSummary(), changedTiles,
+            generation, width, height, biomeRevision, geographyRevision, seaLevel, plateIds, plateCount, movingPlateCount,
+            plateBoundaries, plateLines, cells.copyOf(), landBiomeSummary(), changedTiles,
             trees.copyOf(), grasses.copyOf(), limitations.copyOf()
         )
     }

@@ -21,8 +21,8 @@ class PlateTopologyTest {
         labels[4 * 12 + 2] = 1
         labels[0] = -1; labels[95] = -1
         val again = labels.copyOf()
-        topology.repair(labels, 2) { _, _ -> 1.0 }
-        topology.repair(again, 2) { _, _ -> 1.0 }
+        topology.repair(labels, 2)
+        topology.repair(again, 2)
         assertContentEquals(labels, again)
         assertEquals(1, labels[3 * 12 + 9]); assertEquals(0, labels[4 * 12 + 2])
         assertTrue(labels.all { it >= 0 })

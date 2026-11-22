@@ -4,20 +4,22 @@ import kotlin.math.*
 import kotlin.random.Random
 import terra.hydrology.HydrologyTopology
 
-/** Build-time, tectonic-inspired geography. Not a plate dynamics or geological time solver. */
+/** Seeded continents, shelves and inherited mountain belts in reference-map coordinates. */
 internal class TerrainGenerator(
     seed: Int, private val width: Int, private val height: Int,
     private val settings: TerrainGenerationSettings
 ) {
-    private data class OldRange(val x: Double, val y: Double, val u: Double, val v: Double,
-        val halfLength: Double, val breadth: Double, val bend: Double)
+    private data class Footprint(
+        val x: Double, val y: Double, val u: Double, val v: Double,
+        val length: Double, val breadth: Double
+    )
+
+    private data class Range(val axis: Footprint, val bend: Double, val relief: Double)
+
     private val noiseSalt = Random(seed).nextInt()
     private val noise = TerrainNoise(settings)
-    private val plates: List<CrustPlate>
-    private val distances: DoubleArray
-    private val weights: DoubleArray
-    private val closingRates: DoubleArray
-    private val oldRanges: List<OldRange>
+    private val land = ArrayList<Footprint>()
+    private val ranges = ArrayList<Range>()
 
     init {
         require(width >= 3 && height >= 1)
@@ -29,20 +31,53 @@ internal class TerrainGenerator(
         require(settings.noisePersistence in 0.0..1.0 && settings.noiseLacunarity.isFinite() && settings.noiseLacunarity >= 1.0)
         require(settings.mountainRelief in 0.0..0.6 && settings.erosionStrength in 0.0..1.0)
         val random = Random(seed xor 0x36ac71)
-        plates = crustPlates(random)
-        distances = DoubleArray(plates.size)
-        weights = DoubleArray(plates.size)
-        closingRates = DoubleArray(plates.size * plates.size) { index ->
-            val a = plates[index / plates.size]; val b = plates[index % plates.size]
-            val dx = periodicDelta(b.x - a.x, REFERENCE_WIDTH); val dy = periodicDelta(b.y - a.y, REFERENCE_HEIGHT)
-            val separation = sqrt(dx * dx + dy * dy)
-            if (separation == 0.0) 0.0 else max(0.0, ((a.u - b.u) * dx + (a.v - b.v) * dy) / separation)
-        }
-        oldRanges = plates.filter { it.continental > 0 }.map { crust ->
-            val angle = random.nextDouble() * 2 * PI
-            OldRange(crust.x, crust.y, cos(angle), sin(angle),
-                settings.continentScale * (0.35 + 0.25 * random.nextDouble()),
-                2.5 + 3.0 * random.nextDouble(), (random.nextDouble() - 0.5) * 22)
+        val centers = ArrayList<Footprint>()
+        val scale = settings.continentScale
+        val continentCount = random.nextInt(2, 5)
+        val blockScale = scale * sqrt(3.0 / continentCount)
+        repeat(continentCount) { continent ->
+            val angle = random.nextDouble(2 * PI)
+            val length = min(0.46 * REFERENCE_HEIGHT, blockScale * random.nextDouble(0.50, 0.76))
+            val breadth = blockScale * random.nextDouble(0.30, 0.46)
+            // Frame the first landmass in the atlas. Space the others on the wrapped map.
+            val core = List(if (continent == 0) 1 else 12) {
+                val x = if (continent == 0) random.nextDouble(0.24, 0.76) else random.nextDouble()
+                val y = if (continent == 0) random.nextDouble(0.28, 0.72) else random.nextDouble()
+                Footprint(x * REFERENCE_WIDTH, y * REFERENCE_HEIGHT, cos(angle), sin(angle), length, breadth)
+            }.maxBy { candidate ->
+                centers.minOfOrNull {
+                    hypot(periodicDelta(candidate.x - it.x, REFERENCE_WIDTH),
+                        periodicDelta(candidate.y - it.y, REFERENCE_HEIGHT))
+                } ?: 0.0
+            }
+            centers += core
+            land += core
+            val side = if (random.nextBoolean()) 1 else -1
+            val along = random.nextDouble(-0.55, 0.55) * core.length
+            val across = side * core.breadth * random.nextDouble(0.70, 1.05)
+            val lobeAngle = angle + random.nextDouble(-1.4, 1.4)
+            land += Footprint(core.x + core.u * along - core.v * across,
+                core.y + core.v * along + core.u * across, cos(lobeAngle), sin(lobeAngle),
+                core.length * random.nextDouble(0.38, 0.61), core.breadth * random.nextDouble(0.45, 0.72))
+
+            val margin = -side * core.breadth
+            ranges += Range(core.copy(x = core.x - core.v * margin * 0.48,
+                y = core.y + core.u * margin * 0.48,
+                length = core.length * random.nextDouble(0.88, 1.15), breadth = scale * 0.095),
+                core.breadth * random.nextDouble(-0.45, 0.45), random.nextDouble(0.85, 1.36))
+            ranges += Range(core.copy(x = core.x + core.u * along - core.v * across * 0.52,
+                y = core.y + core.v * along + core.u * across * 0.52, u = cos(lobeAngle), v = sin(lobeAngle),
+                length = core.length * 0.47, breadth = scale * 0.07),
+                -side * core.breadth * 0.24, random.nextDouble(0.28, 0.62))
+
+            val chainStart = random.nextDouble(-0.85, 0.2)
+            repeat(random.nextInt(2, 6)) { island ->
+                val offset = core.length * (chainStart + island * 0.26)
+                val offshore = margin * (1.42 + 0.32 * cos(island.toDouble()))
+                val size = scale * random.nextDouble(0.035, 0.095)
+                land += Footprint(core.x + core.u * offset - core.v * offshore,
+                    core.y + core.v * offset + core.u * offshore, core.u, core.v, size * 1.6, size)
+            }
         }
     }
 
@@ -55,59 +90,44 @@ internal class TerrainGenerator(
     }
 
     private fun sample(x: Double, y: Double): Double {
-        val warpScale = settings.continentScale * 0.65
-        val warp = settings.continentScale * 0.22
-        val px = wrapPosition(x + warp * noise.periodic(x, y, noiseSalt + 503, 2, warpScale), REFERENCE_WIDTH)
-        val py = y + warp * noise.periodic(x, y, noiseSalt + 719, 2, warpScale)
-        var minimum = Double.POSITIVE_INFINITY
-        for (p in plates.indices) {
-            val dx = periodicDelta(px - plates[p].x, REFERENCE_WIDTH)
-            val dy = periodicDelta(py - plates[p].y, REFERENCE_HEIGHT)
-            val distance = sqrt(dx * dx + dy * dy)
-            distances[p] = distance
-            minimum = min(minimum, distance)
+        val scale = settings.continentScale
+        val px = x + scale * 0.38 * noise.periodic(x, y, noiseSalt + 503, 3, scale * 0.75)
+        val py = y + scale * 0.38 * noise.periodic(x, y, noiseSalt + 719, 3, scale * 0.75)
+        val broad = noise.periodic(x, y, noiseSalt, settings.continentOctaves, scale)
+        val regional = noise.periodic(x, y, noiseSalt + 71, settings.regionalOctaves, settings.regionalScale)
+        val detail = noise.periodic(x, y, noiseSalt + 191, settings.detailOctaves, settings.detailScale)
+
+        var coast = -1.0
+        for (shape in land) {
+            val dx = periodicDelta(px - shape.x, REFERENCE_WIDTH)
+            val dy = periodicDelta(py - shape.y, REFERENCE_HEIGHT)
+            val along = (dx * shape.u + dy * shape.v) / shape.length
+            val across = (dy * shape.u - dx * shape.v) / shape.breadth
+            coast = max(coast, (1 - sqrt(along * along + across * across)) * min(1.0, shape.breadth / (scale * 0.24)))
         }
-        var continental = 0.0
-        var total = 0.0
-        var convergence = 0.0
-        // Soft membership avoids hard Voronoi coastlines and triple-junction corners.
-        for (p in plates.indices) {
-            val weight = exp(-(distances[p] - minimum) / 7.0)
-            weights[p] = weight
-            continental += plates[p].continental * weight
-            total += weight
+        coast += 0.27 * broad + 0.10 * regional
+        // Shelf and coastal plain share a gentle gradient, with a steeper drop into the basin.
+        val platform = coast.coerceIn(-0.55, 0.60)
+        val abyss = ((-coast - 0.13) / 0.60).coerceIn(0.0, 1.0)
+        val interior = (coast / 0.34).coerceIn(0.0, 1.0)
+        val base = 0.027 + 0.26 * platform - 0.21 * abyss * abyss + 0.06 * abyss * broad
+
+        var belt = 0.0
+        for ((axis, bend, relief) in ranges) {
+            val dx = periodicDelta(px - axis.x, REFERENCE_WIDTH)
+            val dy = periodicDelta(py - axis.y, REFERENCE_HEIGHT)
+            val along = (dx * axis.u + dy * axis.v) / axis.length
+            val taper = (1.6 * (1 - along * along)).coerceIn(0.0, 1.0)
+            if (taper == 0.0) continue
+            val across = (dy * axis.u - dx * axis.v - bend * (1 - along * along)) / axis.breadth
+            belt = max(belt, relief * taper * exp(-0.7 * across * across))
         }
-        continental /= total
-        // Pairwise blending avoids height jumps when the nearest site changes at a junction.
-        for (a in plates.indices) {
-            if (weights[a] < 1e-6) continue
-            for (b in a + 1 until plates.size) {
-                if (weights[b] < 1e-6) continue
-                convergence += closingRates[a * plates.size + b] * weights[a] * weights[b]
-            }
-        }
-        convergence *= 2 / total
-        val broad = noise.periodic(px, py, noiseSalt, settings.continentOctaves, settings.continentScale)
-        val regional = noise.periodic(px, py, noiseSalt + 71, settings.regionalOctaves, settings.regionalScale)
-        val detail = noise.periodic(px, py, noiseSalt + 191, settings.detailOctaves, settings.detailScale)
-        val ridge = (1 - abs(noise.periodic(px, py, noiseSalt + 997, 3, settings.regionalScale * 1.8))).pow(4)
-        // Older folded ranges survive away from today's convergent boundaries.
-        var oldRange = 0.0
-        for (range in oldRanges) {
-            val rx = periodicDelta(px - range.x, REFERENCE_WIDTH); val ry = periodicDelta(py - range.y, REFERENCE_HEIGHT)
-            val along = (rx * range.u + ry * range.v) / range.halfLength
-            if (abs(along) >= 1) continue
-            val across = -rx * range.v + ry * range.u - range.bend * (1 - along * along)
-            val taper = ((1 - abs(along)) / 0.25).coerceIn(0.0, 1.0).let { it * it * (3 - 2 * it) }
-            oldRange = max(oldRange, exp(-0.5 * (across / range.breadth).pow(2)) * taper)
-        }
-        val uplift = settings.mountainRelief * (settings.continentStrength / 0.56) * (
-            convergence.coerceAtMost(1.8) * (0.65 + 0.35 * continental) * (0.4 + 0.6 * ridge) +
-                continental * continental * oldRange * (0.65 + 0.35 * ridge))
-        // Less high-frequency relief in lowlands; coherent ridges carry the mountain detail.
-        val roughness = 0.35 + 0.65 * (uplift / 0.2).coerceIn(0.0, 1.0)
-        return (settings.baseElevation + settings.continentStrength * (0.52 * (continental - 0.5) + 0.18 * broad) +
-            uplift + regional * settings.regionalStrength * roughness + detail * settings.detailStrength * roughness)
+        val ridge = (1 - abs(regional + 0.22 * detail)).coerceIn(0.0, 1.0).pow(2)
+        val uplift = settings.mountainRelief * (settings.continentStrength / 0.56) *
+            interior * belt * (0.52 + 0.48 * ridge)
+        val roughness = 0.14 + 0.27 * interior + 0.5 * (uplift / 0.25).coerceIn(0.0, 1.0)
+        return (settings.baseElevation + settings.continentStrength * base + uplift +
+            regional * settings.regionalStrength * roughness + detail * settings.detailStrength * roughness)
             .coerceIn(0.0, 1.0)
     }
 

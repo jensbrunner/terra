@@ -5,6 +5,7 @@ class WorldSnapshot internal constructor(
     val generation: Long, val width: Int, val height: Int, val biomeRevision: Long,
     val geographyRevision: Long, val seaLevel: Double, private val plateIds: IntArray,
     val plateCount: Int, val movingPlateCount: Int, private val plateBoundaries: ByteArray,
+    internal val plateLines: List<PlateLine>,
     private val cells: Array<Cell>, private val summary: String, private val terrainChanges: IntArray,
     private val trees: DoubleArray,
     private val grasses: DoubleArray,
@@ -22,6 +23,8 @@ class WorldSnapshot internal constructor(
     fun changedTerrainIndex(index: Int): Int = terrainChanges[index]
     fun landBiomeSummary(): String = summary
 }
+
+internal data class PlateLine(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val kind: PlateBoundary)
 
 enum class PlateBoundary(val label: String) {
     NONE("Interior"), COLLISION("Collision"), SUBDUCTION("Subduction"), SPREADING("Spreading"), RIFT("Rift"), TRANSFORM("Transform")

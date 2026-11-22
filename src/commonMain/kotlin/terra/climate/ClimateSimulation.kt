@@ -2,13 +2,13 @@ package terra.climate
 
 import terra.hydrology.LandscapeWater
 import terra.world.World
-import terra.world.PlateTectonics
+import terra.world.SharedTectonics
 import terra.simulation.GeologySettings
 import terra.simulation.GeologyStatus
 
 /** Annual climate/vegetation steps; no daily or atmospheric substeps during fast-forward. */
 class ClimateSimulation(private val world: World) {
-    private val geology = PlateTectonics(world)
+    private val geology = SharedTectonics(world)
     private val atmosphere = Atmosphere(world)
     internal val surfaceState = LandscapeWater(world)
     private val rain = atmosphere.annualRain
@@ -21,6 +21,13 @@ class ClimateSimulation(private val world: World) {
     private var completedYears = 0L
     var elapsedSeconds = 0.0
         private set
+
+    init {
+        // Establish vegetation and drainage from the climate normals before the clock starts.
+        world.evolveWeatherCover(34.0, atmosphere.temperatureC, atmosphere.moisture)
+        surfaceState.advance(rain, evaporation, temperatureK, YEAR_SECONDS)
+        surfaceState.beginUpdate()
+    }
 
     fun advance(seconds: Double) {
         require(seconds.isFinite() && seconds > 0)

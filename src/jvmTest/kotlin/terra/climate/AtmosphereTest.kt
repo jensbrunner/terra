@@ -51,12 +51,13 @@ class AtmosphereTest {
     @Test fun annualClimateDrivesSuccessionAndWeatherStaysBounded() {
         val world = World(42)
         val climate = ClimateSimulation(world)
-        climate.advance(YEAR_SECONDS)
         val young = world.snapshot(0)
-        climate.advance(99 * YEAR_SECONDS)
+        // Compare succession on the same terrain, before the next geological update.
+        climate.advance(25 * YEAR_SECONDS)
         val mature = world.snapshot(0)
         val weather = climate.snapshot()
         var forestGrew = false
+        var startedWithWoods = false
         for (y in 0 until world.height) for (x in 0 until world.width) {
             assertTrue(weather.pressureHpa(x, y) in 800.0..1200.0)
             assertTrue(weather.relativeHumidity(x, y) in 0.0..1.0)
@@ -65,11 +66,13 @@ class AtmosphereTest {
             assertEquals(weather.recentRainMmPerYear(x, y), weather.rainMmThisUpdate(x, y))
             assertTrue(weather.soilMoisture(x, y) in 0.0..1.0)
             assertTrue(mature.treeCover(x, y) + mature.grassCover(x, y) <= 1.0 + 1e-12)
+            if (young[x, y].terrain == Terrain.WOODS) startedWithWoods = true
             if (mature[x, y].terrain == Terrain.WOODS) {
                 assertTrue(mature.treeCover(x, y) > young.treeCover(x, y))
                 forestGrew = true
             }
         }
+        assertTrue(startedWithWoods)
         assertTrue(forestGrew)
     }
 }

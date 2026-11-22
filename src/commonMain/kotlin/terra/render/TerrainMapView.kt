@@ -1,6 +1,8 @@
 package terra.render
 
 import korlibs.image.bitmap.Bitmap32
+import korlibs.image.bitmap.context2d
+import korlibs.image.bitmap.sliceWithSize
 import korlibs.image.color.Colors
 import korlibs.image.color.RGBA
 import korlibs.image.tiles.Tile
@@ -12,10 +14,12 @@ import korlibs.korge.view.container
 import korlibs.korge.view.image
 import korlibs.korge.view.solidRect
 import korlibs.korge.view.tiles.tileMap
+import korlibs.math.geom.Point
+import korlibs.math.geom.vector.LineCap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import terra.climate.EnvironmentSnapshot
-import terra.world.PlateBoundary
+import terra.world.PlateLine
 import terra.world.Terrain
 import terra.world.WorldSnapshot
 
@@ -35,7 +39,7 @@ class TerrainMapView(
     private var canopyRevision = -1L
     private var nextOverlay = 0
     private val layerWeather = mutableMapOf<ClimateLayer, EnvironmentSnapshot>()
-    private val overlayBitmaps = ClimateLayer.entries.filter { it != ClimateLayer.WIND }
+    private val overlayBitmaps = ClimateLayer.entries.filter { it != ClimateLayer.WIND && it != ClimateLayer.PLATES }
         .associateWith { Bitmap32(world.width, world.height) }
     private val overlayFades = overlayBitmaps.mapValues { (layer, bitmap) -> LayerFade(Bitmap32(bitmap.width, bitmap.height),
         if (layer == ClimateLayer.CLOUDS || layer == ClimateLayer.PRECIPITATION) 0.3 else 0.18) }
@@ -44,12 +48,16 @@ class TerrainMapView(
         world.height * SURFACE_WATER_PIXELS_PER_TILE
     )
     private val waterFade = LayerFade(Bitmap32(surfaceWaterBitmap.width, surfaceWaterBitmap.height))
-    private val plateColors = listOf("#67b7c7", "#e5b66a", "#9ac77f", "#bd8acb", "#e18b87", "#81a2e2", "#b8c868")
-        .map { Colors[it] }
     private val boundaryColors = listOf("#fff1d0", "#f39d76", "#cf8ad8", "#5ed4d0", "#e5ca6e", "#8eafe8").map { Colors[it] }
+    private val shallowWaterTint = Colors["#368c99"]
+    private val deepWaterTint = Colors["#06182f"]
     private val nightTint = Colors["#071321"]
     private val transparentPixel = Colors["#000000"].withA(0)
     private val windOverlay = WindOverlay()
+    private val platePixelsPerTile = 6
+    // The rasterizer clips at the outer pixel. Keep one pixel of padding for seam strokes.
+    private val plateBitmap = Bitmap32(world.width * platePixelsPerTile + 2, world.height * platePixelsPerTile + 2)
+    private var drawnPlateLines = emptyList<PlateLine>()
     private val overlayContainers: Map<ClimateLayer, Container>
     private val selectionBorder: Container
 
@@ -80,6 +88,14 @@ class TerrainMapView(
                 visible = false
                 if (layer == ClimateLayer.WIND) {
                     windOverlay.view.addTo(this)
+                    return@container
+                }
+                if (layer == ClimateLayer.PLATES) {
+                    image(plateBitmap.sliceWithSize(1, 1, plateBitmap.width - 2, plateBitmap.height - 2)) {
+                        scaleX = 1.0 / platePixelsPerTile
+                        scaleY = scaleX
+                        smoothing = true
+                    }
                     return@container
                 }
                 val fade = overlayFades.getValue(layer)
@@ -136,6 +152,7 @@ class TerrainMapView(
 
     fun updateOverlays(weather: EnvironmentSnapshot, activeLayers: Set<ClimateLayer>) {
         for (layer in ClimateLayer.entries) overlayContainers.getValue(layer).visible = layer in activeLayers
+        if (ClimateLayer.PLATES in activeLayers && drawnPlateLines !== world.plateLines) updatePlateOutline()
 
         // Round robin prevents later layers starving when publications arrive during a refresh.
         var renderedOverlay = false
@@ -144,6 +161,7 @@ class TerrainMapView(
             val index = (firstOverlay + offset) % ClimateLayer.entries.size
             val layer = ClimateLayer.entries[index]
             if (layer !in activeLayers) return@repeat
+            if (layer == ClimateLayer.PLATES) return@repeat
             if (layer == ClimateLayer.WIND) {
                 if (layerWeather[layer] !== weather) {
                     windOverlay.update(weather)
@@ -156,6 +174,37 @@ class TerrainMapView(
             renderedOverlay = true
             nextOverlay = (index + 1) % ClimateLayer.entries.size
             renderOverlay(layer, weather, bitmap)
+        }
+    }
+
+    private fun updatePlateOutline() {
+        drawnPlateLines = world.plateLines
+        val width = world.width.toDouble()
+        val height = world.height.toDouble()
+        val scale = platePixelsPerTile
+        plateBitmap.fill(transparentPixel)
+        // Rasterize the shared segments once per geometry change, including their seam copies.
+        plateBitmap.context2d {
+            for ((kind, lines) in drawnPlateLines.groupBy { it.kind }) {
+                stroke(boundaryColors[kind.ordinal], lineWidth = 0.25 * scale, lineCap = LineCap.ROUND) {
+                    for (line in lines) {
+                        val xs = when {
+                            minOf(line.x1, line.x2) < 0.25 -> listOf(0.0, width)
+                            maxOf(line.x1, line.x2) > width - 0.25 -> listOf(0.0, -width)
+                            else -> listOf(0.0)
+                        }
+                        val ys = when {
+                            minOf(line.y1, line.y2) < 0.25 -> listOf(0.0, height)
+                            maxOf(line.y1, line.y2) > height - 0.25 -> listOf(0.0, -height)
+                            else -> listOf(0.0)
+                        }
+                        for (x in xs) for (y in ys) {
+                            moveTo(Point((line.x1 + x) * scale + 1, (line.y1 + y) * scale + 1))
+                            lineTo(Point((line.x2 + x) * scale + 1, (line.y2 + y) * scale + 1))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -173,14 +222,6 @@ class TerrainMapView(
 
     private fun overlayColor(layer: ClimateLayer, weather: EnvironmentSnapshot, x: Int, y: Int): RGBA = when (layer) {
         ClimateLayer.DAY_NIGHT -> nightTint.withA((weather.nightOpacity(x, y) * 255).toInt())
-        ClimateLayer.PLATES -> {
-            val id = world.plateId(x, y)
-            val edge = id != world.plateId((x + world.width - 1) % world.width, y) ||
-                id != world.plateId(x, y - 1)
-            val kind = world.plateBoundary(x, y)
-            if (edge) boundaryColors[kind.ordinal].withA(235)
-            else plateColors[id % plateColors.size].withA(115)
-        }
         ClimateLayer.CLOUDS -> {
             val cloud = weather.cloudCover(x, y)
             val west = (x + world.width - 1) % world.width
@@ -232,9 +273,16 @@ class TerrainMapView(
                 val north = world[x, y - 1].elevation
                 val south = world[x, y + 1].elevation
                 val shade = (0.88 + 6 * (west - east) + 4 * (south - north)).coerceIn(0.55, 1.12)
-                val oceanFactor = if (world[x, y].terrain == Terrain.OCEAN) 0.35 else 1.0
-                val alpha = (abs(1 - shade) * oceanFactor * 255).toInt()
-                reliefBitmap[x, y] = Colors[if (shade < 1) "#10151b" else "#fff1d0"].withA(alpha)
+                val cell = world[x, y]
+                reliefBitmap[x, y] = if (cell.terrain == Terrain.OCEAN) {
+                    val depth = world.seaLevel - cell.elevation
+                    val shelf = (1 - depth / 0.115).coerceIn(0.0, 1.0)
+                    val abyss = ((depth - 0.11) / 0.20).coerceIn(0.0, 1.0)
+                    if (shelf > 0) shallowWaterTint.withA((138 * shelf * shelf * shade).toInt())
+                    else deepWaterTint.withA((85 * abyss + 35 * abs(1 - shade)).toInt())
+                } else {
+                    Colors[if (shade < 1) "#10151b" else "#fff1d0"].withA((abs(1 - shade) * 255).toInt())
+                }
             }
         }
     }
