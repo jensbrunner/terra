@@ -123,7 +123,9 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     private fun detailedText(snapshot: WorldPresentationSnapshot, x: Int, y: Int): String {
         val weather = snapshot.weather
         val drainage = snapshot.drainage
-        return "Plate ${snapshot.world.plateId(x, y) + 1} · ${snapshot.world.plateBoundary(x, y).label}\n" +
+        val plate = snapshot.world.plateId(x, y)
+        val age = snapshot.world.seafloorAgeMyr(x, y)?.let { " · Seafloor age $it Myr" }.orEmpty()
+        return "Plate ${plate + 1} · ${snapshot.world.plateBoundary(x, y).label}$age\n" +
             "Budget interval ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
             "Annual rain   ${formatNumber(weather.rainMmThisUpdate(x, y), 3)} mm\n" +
             "Current rain rate   ${formatNumber(weather.precipitationMmPerHour(x, y), 3)} mm/h\n" +

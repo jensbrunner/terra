@@ -1,12 +1,18 @@
 package terra.simulation
 
-enum class SimulationSpeed(val label: String, val simulatedSecondsPerRealSecond: Double) {
-    REALTIME("Realtime", 1.0),
-    ONE_HOUR("1h/sec", 60.0 * 60.0),
-    TWELVE_HOURS("12h/sec", 12.0 * 60.0 * 60.0),
-    ONE_DAY("1 day/sec", 24.0 * 60.0 * 60.0),
-    ONE_MONTH("1 month/sec", 365.0 * 86400.0 / 12),
-    ONE_YEAR("1 year/sec", 365.0 * 86400.0),
-    TEN_YEARS("10 years/sec", 10 * 365.0 * 86400.0),
-    MAX("Max", Double.POSITIVE_INFINITY),
+import kotlin.math.ln
+import kotlin.math.pow
+import terra.climate.YEAR_SECONDS
+
+data class SimulationSpeed private constructor(val simulatedSecondsPerRealSecond: Double) {
+    internal val sliderPosition get() = ln(simulatedSecondsPerRealSecond) / ln(FASTEST_FIXED_RATE)
+
+    companion object {
+        private const val FASTEST_FIXED_RATE = 50 * YEAR_SECONDS
+        val ONE_YEAR = SimulationSpeed(YEAR_SECONDS)
+        val MAX = SimulationSpeed(Double.POSITIVE_INFINITY)
+
+        internal fun fromSlider(position: Double) =
+            SimulationSpeed(FASTEST_FIXED_RATE.pow(position.coerceIn(0.0, 1.0)))
+    }
 }

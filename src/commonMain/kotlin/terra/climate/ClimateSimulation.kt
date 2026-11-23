@@ -2,13 +2,13 @@ package terra.climate
 
 import terra.hydrology.LandscapeWater
 import terra.world.World
-import terra.world.SharedTectonics
+import terra.world.PlateTectonics
 import terra.simulation.GeologySettings
 import terra.simulation.GeologyStatus
 
 /** Annual climate/vegetation steps; no daily or atmospheric substeps during fast-forward. */
 class ClimateSimulation(private val world: World) {
-    private val geology = SharedTectonics(world)
+    private val geology = PlateTectonics(world)
     private val atmosphere = Atmosphere(world)
     internal val surfaceState = LandscapeWater(world)
     private val rain = atmosphere.annualRain
@@ -39,10 +39,13 @@ class ClimateSimulation(private val world: World) {
                 val interval = geologySettings.updateYears
                 var effectiveYears = 0.0
                 repeat(interval) { effectiveYears += geologicalCredits.removeFirst() }
-                geology.advance(interval.toDouble(), rain, surfaceState.surfaceWater.snapshot(), effectiveYears / interval)
-                atmosphere.refreshGeography()
-                surfaceState.refreshGeography(world)
-                for (i in temperatureK.indices) temperatureK[i] = atmosphere.temperatureC[i] + 273.15
+                val previousGeography = world.geographyRevision
+                geology.advance(effectiveYears, rain)
+                if (world.geographyRevision != previousGeography) {
+                    atmosphere.refreshGeography()
+                    surfaceState.refreshGeography(world)
+                    for (i in temperatureK.indices) temperatureK[i] = atmosphere.temperatureC[i] + 273.15
+                }
             }
             surfaceState.beginUpdate()
             surfaceState.advance(rain, evaporation, temperatureK, YEAR_SECONDS)

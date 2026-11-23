@@ -37,13 +37,16 @@ class AtmosphereTest {
         climate.advance(19 * YEAR_SECONDS)
         assertEquals(280_000.0, climate.geologyStatus.effectiveYears)
         assertEquals(100 * YEAR_SECONDS, climate.elapsedSeconds)
-        assertEquals(5L, world.geographyRevision)
+        assertEquals(0L, world.geographyRevision)
+        climate.advance(80 * YEAR_SECONDS)
+        assertEquals(1_080_000.0, climate.geologyStatus.effectiveYears)
+        assertEquals(1L, world.geographyRevision)
     }
 
     @Test fun defaultGeologyAdvancesAMillionEffectiveYearsPerUpdate() {
         val world = World(42, 30, 22)
         val climate = ClimateSimulation(world)
-        climate.advance(100 * YEAR_SECONDS)
+        climate.advance(10 * YEAR_SECONDS)
         assertEquals(1_000_000.0, climate.geologyStatus.effectiveYears)
         assertEquals(1L, world.geographyRevision)
     }
@@ -51,6 +54,7 @@ class AtmosphereTest {
     @Test fun annualClimateDrivesSuccessionAndWeatherStaysBounded() {
         val world = World(42)
         val climate = ClimateSimulation(world)
+        climate.geologySettings = GeologySettings(10_000, 100)
         val young = world.snapshot(0)
         // Compare succession on the same terrain, before the next geological update.
         climate.advance(25 * YEAR_SECONDS)

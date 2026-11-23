@@ -23,7 +23,9 @@ class World(
     private val grasses = DoubleArray(tileCount) { if (cells[it].terrain == Terrain.OCEAN) 0.0 else 1.0 }
     private val limitations = Array(tileCount) { GrowthLimitation.NONE }
 
-    internal var plateIds = IntArray(tileCount)
+    internal var plateIds = IntArray(tileCount) { -1 }
+    internal var crustIds = LongArray(tileCount) { it.toLong() }
+    internal var seafloorAges = IntArray(tileCount) { -1 }
     internal var plateBoundaries = ByteArray(tileCount)
     internal var plateLines = emptyList<PlateLine>()
     internal var plateCount = 0
@@ -75,6 +77,12 @@ class World(
         grasses.copyInto(grassCover)
     }
 
+    internal fun seedBathymetry(elevation: DoubleArray) {
+        for (i in cells.indices) if (cells[i].terrain == Terrain.OCEAN && cells[i].elevation != elevation[i]) {
+            cells[i] = Cell(elevation[i], Terrain.OCEAN)
+        }
+    }
+
     internal fun applyGeography(elevation: DoubleArray, treeCover: DoubleArray, grassCover: DoubleArray) {
         for (i in cells.indices) {
             val land = elevation[i] >= seaLevel
@@ -105,7 +113,7 @@ class World(
 
         return WorldSnapshot(
             generation, width, height, biomeRevision, geographyRevision, seaLevel, plateIds, plateCount, movingPlateCount,
-            plateBoundaries, plateLines, cells.copyOf(), landBiomeSummary(), changedTiles,
+            crustIds, seafloorAges, plateBoundaries, plateLines, cells.copyOf(), landBiomeSummary(), changedTiles,
             trees.copyOf(), grasses.copyOf(), limitations.copyOf()
         )
     }

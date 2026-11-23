@@ -183,7 +183,7 @@ class TerrainMapView(
         val height = world.height.toDouble()
         val scale = platePixelsPerTile
         plateBitmap.fill(transparentPixel)
-        // Rasterize the shared segments once per geometry change, including their seam copies.
+        // Rasterize active margins with their wrapped copies.
         plateBitmap.context2d {
             for ((kind, lines) in drawnPlateLines.groupBy { it.kind }) {
                 stroke(boundaryColors[kind.ordinal], lineWidth = 0.25 * scale, lineCap = LineCap.ROUND) {

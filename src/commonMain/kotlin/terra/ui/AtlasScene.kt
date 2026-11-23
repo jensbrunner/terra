@@ -11,6 +11,8 @@ import korlibs.korge.input.onClick
 import korlibs.korge.input.onMouseDrag
 import korlibs.korge.input.onScroll
 import korlibs.korge.scene.Scene
+import korlibs.korge.ui.UISlider
+import korlibs.korge.ui.uiSlider
 import korlibs.korge.view.*
 import korlibs.math.geom.Size
 import kotlin.math.pow
@@ -66,7 +68,9 @@ class AtlasScene : Scene() {
     private lateinit var calendarLabel: Text
     private lateinit var footerLabel: Text
     private lateinit var speedMenu: Container
-    private val speedChoices = mutableMapOf<SimulationSpeed, AtlasButton>()
+    private lateinit var speedSlider: UISlider
+    private lateinit var maxSpeedButton: AtlasButton
+    private lateinit var fixedSpeedLabel: Text
     private lateinit var pauseButton: AtlasButton
     private lateinit var tileInspector: TileInspector
     private lateinit var simulationLabel: Text
@@ -79,6 +83,7 @@ class AtlasScene : Scene() {
     private var selectedTile: Pair<Int, Int>? = null
     private var paused = false
     private var simulationSpeed = SimulationSpeed.ONE_YEAR
+    private var fixedSpeed = simulationSpeed
     private var smoothedFrameTimeSeconds = 1.0 / 60.0
     private var frameTimeDisplayElapsed = 0.0
     private var statusDisplayElapsed = 0.1
@@ -249,7 +254,7 @@ class AtlasScene : Scene() {
                     val geology = snapshot.geology
                     add("Geology ${formatNumber(geology.effectiveYears / 1_000_000, 1)} Myr")
                     add("×${geology.settings.speedMultiplier} · step ${geology.settings.updateYears} yr")
-                    add("${world.movingPlateCount}/${world.plateCount} moving plates")
+                    add("${world.movingPlateCount}/${world.plateCount} plates moving")
                     if (!p.paused && p.pendingSeconds > p.quantumSeconds) add("Queued ${SimulationDisplayText.duration(p.pendingSeconds, YEAR_SECONDS)}")
                 }.joinToString("   ·   ")
             }
@@ -278,8 +283,8 @@ class AtlasScene : Scene() {
         if (legend == null) {
             when {
                 ClimateLayer.PLATES in activeOverlays -> {
-                    legendPanel.atlasText(uiFont, "Plate boundaries", 0.0, 0.0, 18.0)
-                    listOf("Plate border" to "#fff1d0", "Collision" to "#f39d76", "Subduction" to "#cf8ad8",
+                    legendPanel.atlasText(uiFont, "Tectonic margins", 0.0, 0.0, 18.0)
+                    listOf("Plate boundary" to "#fff1d0", "Collision" to "#f39d76", "Subduction" to "#cf8ad8",
                         "Spreading" to "#5ed4d0", "Rift" to "#e5ca6e", "Transform" to "#8eafe8")
                         .forEachIndexed { i, (name, color) ->
                             val x = (i % 2) * 184.0; val y = 36 + (i / 2) * 30.0
@@ -432,10 +437,10 @@ class AtlasScene : Scene() {
         headerActions = container {
             pauseButton = AtlasButton(this, uiFont, "Pause", 700.0, 38.0, 112.0) { togglePause() }
             pauseLabel = pauseButton.caption
-            speedLabel = AtlasButton(this, uiFont, simulationSpeed.label + " ▾", 824.0, 38.0, 184.0) {
+            speedLabel = AtlasButton(this, uiFont, speedText(simulationSpeed) + " ▾", 824.0, 38.0, 184.0) {
                 speedMenu.visible = !speedMenu.visible
                 if (speedMenu.visible) {
-                    refreshSpeedButtons(); headerActions.parent?.sendChildToFront(headerActions)
+                    headerActions.parent?.sendChildToFront(headerActions)
                     speedMenu.parent?.sendChildToFront(speedMenu)
                 }
             }.caption
@@ -443,12 +448,16 @@ class AtlasScene : Scene() {
             AtlasButton(this, uiFont, "Settings", 1128.0, 38.0, 144.0) { settingsPanel.toggle() }
             AtlasButton(this, uiFont, "Help", 1284.0, 38.0, 112.0) { toggleHelp() }
             speedMenu = container { visible = false }.xy(824.0, 90.0)
-            speedMenu.atlasCard(232.0, 52.0 + SimulationSpeed.entries.size * 48)
+            speedMenu.atlasCard(408.0, 174.0)
             speedMenu.atlasText(uiFont, "CALENDAR SPEED", 16.0, 16.0, 16.0, muted = true)
-            SimulationSpeed.entries.forEachIndexed { index, speed ->
-                speedChoices[speed] = AtlasButton(speedMenu, uiFont, speed.label, 8.0, 44 + index * 48.0, 216.0, 44.0) {
-                    selectSpeed(speed); speedMenu.visible = false
-                }
+            fixedSpeedLabel = speedMenu.atlasText(uiFont, speedText(fixedSpeed), 256.0, 14.0, 19.0)
+            speedSlider = speedMenu.uiSlider(value = fixedSpeed.sliderPosition, min = 0.0, max = 1.0,
+                step = UISlider.NO_STEP, size = Size(376.0, 32.0)) { showTooltip = false }.xy(16.0, 48.0)
+            speedSlider.onChange.add { selectSpeed(SimulationSpeed.fromSlider(it)) }
+            speedMenu.atlasText(uiFont, "Realtime", 16.0, 86.0, 16.0, muted = true)
+            speedMenu.atlasText(uiFont, "50 yr/s", 344.0, 86.0, 16.0, muted = true)
+            maxSpeedButton = AtlasButton(speedMenu, uiFont, "Max", 280.0, 116.0, 112.0, 40.0) {
+                selectSpeed(if (simulationSpeed == SimulationSpeed.MAX) fixedSpeed else SimulationSpeed.MAX)
             }
         }
         layerPanel = container {
@@ -463,7 +472,7 @@ class AtlasScene : Scene() {
                 }
                 listOf(ClimateLayer.HUMIDITY to "1  Humidity", ClimateLayer.PRECIPITATION to "3  Rain rate",
                     ClimateLayer.PRESSURE to "4  Pressure", ClimateLayer.TEMPERATURE to "5  Temperature",
-                    ClimateLayer.PLATES to "6  Plate boundaries").forEachIndexed { index, (layer, label) ->
+                    ClimateLayer.PLATES to "6  Tectonic margins").forEachIndexed { index, (layer, label) ->
                     layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index % 2 * 184.0,
                         60 + index / 2 * 54.0, if (index == 4) 360.0 else 176.0) { toggleLayer(layer) }
                 }
@@ -477,7 +486,7 @@ class AtlasScene : Scene() {
             inspectorHost = container { visible = false }.xy(0.0, 80.0)
         }
         showSidebar(false)
-        refreshLayerButtons(); refreshSpeedButtons()
+        refreshLayerButtons()
     }
 
     private fun showSidebar(inspect: Boolean) {
@@ -497,20 +506,30 @@ class AtlasScene : Scene() {
         }
     }
 
+    private fun speedText(speed: SimulationSpeed): String = when {
+        speed == SimulationSpeed.MAX -> "Max"
+        speed.simulatedSecondsPerRealSecond == 1.0 -> "Realtime"
+        else -> SimulationDisplayText.rate(speed.simulatedSecondsPerRealSecond, YEAR_SECONDS)
+    }
+
     private fun selectSpeed(speed: SimulationSpeed) {
+        if (simulationSpeed == speed) return
         simulationSpeed = speed
+        if (speed != SimulationSpeed.MAX) fixedSpeed = speed
         simulation.updateControls(speed, paused)
-        refreshSpeedButtons()
+        speedLabel.text = speedText(speed) + " ▾"
+        fixedSpeedLabel.text = speedText(fixedSpeed)
+        maxSpeedButton.selected = speed == SimulationSpeed.MAX
     }
 
     private fun cycleSpeed(direction: Int) {
-        val speeds = SimulationSpeed.entries
-        selectSpeed(speeds[(simulationSpeed.ordinal + direction).coerceIn(0, speeds.size - 1)])
-    }
-
-    private fun refreshSpeedButtons() {
-        if (::speedLabel.isInitialized) speedLabel.text = simulationSpeed.label + " ▾"
-        speedChoices.forEach { (speed, button) -> button.selected = speed == simulationSpeed }
+        if (simulationSpeed == SimulationSpeed.MAX) {
+            if (direction < 0) selectSpeed(fixedSpeed)
+        } else if (direction > 0 && speedSlider.value == 1.0) {
+            selectSpeed(SimulationSpeed.MAX)
+        } else {
+            speedSlider.value += direction * 0.025
+        }
     }
 
     private fun togglePause() {

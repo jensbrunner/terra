@@ -142,13 +142,13 @@ class TerrainSettingsPanel(
         content.atlasText(font, "Geology speed", 0.0, 0.0, 22.0)
         val rateLabel = content.atlasText(font, "×${geology.speedMultiplier}", 732.0, 0.0, 22.0)
         content.atlasText(font, "Accelerates plate motion, erosion, cooling and the plate lifecycle together.", 0.0, 36.0, 17.0, muted = true)
-        val rate = content.uiSlider(value = geology.speedMultiplier.toDouble(), min = 1000.0, max = 10000.0,
+        val rate = content.uiSlider(value = geology.speedMultiplier.toDouble(), min = GeologySettings.MIN_SPEED.toDouble(), max = GeologySettings.MAX_SPEED.toDouble(),
             step = 1000.0, decimalPlaces = 0, size = Size(880.0, 36.0)) { showTooltip = false }.xy(0.0, 76.0)
         content.atlasText(font, "Geology update interval", 0.0, 148.0, 22.0)
         val intervalLabel = content.atlasText(font, "${geology.updateYears} years", 732.0, 148.0, 22.0)
-        content.atlasText(font, "Smaller intervals give finer detail and use more CPU. Larger intervals are coarser.", 0.0, 184.0, 17.0, muted = true)
-        val interval = content.uiSlider(value = geology.updateYears.toDouble(), min = 10.0, max = 100.0,
-            step = 10.0, decimalPlaces = 0, size = Size(880.0, 36.0)) { showTooltip = false }.xy(0.0, 224.0)
+        content.atlasText(font, "Sets how often the simulation credits geological time.", 0.0, 184.0, 17.0, muted = true)
+        val interval = content.uiSlider(value = geology.updateYears.toDouble(), min = GeologySettings.MIN_INTERVAL.toDouble(), max = GeologySettings.MAX_INTERVAL.toDouble(),
+            step = 5.0, decimalPlaces = 0, size = Size(880.0, 36.0)) { showTooltip = false }.xy(0.0, 224.0)
         fun stepText(): String {
             val years = geology.speedMultiplier.toDouble() * geology.updateYears
             val amount = if (years >= 1_000_000) "${formatNumber(years / 1_000_000, 2)} million"
