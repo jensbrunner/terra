@@ -6,7 +6,6 @@ enum class ClimateLayer(val key: Char) {
     PRECIPITATION('3'),
     PRESSURE('4'),
     TEMPERATURE('5'),
-    PLATES('6'),
     DAY_NIGHT('8'),
     WIND('9'),
     ;

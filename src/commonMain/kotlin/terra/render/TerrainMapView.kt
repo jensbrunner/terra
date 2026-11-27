@@ -19,7 +19,7 @@ import korlibs.math.geom.vector.LineCap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import terra.climate.EnvironmentSnapshot
-import terra.world.PlateLine
+import terra.world.TectonicSnapshot
 import terra.world.Terrain
 import terra.world.WorldSnapshot
 
@@ -32,14 +32,12 @@ class TerrainMapView(
     private var world = initialWorld
     private val terrainTileSet = createTerrainTileSet()
     private val terrainTileMapData = TileMapData(world.width, world.height, terrainTileSet)
-    private val queuedTerrain = BooleanArray(world.width * world.height)
-    private val terrainQueue = ArrayDeque<Int>()
     private val reliefBitmap = Bitmap32(world.width, world.height)
     private val canopyBitmap = Bitmap32(world.width, world.height)
     private var canopyRevision = -1L
     private var nextOverlay = 0
     private val layerWeather = mutableMapOf<ClimateLayer, EnvironmentSnapshot>()
-    private val overlayBitmaps = ClimateLayer.entries.filter { it != ClimateLayer.WIND && it != ClimateLayer.PLATES }
+    private val overlayBitmaps = ClimateLayer.entries.filter { it != ClimateLayer.WIND }
         .associateWith { Bitmap32(world.width, world.height) }
     private val overlayFades = overlayBitmaps.mapValues { (layer, bitmap) -> LayerFade(Bitmap32(bitmap.width, bitmap.height),
         if (layer == ClimateLayer.CLOUDS || layer == ClimateLayer.PRECIPITATION) 0.3 else 0.18) }
@@ -48,17 +46,14 @@ class TerrainMapView(
         world.height * SURFACE_WATER_PIXELS_PER_TILE
     )
     private val waterFade = LayerFade(Bitmap32(surfaceWaterBitmap.width, surfaceWaterBitmap.height))
-    private val boundaryColors = listOf("#fff1d0", "#f39d76", "#cf8ad8", "#5ed4d0", "#e5ca6e", "#8eafe8").map { Colors[it] }
     private val shallowWaterTint = Colors["#368c99"]
     private val deepWaterTint = Colors["#06182f"]
     private val nightTint = Colors["#071321"]
     private val transparentPixel = Colors["#000000"].withA(0)
     private val windOverlay = WindOverlay()
-    private val platePixelsPerTile = 6
-    // The rasterizer clips at the outer pixel. Keep one pixel of padding for seam strokes.
-    private val plateBitmap = Bitmap32(world.width * platePixelsPerTile + 2, world.height * platePixelsPerTile + 2)
-    private var drawnPlateLines = emptyList<PlateLine>()
     private val overlayContainers: Map<ClimateLayer, Container>
+    private val tectonicMap = TectonicMap(world.width, world.height)
+    private val tectonicImage: Image
     private val selectionBorder: Container
 
     init {
@@ -90,14 +85,6 @@ class TerrainMapView(
                     windOverlay.view.addTo(this)
                     return@container
                 }
-                if (layer == ClimateLayer.PLATES) {
-                    image(plateBitmap.sliceWithSize(1, 1, plateBitmap.width - 2, plateBitmap.height - 2)) {
-                        scaleX = 1.0 / platePixelsPerTile
-                        scaleY = scaleX
-                        smoothing = true
-                    }
-                    return@container
-                }
                 val fade = overlayFades.getValue(layer)
                 fade.image = RasterBlendImage(fade.previous, overlayBitmaps.getValue(layer)).addTo(this) {
                     smoothing = layer == ClimateLayer.PRECIPITATION || layer == ClimateLayer.DAY_NIGHT
@@ -105,6 +92,8 @@ class TerrainMapView(
                 }
             }
         }
+
+        tectonicImage = parent.image(tectonicMap.bitmap) { visible = false; smoothing = false }
 
         selectionBorder = parent.container {
             visible = false
@@ -117,23 +106,35 @@ class TerrainMapView(
         }
     }
 
+    internal fun updateTectonics(snapshot: TectonicSnapshot, layer: TectonicLayer?) {
+        tectonicImage.visible = layer != null
+        if (layer != null) {
+            tectonicImage.smoothing = layer == TectonicLayer.ELEVATION
+            tectonicMap.show(snapshot, layer)
+        }
+    }
+
     fun updateWorld(newWorld: WorldSnapshot) {
         require(newWorld.width == world.width && newWorld.height == world.height) {
             "Terrain map dimensions cannot change after the view is created"
         }
         val generationChanged = world.generation != newWorld.generation
-        val geographyChanged = world.geographyRevision != newWorld.geographyRevision
+        val elevationChanged = world.elevationRevision != newWorld.elevationRevision
         world = newWorld
+        if (generationChanged || elevationChanged) updateRelief()
         if (generationChanged) {
-            updateRelief()
+            updateTerrainTileMapData()
             updateCanopy()
             layerWeather.clear()
             for ((layer, bitmap) in overlayBitmaps) { bitmap.fill(transparentPixel); overlayFades.getValue(layer).reset() }
             surfaceWaterBitmap.fill(transparentPixel); waterFade.reset()
-            for (i in queuedTerrain.indices) enqueueTerrain(i)
         } else {
-            if (geographyChanged) updateRelief()
-            for (i in 0 until world.changedTerrainCount) enqueueTerrain(world.changedTerrainIndex(i))
+            for (index in 0 until world.changedTerrainCount) {
+                val tile = world.changedTerrainIndex(index)
+                val x = tile % world.width
+                val y = tile / world.width
+                terrainTileMapData[x, y] = Tile(world[x, y].terrain.ordinal)
+            }
             if (canopyRevision != world.biomeRevision) updateCanopy()
         }
     }
@@ -152,7 +153,6 @@ class TerrainMapView(
 
     fun updateOverlays(weather: EnvironmentSnapshot, activeLayers: Set<ClimateLayer>) {
         for (layer in ClimateLayer.entries) overlayContainers.getValue(layer).visible = layer in activeLayers
-        if (ClimateLayer.PLATES in activeLayers && drawnPlateLines !== world.plateLines) updatePlateOutline()
 
         // Round robin prevents later layers starving when publications arrive during a refresh.
         var renderedOverlay = false
@@ -161,7 +161,6 @@ class TerrainMapView(
             val index = (firstOverlay + offset) % ClimateLayer.entries.size
             val layer = ClimateLayer.entries[index]
             if (layer !in activeLayers) return@repeat
-            if (layer == ClimateLayer.PLATES) return@repeat
             if (layer == ClimateLayer.WIND) {
                 if (layerWeather[layer] !== weather) {
                     windOverlay.update(weather)
@@ -174,37 +173,6 @@ class TerrainMapView(
             renderedOverlay = true
             nextOverlay = (index + 1) % ClimateLayer.entries.size
             renderOverlay(layer, weather, bitmap)
-        }
-    }
-
-    private fun updatePlateOutline() {
-        drawnPlateLines = world.plateLines
-        val width = world.width.toDouble()
-        val height = world.height.toDouble()
-        val scale = platePixelsPerTile
-        plateBitmap.fill(transparentPixel)
-        // Rasterize the shared segments once per geometry change, including their seam copies.
-        plateBitmap.context2d {
-            for ((kind, lines) in drawnPlateLines.groupBy { it.kind }) {
-                stroke(boundaryColors[kind.ordinal], lineWidth = 0.25 * scale, lineCap = LineCap.ROUND) {
-                    for (line in lines) {
-                        val xs = when {
-                            minOf(line.x1, line.x2) < 0.25 -> listOf(0.0, width)
-                            maxOf(line.x1, line.x2) > width - 0.25 -> listOf(0.0, -width)
-                            else -> listOf(0.0)
-                        }
-                        val ys = when {
-                            minOf(line.y1, line.y2) < 0.25 -> listOf(0.0, height)
-                            maxOf(line.y1, line.y2) > height - 0.25 -> listOf(0.0, -height)
-                            else -> listOf(0.0)
-                        }
-                        for (x in xs) for (y in ys) {
-                            moveTo(Point((line.x1 + x) * scale + 1, (line.y1 + y) * scale + 1))
-                            lineTo(Point((line.x2 + x) * scale + 1, (line.y2 + y) * scale + 1))
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -304,22 +272,6 @@ class TerrainMapView(
         val seconds = realSeconds.coerceIn(0.0, 0.25)
         for (fade in overlayFades.values) fade.advance(seconds)
         waterFade.advance(seconds)
-        advanceTerrainUpdates()
-    }
-
-    private fun enqueueTerrain(index: Int) {
-        if (!queuedTerrain[index]) { queuedTerrain[index] = true; terrainQueue.addLast(index) }
-    }
-
-    /** Amortize abrupt biome/world changes; selection/physics always use the latest complete view. */
-    private fun advanceTerrainUpdates() {
-        if (terrainQueue.isEmpty()) return
-        repeat(minOf(1024, terrainQueue.size)) {
-            val i = terrainQueue.removeFirst()
-            queuedTerrain[i] = false
-            val x = i % world.width; val y = i / world.width
-            terrainTileMapData[x, y] = Tile(world[x, y].terrain.ordinal)
-        }
     }
 
     private fun updateTerrainTileMapData() {

@@ -34,24 +34,6 @@ internal class LandscapeWater(world: World) {
             soil[i] = 0.3 * soilCapacityMm[i]
         }
     }
-    fun refreshGeography(world: World) {
-        surfaceWater = surfaceWater.rebuild(world)
-        for (i in 0 until count) {
-            val x = i % width; val y = i / width
-            val newLand = world.isLand(x, y)
-            if (!newLand || !land[i]) { soil[i] = 0.0; snow[i] = 0.0 }
-            land[i] = newLand
-            val slope = abs(world[x + 1, y].elevation - world[x - 1, y].elevation) +
-                abs(world[x, y + 1].elevation - world[x, y - 1].elevation)
-            infiltrationScale[i] = (1 - 0.65 * (slope / 0.05).coerceIn(0.0, 1.0)).coerceIn(0.25, 1.0)
-            val texture = 0.5 + 0.5 * sin(x * 10 * PI / width + world.seed) * cos(y * 6 * PI / height - world.seed)
-            soilCapacityMm[i] = if (newLand) (160 + 90 * texture) * (0.6 + 0.4 * infiltrationScale[i]) else 1.0
-            val excess = max(0.0, soil[i] - soilCapacityMm[i])
-            soil[i] -= excess
-            if (newLand) surfaceWater.receive(i, 0.0, excess)
-        }
-    }
-
     /** Apply one annual rain and evaporation budget without daily substeps. */
     internal fun advance(rainMm: DoubleArray, evaporationMm: DoubleArray, temperatureK: DoubleArray, seconds: Double) {
         val days = seconds / 86400.0

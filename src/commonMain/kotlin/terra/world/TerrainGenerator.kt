@@ -14,12 +14,10 @@ internal class TerrainGenerator(
         val length: Double, val breadth: Double
     )
 
-    private data class Range(val axis: Footprint, val bend: Double, val relief: Double)
 
     private val noiseSalt = Random(seed).nextInt()
     private val noise = TerrainNoise(settings)
     private val land = ArrayList<Footprint>()
-    private val ranges = ArrayList<Range>()
 
     init {
         require(width >= 3 && height >= 1)
@@ -61,15 +59,6 @@ internal class TerrainGenerator(
                 core.length * random.nextDouble(0.38, 0.61), core.breadth * random.nextDouble(0.45, 0.72))
 
             val margin = -side * core.breadth
-            ranges += Range(core.copy(x = core.x - core.v * margin * 0.48,
-                y = core.y + core.u * margin * 0.48,
-                length = core.length * random.nextDouble(0.88, 1.15), breadth = scale * 0.095),
-                core.breadth * random.nextDouble(-0.45, 0.45), random.nextDouble(0.85, 1.36))
-            ranges += Range(core.copy(x = core.x + core.u * along - core.v * across * 0.52,
-                y = core.y + core.v * along + core.u * across * 0.52, u = cos(lobeAngle), v = sin(lobeAngle),
-                length = core.length * 0.47, breadth = scale * 0.07),
-                -side * core.breadth * 0.24, random.nextDouble(0.28, 0.62))
-
             val chainStart = random.nextDouble(-0.85, 0.2)
             repeat(random.nextInt(2, 6)) { island ->
                 val offset = core.length * (chainStart + island * 0.26)
@@ -112,19 +101,9 @@ internal class TerrainGenerator(
         val interior = (coast / 0.34).coerceIn(0.0, 1.0)
         val base = 0.027 + 0.26 * platform - 0.21 * abyss * abyss + 0.06 * abyss * broad
 
-        var belt = 0.0
-        for ((axis, bend, relief) in ranges) {
-            val dx = periodicDelta(px - axis.x, REFERENCE_WIDTH)
-            val dy = periodicDelta(py - axis.y, REFERENCE_HEIGHT)
-            val along = (dx * axis.u + dy * axis.v) / axis.length
-            val taper = (1.6 * (1 - along * along)).coerceIn(0.0, 1.0)
-            if (taper == 0.0) continue
-            val across = (dy * axis.u - dx * axis.v - bend * (1 - along * along)) / axis.breadth
-            belt = max(belt, relief * taper * exp(-0.7 * across * across))
-        }
         val ridge = (1 - abs(regional + 0.22 * detail)).coerceIn(0.0, 1.0).pow(2)
         val uplift = settings.mountainRelief * (settings.continentStrength / 0.56) *
-            interior * belt * (0.52 + 0.48 * ridge)
+            interior * (0.14 * abs(regional) + 0.10 * ridge)
         val roughness = 0.14 + 0.27 * interior + 0.5 * (uplift / 0.25).coerceIn(0.0, 1.0)
         return (settings.baseElevation + settings.continentStrength * base + uplift +
             regional * settings.regionalStrength * roughness + detail * settings.detailStrength * roughness)

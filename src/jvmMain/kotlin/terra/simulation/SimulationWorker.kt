@@ -6,7 +6,7 @@ import kotlin.concurrent.thread
 import terra.climate.YEAR_SECONDS
 
 actual class SimulationWorker actual constructor(request: WorldRequest) {
-    private data class Controls(val speed: SimulationSpeed, val paused: Boolean, val geology: GeologySettings = GeologySettings())
+    private data class Controls(val speed: SimulationSpeed, val paused: Boolean)
     private val running = AtomicBoolean(true)
     private val desiredWorld = AtomicReference(request)
     private val controls = AtomicReference(Controls(SimulationSpeed.ONE_YEAR, false))
@@ -19,10 +19,7 @@ actual class SimulationWorker actual constructor(request: WorldRequest) {
     actual val failure: String? get() = error.get()
     actual fun latestSnapshot(): WorldPresentationSnapshot? = mailbox.get()
     actual fun updateControls(speed: SimulationSpeed, paused: Boolean) {
-        controls.updateAndGet { it.copy(speed = speed, paused = paused) }; signal()
-    }
-    actual fun updateGeology(settings: GeologySettings) {
-        controls.updateAndGet { it.copy(geology = settings) }; signal()
+        controls.set(Controls(speed, paused)); signal()
     }
     actual fun regenerate(request: WorldRequest) {
         desiredWorld.set(request); error.set(null); signal()
@@ -37,7 +34,8 @@ actual class SimulationWorker actual constructor(request: WorldRequest) {
         var previousWall = System.nanoTime()
         var publishedAt = 0L
         var rateStarted = previousWall
-        var rateStartSim = 0.0
+        var rateStartMyr = 0
+        var rateStartCalendar = 0.0
         var achieved = 0.0
         var failedGeneration = -1L
         while (running.get()) {
@@ -45,47 +43,54 @@ actual class SimulationWorker actual constructor(request: WorldRequest) {
             try {
                 if (requested.generation != failedGeneration) {
                     var changed = false
-                    if (owner?.request != requested) {
+                    val rebuilding = owner?.request != requested
+                    if (rebuilding) {
                         owner = WorldSimulation(requested)
-                        pending = 0.0; achieved = 0.0; rateStartSim = 0.0
+                        pending = 0.0; achieved = 0.0
+                        rateStartMyr = 0; rateStartCalendar = 0.0
                         previousWall = System.nanoTime(); rateStarted = previousWall
                         changed = true
                     }
                     val simulation = owner!!
                     val now = System.nanoTime()
                     val command = controls.get()
-                    // Max runs annual steps continuously; fixed speeds follow the wall clock.
-                    val unlimited = command.speed == SimulationSpeed.MAX
-                    val quantum = if (unlimited) YEAR_SECONDS else
-                        (command.speed.simulatedSecondsPerRealSecond * 0.05).coerceIn(1.0, YEAR_SECONDS)
-                    val limit = quantum * 20
-                    if (!active.paused && active.speed != SimulationSpeed.MAX) pending = minOf(limit, pending + (now - previousWall) / 1e9 * active.speed.simulatedSecondsPerRealSecond)
+                    val geological = command.speed.usesTectonicSteps
+                    val quantum = (command.speed.simulatedSecondsPerRealSecond * 0.05).coerceIn(
+                        1.0, if (geological) MILLION_YEARS_SECONDS * 16 else YEAR_SECONDS)
+                    val elapsed = (now - previousWall) / 1e9
                     previousWall = now
                     if (command != active) {
-                        if (command.speed != active.speed || command.paused != active.paused) {
-                            pending = 0.0; achieved = 0.0
-                            rateStarted = now; rateStartSim = simulation.completedSeconds
-                        }
+                        pending = 0.0; achieved = 0.0
+                        rateStarted = now; rateStartMyr = simulation.millionYears; rateStartCalendar = simulation.calendarSeconds
                         active = command
                         changed = true
                     }
-                    simulation.updateGeology(command.geology)
-                    if (!active.paused && (unlimited || pending >= quantum)) {
-                        simulation.advance(quantum)
-                        if (!unlimited) pending -= quantum
+                    if (!active.paused) {
+                        pending = minOf(quantum * 20,
+                            pending + elapsed * command.speed.simulatedSecondsPerRealSecond)
+                        if (pending >= quantum) {
+                            if (geological) simulation.advanceGeological(quantum) else simulation.advance(quantum)
+                            pending -= quantum
+                        }
                     }
                     val finished = System.nanoTime()
                     if (finished - rateStarted >= 1_000_000_000L) {
-                        achieved = (simulation.completedSeconds - rateStartSim) / ((finished - rateStarted) / 1e9)
-                        rateStarted = finished; rateStartSim = simulation.completedSeconds
+                        val elapsedSim = (simulation.millionYears - rateStartMyr) * MILLION_YEARS_SECONDS +
+                            simulation.calendarSeconds - rateStartCalendar
+                        achieved = elapsedSim / ((finished - rateStarted) / 1e9)
+                        rateStarted = finished; rateStartMyr = simulation.millionYears; rateStartCalendar = simulation.calendarSeconds
                     }
                     if ((changed || finished - publishedAt >= 200_000_000L) && desiredWorld.get() == requested && running.get()) {
                         val progress = SimulationProgress(requested.generation, simulation.completedSeconds,
                             if (active.paused) 0.0 else achieved, pending, active.paused, quantum,
-                            !active.paused && !unlimited && achieved > 0 && achieved < active.speed.simulatedSecondsPerRealSecond * 0.9)
+                            !active.paused && achieved > 0 &&
+                                achieved < active.speed.simulatedSecondsPerRealSecond * 0.9,
+                            simulation.millionYears, simulation.calendarSeconds)
                         val previous = mailbox.get()
-                        mailbox.set(if (previous?.progress?.generation == requested.generation && previous.progress.completedSeconds == simulation.completedSeconds)
-                            previous.copy(progress = progress, geology = simulation.geologyStatus) else simulation.snapshot(progress))
+                        mailbox.set(if (!rebuilding && previous?.progress?.generation == requested.generation &&
+                            previous.progress.millionYears == progress.millionYears &&
+                            previous.progress.calendarSeconds == progress.calendarSeconds)
+                            previous.copy(progress = progress) else simulation.snapshot(progress))
                         publishedAt = finished
                     }
                 }
@@ -93,10 +98,7 @@ actual class SimulationWorker actual constructor(request: WorldRequest) {
                 if (desiredWorld.get() == requested) error.set(failure.message ?: failure.toString())
                 failedGeneration = requested.generation
             }
-            val command = controls.get()
-            if (command.speed != SimulationSpeed.MAX || command.paused || desiredWorld.get().generation == failedGeneration) {
-                synchronized(wake) { if (running.get()) wake.wait(5) }
-            }
+            synchronized(wake) { if (running.get()) wake.wait(5) }
         }
     }
 }

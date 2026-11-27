@@ -7,7 +7,7 @@ import terra.world.TerrainGenerationSettings
 import terra.world.TerrainNoise
 import terra.world.World
 
-/** Statistical climate, not fluid dynamics. Geography is cached between geological ticks; weather is evaluated only when displayed. */
+/** Statistical climate, not fluid dynamics. Geography is cached; weather is evaluated only when displayed. */
 internal class Atmosphere(private val world: World) {
     private val width = world.width
     private val height = world.height
@@ -125,7 +125,7 @@ internal class Atmosphere(private val world: World) {
         }
     }
 
-    fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater): EnvironmentSnapshot {
+    fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater, totalSeconds: Double = seconds): EnvironmentSnapshot {
         val temperature = DoubleArray(count)
         val humidity = DoubleArray(count)
         val clouds = DoubleArray(count)
@@ -154,10 +154,10 @@ internal class Atmosphere(private val world: World) {
             south[i] = detail * 5
             pressure[i] = 1013.25 - field * 18
         }
-        return EnvironmentSnapshot(width, height, seconds, updateSeconds, humidity, clouds, rain, temperature,
+        return EnvironmentSnapshot(width, height, totalSeconds, updateSeconds, humidity, clouds, rain, temperature,
             east, south, pressure, annualRain.copyOf(), surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),
             DoubleArray(count) { surface.snowWaterMm(it) }, surface.rain.copyOf(),
-            surface.drainage.copyOf(), surface.overflow.copyOf())
+            surface.drainage.copyOf(), surface.overflow.copyOf(), seconds)
     }
 
     private fun sampleWeather(x: Double, y: Double): Double {

@@ -11,7 +11,8 @@ class EnvironmentSnapshot internal constructor(
     private val pressure: DoubleArray,
     private val climateRain: DoubleArray, private val soil: DoubleArray, private val capacity: DoubleArray,
     private val snow: DoubleArray, private val rain: DoubleArray, private val drainage: DoubleArray,
-    private val overflow: DoubleArray
+    private val overflow: DoubleArray,
+    localSeconds: Double = elapsedSeconds
 ) {
     private fun i(x: Int, y: Int) = y * width + x
     fun relativeHumidity(x: Int, y: Int) = humidity[i(x, y)].coerceIn(0.0, 1.0)
@@ -27,7 +28,7 @@ class EnvironmentSnapshot internal constructor(
     fun windEastMetersPerSecond(x: Int, y: Int) = east[i(x, y)]
     fun windSouthMetersPerSecond(x: Int, y: Int) = south[i(x, y)]
     fun windSpeedMetersPerSecond(x: Int, y: Int) = hypot(east[i(x, y)], south[i(x, y)])
-    private val sunlight = PlanetarySunlight(width, height).apply { update(elapsedSeconds) }
+    private val sunlight = PlanetarySunlight(width, height).apply { update(localSeconds) }
     fun nightOpacity(x: Int, y: Int) = sunlight.nightOpacity(x, y)
     fun snowWaterMm(x: Int, y: Int) = snow[i(x, y)]
     fun soilWaterMm(x: Int, y: Int) = soil[i(x, y)]

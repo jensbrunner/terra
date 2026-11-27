@@ -9,7 +9,6 @@ import kotlin.math.pow
 import terra.WINDOW_HEIGHT
 import terra.WINDOW_WIDTH
 import terra.world.TerrainGenerationSettings
-import terra.simulation.GeologySettings
 
 private data class SettingSlider(
     val label: String, val value: Double, val minimum: Double, val maximum: Double,
@@ -20,12 +19,9 @@ private data class SettingSlider(
 class TerrainSettingsPanel(
     parent: Container, private val font: SystemFont, initialSettings: TerrainGenerationSettings,
     private val onSettingsChanged: (TerrainGenerationSettings) -> Unit,
-    initialGeology: GeologySettings,
-    private val onGeologyChanged: (GeologySettings) -> Unit,
     private val onOpen: () -> Unit = {}
 ) {
     private var settings = initialSettings
-    private var geology = initialGeology
     private var applied = initialSettings
     private val dirty get() = settings != applied
     private var tab = 0
@@ -44,10 +40,10 @@ class TerrainSettingsPanel(
         shade = overlay.solidRect(WINDOW_WIDTH, WINDOW_HEIGHT, AtlasUi.background.withA(225))
         panel = overlay.container { }.xy(300.0, 120.0)
         panel.atlasCard(960.0, 744.0)
-        panel.atlasText(font, "World & simulation settings", 28.0, 24.0, 30.0)
-        panel.atlasText(font, "Simulation changes apply live. Landform edits rebuild the world.", 28.0, 68.0, 17.0, muted = true)
+        panel.atlasText(font, "World settings", 28.0, 24.0, 30.0)
+        panel.atlasText(font, "Landform edits rebuild the world.", 28.0, 68.0, 17.0, muted = true)
         AtlasButton(panel, font, "Close", 836.0, 24.0, 96.0) { closeMenus() }
-        listOf("Landforms", "Advanced", "Simulation").forEachIndexed { index, name ->
+        listOf("Landforms", "Advanced").forEachIndexed { index, name ->
             tabs += AtlasButton(panel, font, name, 28 + index * 188.0, 112.0, 176.0) { tab = index; renderTab() }
         }
         content = panel.container { }.xy(28.0, 180.0)
@@ -55,8 +51,7 @@ class TerrainSettingsPanel(
         summary = panel.atlasText(font, "Generating world…", 28.0, 560.0, 16.0, muted = true)
         pending = panel.atlasText(font, "", 28.0, 628.0, 17.0)
         defaults = AtlasButton(panel, font, "Defaults", 28.0, 680.0, 180.0, 44.0) {
-            if (tab == 2) { geology = GeologySettings(); onGeologyChanged(geology) }
-            else settings = TerrainGenerationSettings()
+            settings = TerrainGenerationSettings()
             renderTab()
         }
         discard = AtlasButton(panel, font, "Discard edits", 220.0, 680.0, 164.0) {
@@ -118,7 +113,6 @@ class TerrainSettingsPanel(
         tabs.forEachIndexed { index, button -> button.selected = index == tab }
         content.removeChildren()
         refreshPendingChanges()
-        if (tab == 2) { renderSimulation(); return }
         val all = elevationSliders()
         val basic = setOf("Base elevation", "Sea level", "Mountain cutoff", "Continent scale",
             "Continent strength", "Regional strength", "Mountain relief", "Erosion strength")
@@ -138,43 +132,13 @@ class TerrainSettingsPanel(
 
     }
 
-    private fun renderSimulation() {
-        content.atlasText(font, "Geology speed", 0.0, 0.0, 22.0)
-        val rateLabel = content.atlasText(font, "×${geology.speedMultiplier}", 732.0, 0.0, 22.0)
-        content.atlasText(font, "Accelerates plate motion, erosion, cooling and the plate lifecycle together.", 0.0, 36.0, 17.0, muted = true)
-        val rate = content.uiSlider(value = geology.speedMultiplier.toDouble(), min = 1000.0, max = 10000.0,
-            step = 1000.0, decimalPlaces = 0, size = Size(880.0, 36.0)) { showTooltip = false }.xy(0.0, 76.0)
-        content.atlasText(font, "Geology update interval", 0.0, 148.0, 22.0)
-        val intervalLabel = content.atlasText(font, "${geology.updateYears} years", 732.0, 148.0, 22.0)
-        content.atlasText(font, "Smaller intervals give finer detail and use more CPU. Larger intervals are coarser.", 0.0, 184.0, 17.0, muted = true)
-        val interval = content.uiSlider(value = geology.updateYears.toDouble(), min = 10.0, max = 100.0,
-            step = 10.0, decimalPlaces = 0, size = Size(880.0, 36.0)) { showTooltip = false }.xy(0.0, 224.0)
-        fun stepText(): String {
-            val years = geology.speedMultiplier.toDouble() * geology.updateYears
-            val amount = if (years >= 1_000_000) "${formatNumber(years / 1_000_000, 2)} million"
-                else "${formatNumber(years / 1000, 0)} thousand"
-            return "Each update advances $amount geological years."
-        }
-        val step = content.atlasText(font, stepText(), 0.0, 296.0, 18.0)
-        fun changed() {
-            rateLabel.text = "×${geology.speedMultiplier}"
-            intervalLabel.text = "${geology.updateYears} years"
-            step.text = stepText()
-            onGeologyChanged(geology)
-        }
-        rate.onChange.add { geology = geology.copy(speedMultiplier = it.toInt()); changed() }
-        interval.onChange.add { geology = geology.copy(updateYears = it.toInt()); changed() }
-    }
-
     private fun refreshPendingChanges() {
-        val live = tab == 2
-        summary.visible = !live
-        apply.view.visible = !live; discard.view.visible = !live
-        defaults.caption.text = if (live) "Reset controls" else "Defaults"
-        pending.text = if (live) "Live controls · your world and its clock are kept. Calendar speed is unchanged."
-            else if (dirty) "Unapplied changes · rebuilding restarts the world and its clock."
+        summary.visible = true
+        apply.view.visible = true; discard.view.visible = true
+        defaults.caption.text = "Defaults"
+        pending.text = if (dirty) "Unapplied changes · rebuilding restarts the world and its clock."
             else "No changes · close this panel to keep exploring."
-        pending.color = if (!live && dirty) AtlasUi.warm else AtlasUi.muted
+        pending.color = if (dirty) AtlasUi.warm else AtlasUi.muted
         apply.enabled = dirty; apply.selected = dirty
         discard.enabled = dirty
     }

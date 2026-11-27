@@ -19,26 +19,41 @@ class World(
         .map { Cell(it, classifyPhysicalTerrain(it)) }
         .toTypedArray()
     private val terrainChanges = BooleanArray(tileCount)
+    private val inlandWaterMetres = FloatArray(tileCount)
     private val trees = DoubleArray(tileCount)
     private val grasses = DoubleArray(tileCount) { if (cells[it].terrain == Terrain.OCEAN) 0.0 else 1.0 }
     private val limitations = Array(tileCount) { GrowthLimitation.NONE }
 
-    internal var plateIds = IntArray(tileCount)
-    internal var plateBoundaries = ByteArray(tileCount)
-    internal var plateLines = emptyList<PlateLine>()
-    internal var plateCount = 0
-    internal var movingPlateCount = 0
-    var geographyRevision: Long = 0
-        private set
     val seaLevel: Double get() = settings.seaLevel
+    var elevationRevision: Long = 0
+        private set
     var biomeRevision: Long = 0
         private set
 
     operator fun get(x: Int, y: Int): Cell = cells[index(x, y)]
 
-    fun isLand(x: Int, y: Int) = this[x, y].elevation >= seaLevel
+    fun isLand(x: Int, y: Int) = this[x, y].terrain != Terrain.OCEAN
 
-    fun elevationMeters(x: Int, y: Int) = max(0.0, this[x, y].elevation - seaLevel) * 10_000
+    internal fun inlandWaterDepthMm(tile: Int) = inlandWaterMetres[tile] * 1000.0
+
+    fun elevationMeters(x: Int, y: Int): Double {
+        val cell = this[x, y]
+        return if (cell.terrain == Terrain.OCEAN) 0.0 else (cell.elevation - seaLevel) * 10_000
+    }
+
+    internal fun applyTectonicTerrain(tectonics: TectonicSnapshot) {
+        for (i in cells.indices) {
+            val metres = tectonics.elevationAt(i)
+            val elevation = seaLevel + metres / 10_000.0
+            val terrain = if (tectonics.oceanAt(i)) Terrain.OCEAN else Terrain.PLAINS
+            inlandWaterMetres[i] = if (terrain == Terrain.OCEAN) 0f else max(0f, -metres)
+            cells[i] = Cell(elevation, terrain)
+            trees[i] = 0.0
+            grasses[i] = if (terrain == Terrain.OCEAN) 0.0 else 1.0
+            limitations[i] = GrowthLimitation.NONE
+        }
+        elevationRevision++
+    }
 
     /** Annual climate sets carrying capacity; cover takes years to establish or die back. */
     internal fun evolveWeatherCover(years: Double, temperatureC: DoubleArray, waterAvailability: DoubleArray) {
@@ -75,23 +90,6 @@ class World(
         grasses.copyInto(grassCover)
     }
 
-    internal fun applyGeography(elevation: DoubleArray, treeCover: DoubleArray, grassCover: DoubleArray) {
-        for (i in cells.indices) {
-            val land = elevation[i] >= seaLevel
-            trees[i] = if (land) treeCover[i] else 0.0
-            grasses[i] = if (land) grassCover[i] else 0.0
-            val terrain = when {
-                !land -> Terrain.OCEAN
-                elevation[i] > settings.mountainThreshold -> Terrain.MOUNTAINS
-                cells[i].terrain == Terrain.OCEAN || cells[i].terrain == Terrain.MOUNTAINS -> Terrain.PLAINS
-                else -> cells[i].terrain
-            }
-            cells[i] = Cell(elevation[i], terrain)
-        }
-        geographyRevision++
-        biomeRevision++
-    }
-
     fun snapshot(generation: Long, previous: WorldSnapshot? = null): WorldSnapshot {
         if (previous != null && previous.generation == generation) {
             for (i in cells.indices) {
@@ -104,8 +102,8 @@ class World(
         for (i in terrainChanges.indices) if (terrainChanges[i]) changedTiles[next++] = i
 
         return WorldSnapshot(
-            generation, width, height, biomeRevision, geographyRevision, seaLevel, plateIds, plateCount, movingPlateCount,
-            plateBoundaries, plateLines, cells.copyOf(), landBiomeSummary(), changedTiles,
+            generation, width, height, biomeRevision, elevationRevision, seaLevel,
+            cells.copyOf(), landBiomeSummary(), changedTiles,
             trees.copyOf(), grasses.copyOf(), limitations.copyOf()
         )
     }

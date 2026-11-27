@@ -28,7 +28,7 @@ data class TerrainGenerationSettings(
     val detailStrength: Double = 0.02,
     val noisePersistence: Double = 0.5,
     val noiseLacunarity: Double = 2.0,
-    val seaLevel: Double = 0.305,
+    val seaLevel: Double = 0.32,
     val mountainThreshold: Double = 0.6,
     val mountainRelief: Double = 0.32,
     val erosionStrength: Double = 0.45

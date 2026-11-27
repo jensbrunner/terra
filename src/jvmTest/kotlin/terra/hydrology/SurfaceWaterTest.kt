@@ -2,9 +2,42 @@ package terra.hydrology
 
 import kotlin.math.exp
 import kotlin.test.*
+import terra.world.Tectonics
 import terra.world.World
 
 class SurfaceWaterTest {
+    @Test
+    fun disconnectedTectonicLowlandRetainsItsWaterAsAFiniteLake() {
+        val world = World(31742, 40, 30)
+        val elevations = FloatArray(world.width * world.height) { tile ->
+            val x = tile % world.width
+            val y = tile / world.width
+            when {
+                x < 5 || x > 34 -> -4500f
+                x in 9..15 && y in 6..12 -> -4500f
+                y == 15 && (x == 18 || x == 20) -> -170f
+                x in 18..20 && y in 14..16 -> -120f
+                else -> 360f
+            }
+        }
+        val geology = Tectonics(world.width, world.height, world.seed, elevations).snapshot()
+        world.applyTectonicTerrain(geology)
+        val basin = 15 * world.width + 19
+        assertTrue(geology.oceanAt(15 * world.width))
+        assertTrue(geology.oceanAt(15 * world.width + 39))
+        assertTrue(geology.oceanAt(9 * world.width + 12))
+        assertTrue(geology.elevationAt(basin) < 0)
+        assertFalse(geology.oceanAt(basin))
+        val water = SurfaceWater(world)
+        val stored = elevations.indices.sumOf { if (geology.oceanAt(it)) 0.0 else maxOf(0.0, -geology.elevationAt(it) * 1000.0) }
+        assertEquals(stored, water.totalWaterMmTiles, 1e-6)
+        assertTrue(water.snapshot().isLakeTileWet(19, 15))
+        assertEquals(water.snapshot().lakeIdAt(18, 15), water.snapshot().lakeIdAt(20, 15))
+        water.evaporateLake(basin, stored)
+        water.advance(21600.0)
+        assertFalse(water.snapshot().isLakeTileWet(19, 15))
+    }
+
     @Test
     fun groundwaterRecedesAnalyticallyAndRoutingAccountsForEveryDrop() {
         val world = World(31742, 48, 36)

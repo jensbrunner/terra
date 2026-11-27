@@ -2,23 +2,17 @@ package terra.climate
 
 import terra.hydrology.LandscapeWater
 import terra.world.World
-import terra.world.SharedTectonics
-import terra.simulation.GeologySettings
-import terra.simulation.GeologyStatus
 
 /** Annual climate/vegetation steps; no daily or atmospheric substeps during fast-forward. */
 class ClimateSimulation(private val world: World) {
-    private val geology = SharedTectonics(world)
     private val atmosphere = Atmosphere(world)
-    internal val surfaceState = LandscapeWater(world)
+    internal var surfaceState = LandscapeWater(world)
+        private set
     private val rain = atmosphere.annualRain
     private val evaporation = atmosphere.evaporation
     private val temperatureK = DoubleArray(rain.size) { atmosphere.temperatureC[it] + 273.15 }
-    var geologySettings = GeologySettings()
-    val geologyStatus get() = GeologyStatus(geologySettings, geology.effectiveYears)
-    // One credit per completed calendar year preserves rate changes within a pending interval.
-    private val geologicalCredits = ArrayDeque<Double>()
     private var completedYears = 0L
+    private var hasAnnualBudget = false
     var elapsedSeconds = 0.0
         private set
 
@@ -29,27 +23,31 @@ class ClimateSimulation(private val world: World) {
         surfaceState.beginUpdate()
     }
 
+    internal fun refreshAfterTectonics(calendarSeconds: Double) {
+        elapsedSeconds = calendarSeconds
+        completedYears = (elapsedSeconds / YEAR_SECONDS).toLong()
+        atmosphere.refreshGeography()
+        for (i in temperatureK.indices) temperatureK[i] = atmosphere.temperatureC[i] + 273.15
+        surfaceState = LandscapeWater(world)
+        // Establish cover and water stores for the new geography on their own timescales.
+        world.evolveWeatherCover(150.0, atmosphere.temperatureC, atmosphere.moisture)
+        surfaceState.advance(rain, evaporation, temperatureK, YEAR_SECONDS)
+        hasAnnualBudget = true
+    }
+
     fun advance(seconds: Double) {
         require(seconds.isFinite() && seconds > 0)
         elapsedSeconds += seconds
         val year = (elapsedSeconds / YEAR_SECONDS).toLong()
         while (completedYears < year) {
-            geologicalCredits.addLast(geologySettings.speedMultiplier.toDouble())
-            while (geologicalCredits.size >= geologySettings.updateYears) {
-                val interval = geologySettings.updateYears
-                var effectiveYears = 0.0
-                repeat(interval) { effectiveYears += geologicalCredits.removeFirst() }
-                geology.advance(interval.toDouble(), rain, surfaceState.surfaceWater.snapshot(), effectiveYears / interval)
-                atmosphere.refreshGeography()
-                surfaceState.refreshGeography(world)
-                for (i in temperatureK.indices) temperatureK[i] = atmosphere.temperatureC[i] + 273.15
-            }
             surfaceState.beginUpdate()
             surfaceState.advance(rain, evaporation, temperatureK, YEAR_SECONDS)
             world.evolveWeatherCover(1.0, atmosphere.temperatureC, atmosphere.moisture)
             completedYears++
+            hasAnnualBudget = true
         }
     }
 
-    fun snapshot(): EnvironmentSnapshot = atmosphere.snapshot(elapsedSeconds, if (completedYears > 0) YEAR_SECONDS else 0.0, surfaceState)
+    fun snapshot(totalSeconds: Double = elapsedSeconds): EnvironmentSnapshot =
+        atmosphere.snapshot(elapsedSeconds, if (hasAnnualBudget) YEAR_SECONDS else 0.0, surfaceState, totalSeconds)
 }

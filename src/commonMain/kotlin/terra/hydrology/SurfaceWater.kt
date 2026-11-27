@@ -8,11 +8,17 @@ import kotlin.math.*
  * Amounts are mm × terrain tiles. Routing is analytical at six-hour intervals.
  * Only water reaching an ocean tile is returned as boundary export.
  */
-internal class SurfaceWater(world: World, initialGroundwaterMm: Double = 0.0, initialLakeFraction: Double = 0.0) {
+internal class SurfaceWater(
+    world: World, initialGroundwaterMm: Double = 0.0, initialLakeFraction: Double = 0.0,
+    inheritInlandWater: Boolean = true
+) {
     private val topology = HydrologyTopology(world)
     private val count = world.width * world.height
     private val lakeIds = IntArray(count) { -1 }
-    private val basins = topology.lakeCandidates.map { Lake(it, topology.terrainElevation, initialLakeFraction) }
+    private val basins = topology.lakeCandidates.map { candidate ->
+        val inheritedWater = if (inheritInlandWater) candidate.tileIndices.sumOf(world::inlandWaterDepthMm) else 0.0
+        Lake(candidate, topology.terrainElevation, initialLakeFraction, inheritedWater)
+    }
     private val groundwater = DoubleArray(count) { if (topology.isLandTile(it)) initialGroundwaterMm else 0.0 }
     private val channels = DoubleArray(count)
     private val recharge = DoubleArray(count)
@@ -29,6 +35,9 @@ internal class SurfaceWater(world: World, initialGroundwaterMm: Double = 0.0, in
 
     init {
         for (lake in topology.lakeCandidates) for (tile in lake.tileIndices) lakeIds[tile] = lake.id
+        if (inheritInlandWater) {
+            for (tile in 0 until count) if (lakeIds[tile] < 0) runoff[tile] = world.inlandWaterDepthMm(tile)
+        }
         geography = SurfaceWaterGeography(world.width, world.height,
             BooleanArray(count) { topology.isLandTile(it) }, topology.downstreamIndex,
             topology.upstreamLandTileCount, BooleanArray(count) { topology.isVirtualSpillLink(it) }, lakeIds)
@@ -49,7 +58,7 @@ internal class SurfaceWater(world: World, initialGroundwaterMm: Double = 0.0, in
 
     /** Re-route existing inventories on the new graph; old lakes drain or refill new basins naturally. */
     fun rebuild(world: World): SurfaceWater {
-        val next = SurfaceWater(world)
+        val next = SurfaceWater(world, inheritInlandWater = false)
         for (i in 0 until count) next.receive(i, groundwater[i] + recharge[i], channels[i] + runoff[i])
         for (lake in basins) {
             val level = lake.level()
@@ -151,7 +160,7 @@ internal class SurfaceWater(world: World, initialGroundwaterMm: Double = 0.0, in
     }
 
     /** Sorted hypsometry gives a finite volume/level relation in O(log n). */
-    private class Lake(val candidate: LakeCandidate, elevation: DoubleArray, initialFraction: Double) {
+    private class Lake(val candidate: LakeCandidate, elevation: DoubleArray, initialFraction: Double, inheritedWater: Double) {
         private val heights = candidate.tileIndices.map { elevation[it] }.sorted().toDoubleArray()
         private val prefix = DoubleArray(heights.size + 1)
         private val threshold = DoubleArray(heights.size)
@@ -163,7 +172,7 @@ internal class SurfaceWater(world: World, initialGroundwaterMm: Double = 0.0, in
                 threshold[i] = (heights[i] * i - prefix[i]) * MM_PER_ELEVATION
             }
             capacity = heights.sumOf { max(0.0, candidate.spillElevation - it) } * MM_PER_ELEVATION
-            water = if (capacity.isFinite()) capacity * initialFraction else 0.0 // Initial inventory, included in the starting water budget.
+            water = inheritedWater + if (capacity.isFinite()) capacity * initialFraction else 0.0
         }
         fun level(): Double {
             if (water <= 0) return heights[0]

@@ -11,20 +11,22 @@ class HydrologyTopology internal constructor(
     val width: Int,
     val height: Int,
     elevation: DoubleArray,
-    ocean: BooleanArray
+    ocean: BooleanArray,
+    inheritedWater: BooleanArray? = null
 ) {
     constructor(world: World) : this(world.width, world.height,
         DoubleArray(world.width * world.height) { world[it % world.width, it / world.width].elevation },
-        BooleanArray(world.width * world.height) { world[it % world.width, it / world.width].terrain == Terrain.OCEAN })
+        BooleanArray(world.width * world.height) { world[it % world.width, it / world.width].terrain == Terrain.OCEAN },
+        BooleanArray(world.width * world.height) { world.inlandWaterDepthMm(it) > 0.0 })
     private val count = width * height
     /** Original immutable terrain elevation in row-major order. */
     val terrainElevation = elevation.copyOf()
 
     /** Downstream row-major tile index, or -1 for ocean or the explicit closed-world terminal basin. */
-    val downstreamIndex = IntArray(count) { -1 }
+    val downstreamIndex: IntArray
 
     /** Priority-Flood filled elevation used to identify spill levels; world elevations stay unchanged. */
-    val filledElevation = DoubleArray(count)
+    val filledElevation: DoubleArray
 
     /** Count of land tiles whose downstream paths pass through each tile, including itself if land. */
     val upstreamLandTileCount = IntArray(count)
@@ -39,44 +41,12 @@ class HydrologyTopology internal constructor(
     init {
         require(width >= 3 && height >= 1 && width.toLong() * height <= Int.MAX_VALUE)
         require(elevation.size == count && ocean.size == count && elevation.all { it.isFinite() })
-        val visited = BooleanArray(count)
-        var floodOrderSize = 0
-        val floodHeap = IntHeap(count) { a, b ->
-            val elevationOrder = filledElevation[a].compareTo(filledElevation[b])
-            elevationOrder < 0 || (elevationOrder == 0 && a < b)
-        }
+        val flood = DrainageFlood(width, height)
+        val closedRoot = flood.build(oceanByTile, terrainElevation::get)
+        downstreamIndex = flood.downstream
+        filledElevation = flood.filledElevation
 
-        // Oceans are legitimate sinks; no map edge exports water.
-        val hasOcean = oceanByTile.any { it }
-        val closedRoot = if (hasOcean) -1 else terrainElevation.indices.minBy { terrainElevation[it] }
-        for (i in 0 until count) {
-            if (oceanByTile[i] || i == closedRoot) {
-                visited[i] = true
-                filledElevation[i] = terrainElevation[i]
-                floodHeap.add(i)
-            }
-        }
-
-        while (floodHeap.isNotEmpty()) {
-            val current = floodHeap.removeMin()
-            floodOrderSize++
-            val x = current % width
-            val y = current / width
-            for (dy in -1..1) for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val nx = (x + dx + width) % width
-                val ny = wrapIndex(y + dy, height)
-                val next = ny * width + nx
-                if (visited[next]) continue
-                visited[next] = true
-                filledElevation[next] = max(terrainElevation[next], filledElevation[current])
-                downstreamIndex[next] = current
-                floodHeap.add(next)
-            }
-        }
-        check(floodOrderSize == count) { "Ocean or closed basin must reach every tile" }
-
-        lakeCandidates = if (hasOcean) findLakeCandidates(terrainElevation) else listOf(
+        lakeCandidates = if (closedRoot < 0) findLakeCandidates(terrainElevation, inheritedWater) else listOf(
             // All-land fallback: one nonspilling basin whose wet footprint grows
             // from the global minimum. Its storage is finite; capacity is unbounded.
             LakeCandidate(0, IntArray(count) { it }, Double.POSITIVE_INFINITY, closedRoot)
@@ -103,7 +73,7 @@ class HydrologyTopology internal constructor(
         }
     }
 
-    private fun findLakeCandidates(elevation: DoubleArray): List<LakeCandidate> {
+    private fun findLakeCandidates(elevation: DoubleArray, inheritedWater: BooleanArray?): List<LakeCandidate> {
         val grouped = IntArray(count) { -1 }
         val queue = IntArray(count)
         val distances = IntArray(count)
@@ -119,9 +89,11 @@ class HydrologyTopology internal constructor(
             queue[tail++] = start
             grouped[start] = group
             var maximumDepth = 0.0
+            var holdsWater = false
             while (head < tail) {
                 val current = queue[head++]
                 maximumDepth = max(maximumDepth, spillLevel - elevation[current])
+                if (inheritedWater?.get(current) == true) holdsWater = true
                 val x = current % width
                 val y = current / width
                 for (dy in -1..1) for (dx in -1..1) {
@@ -137,7 +109,7 @@ class HydrologyTopology internal constructor(
                 }
             }
 
-            if (tail >= MIN_LAKE_BASIN_TILES && maximumDepth >= MIN_LAKE_DEPRESSION_DEPTH) {
+            if (holdsWater || tail >= MIN_LAKE_BASIN_TILES && maximumDepth >= MIN_LAKE_DEPRESSION_DEPTH) {
                 val basinTiles = IntArray(tail) { queue[it] }
                 basinTiles.sort()
                 var exitTile = -1
@@ -185,6 +157,7 @@ class HydrologyTopology internal constructor(
                         externalExitTile = exitTile,
                         externalDownstreamTile = exitDownstream,
                         externalSpillElevation = exitSaddle,
+                        inheritedWater = inheritedWater,
                         basinOwner = basinOwner,
                         distances = distances,
                         queue = queue,
@@ -203,11 +176,29 @@ class HydrologyTopology internal constructor(
     private fun buildSubBasins(
         tiles: IntArray, grouped: IntArray, group: Int, elevation: DoubleArray,
         externalExitTile: Int, externalDownstreamTile: Int, externalSpillElevation: Double,
-        basinOwner: IntArray, distances: IntArray, queue: IntArray,
+        inheritedWater: BooleanArray?, basinOwner: IntArray, distances: IntArray, queue: IntArray,
         candidates: MutableList<LakeCandidate>
     ) {
         val basins = mutableListOf<MutableList<Int>>()
+        // A connected inherited lake shares a water level across any submerged saddles.
+        for (tile in tiles) {
+            if (inheritedWater?.get(tile) != true || basinOwner[tile] >= 0) continue
+            val owner = basins.size
+            val members = mutableListOf(tile)
+            basins.add(members)
+            basinOwner[tile] = owner
+            var head = 0
+            while (head < members.size) {
+                neighbors(members[head++]) { next ->
+                    if (grouped[next] == group && basinOwner[next] < 0 && inheritedWater[next]) {
+                        basinOwner[next] = owner
+                        members.add(next)
+                    }
+                }
+            }
+        }
         for (tile in tiles.sortedWith(compareBy<Int> { elevation[it] }.thenBy { it })) {
+            if (basinOwner[tile] >= 0) continue
             var lower = -1
             neighbors(tile) { next ->
                 if (grouped[next] == group && (elevation[next] < elevation[tile] ||
@@ -277,7 +268,8 @@ class HydrologyTopology internal constructor(
                 }
             }
             downstreamIndex[exit] = downstream[basin]
-            if (members.size >= MIN_LAKE_BASIN_TILES && spill[basin] - members.minOf { elevation[it] } >= MIN_LAKE_DEPRESSION_DEPTH)
+            if (members.any { inheritedWater?.get(it) == true } ||
+                (members.size >= MIN_LAKE_BASIN_TILES && spill[basin] - members.minOf { elevation[it] } >= MIN_LAKE_DEPRESSION_DEPTH))
                 candidates.add(LakeCandidate(candidates.size, members.toIntArray(), spill[basin], exit))
         }
     }
@@ -329,42 +321,3 @@ data class LakeCandidate(
     val spillElevation: Double,
     val exitTileIndex: Int
 )
-
-/** Small build-time integer heap with caller-defined deterministic ordering. */
-private class IntHeap(capacity: Int, private val before: (Int, Int) -> Boolean) {
-    private val values = IntArray(capacity)
-    private var size = 0
-
-    fun isNotEmpty() = size > 0
-
-    fun add(value: Int) {
-        var child = size++
-        while (child > 0) {
-            val parent = (child - 1) / 2
-            val parentValue = values[parent]
-            if (!before(value, parentValue)) break
-            values[child] = parentValue
-            child = parent
-        }
-        values[child] = value
-    }
-
-    fun removeMin(): Int {
-        check(size > 0)
-        val minimum = values[0]
-        val last = values[--size]
-        if (size == 0) return minimum
-        var parent = 0
-        while (true) {
-            val left = parent * 2 + 1
-            if (left >= size) break
-            val right = left + 1
-            val child = if (right < size && before(values[right], values[left])) right else left
-            if (!before(values[child], last)) break
-            values[parent] = values[child]
-            parent = child
-        }
-        values[parent] = last
-        return minimum
-    }
-}

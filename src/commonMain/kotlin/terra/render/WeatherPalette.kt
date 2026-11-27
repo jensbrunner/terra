@@ -36,7 +36,6 @@ internal fun tileColor(layer: ClimateLayer, weather: EnvironmentSnapshot, x: Int
         ClimateLayer.TEMPERATURE -> interpolatePalette((weather.temperatureC(x, y) + 20.0) / 55.0, temperaturePalette)
         ClimateLayer.DAY_NIGHT -> Colors["#071321"]
         ClimateLayer.WIND -> Colors["#f3f1d4"]
-        ClimateLayer.PLATES -> Colors["#f3f1d4"]
     }
 
 private fun interpolatePalette(value: Double, colors: List<String>): RGBA {

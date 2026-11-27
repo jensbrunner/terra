@@ -6,6 +6,8 @@ import kotlin.math.floor
 internal object SimulationDisplayText {
     fun duration(seconds: Double, year: Double): String {
         val (value, unit) = when {
+            seconds >= year * 1_000_000 -> seconds / (year * 1_000_000) to "Myr"
+            seconds >= year * 1_000 -> seconds / (year * 1_000) to "kyr"
             seconds >= year -> seconds / year to "yr"
             seconds >= 86400 -> seconds / 86400 to "d"
             seconds >= 3600 -> seconds / 3600 to "h"
@@ -19,11 +21,13 @@ internal object SimulationDisplayText {
         "July", "August", "September", "October", "November", "December")
     private val monthDays = intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
-    fun date(seconds: Double, year: Double): String {
+    fun date(seconds: Double, year: Double, millionYears: Int = 0): String {
         var day = floor((seconds % year) / year * 365 + 1e-9).toInt().coerceIn(0, 364)
         var month = 0
         while (day >= monthDays[month]) { day -= monthDays[month]; month++ }
-        return "${(day + 1).toString().padStart(2, '0')} ${months[month]} · Year ${floor(seconds / year).toLong() + 1}"
+        val monthName = if (millionYears > 0) months[month].take(3) else months[month]
+        val yearNumber = millionYears * 1_000_000L + floor(seconds / year).toLong() + 1
+        return "${(day + 1).toString().padStart(2, '0')} $monthName · Year $yearNumber"
     }
 
     fun clock(seconds: Double): String {

@@ -1,12 +1,49 @@
 package terra.simulation
 
-enum class SimulationSpeed(val label: String, val simulatedSecondsPerRealSecond: Double) {
-    REALTIME("Realtime", 1.0),
-    ONE_HOUR("1h/sec", 60.0 * 60.0),
-    TWELVE_HOURS("12h/sec", 12.0 * 60.0 * 60.0),
-    ONE_DAY("1 day/sec", 24.0 * 60.0 * 60.0),
-    ONE_MONTH("1 month/sec", 365.0 * 86400.0 / 12),
-    ONE_YEAR("1 year/sec", 365.0 * 86400.0),
-    TEN_YEARS("10 years/sec", 10 * 365.0 * 86400.0),
-    MAX("Max", Double.POSITIVE_INFINITY),
+import terra.climate.YEAR_SECONDS
+
+data class SimulationSpeed(val simulatedSecondsPerRealSecond: Double) {
+    val isMax get() = simulatedSecondsPerRealSecond == MAX.simulatedSecondsPerRealSecond
+    val usesTectonicSteps get() = simulatedSecondsPerRealSecond >= 1_000 * YEAR_SECONDS
+
+    val label: String get() {
+        val rate = simulatedSecondsPerRealSecond
+        fun amount(value: Double): String {
+            val tenths = (value * 10).toLong()
+            return if (value >= 100 || tenths % 10L == 0L) (tenths / 10).toString()
+            else "${tenths / 10}.${tenths % 10}"
+        }
+        return when {
+            rate <= 1.0 -> "Realtime"
+            rate < 60 -> "${amount(rate)}×"
+            rate < 3600 -> "${amount(rate / 60)} min/s"
+            rate < 86400 -> "${amount(rate / 3600)} hr/s"
+            rate < YEAR_SECONDS -> "${amount(rate / 86400)} days/s"
+            rate < 1_000 * YEAR_SECONDS -> "${amount(rate / YEAR_SECONDS)} yr/s"
+            rate < 1_000_000 * YEAR_SECONDS -> "${amount(rate / (1_000 * YEAR_SECONDS))} kyr/s"
+            else -> "${amount(rate / (1_000_000 * YEAR_SECONDS))} Myr/s"
+        }
+    }
+
+    companion object {
+        const val MAX_MILLION_YEARS_PER_SECOND = 100.0
+        val REALTIME = SimulationSpeed(1.0)
+        val ONE_MINUTE = SimulationSpeed(60.0)
+        val ONE_HOUR = SimulationSpeed(3600.0)
+        val TWELVE_HOURS = SimulationSpeed(12.0 * 3600.0)
+        val ONE_DAY = SimulationSpeed(86400.0)
+        val ONE_MONTH = SimulationSpeed(365.0 * 86400.0 / 12)
+        val ONE_YEAR = SimulationSpeed(YEAR_SECONDS)
+        val TEN_YEARS = SimulationSpeed(10.0 * YEAR_SECONDS)
+        val HUNDRED_YEARS = SimulationSpeed(100.0 * YEAR_SECONDS)
+        val THOUSAND_YEARS = SimulationSpeed(1_000.0 * YEAR_SECONDS)
+        val TEN_THOUSAND_YEARS = SimulationSpeed(10_000.0 * YEAR_SECONDS)
+        val HUNDRED_THOUSAND_YEARS = SimulationSpeed(100_000.0 * YEAR_SECONDS)
+        val ONE_MILLION_YEARS = SimulationSpeed(1_000_000.0 * YEAR_SECONDS)
+        val TEN_MILLION_YEARS = SimulationSpeed(10_000_000.0 * YEAR_SECONDS)
+        val MAX = SimulationSpeed(MAX_MILLION_YEARS_PER_SECOND * 1_000_000 * YEAR_SECONDS)
+        val entries = listOf(REALTIME, ONE_MINUTE, ONE_HOUR, TWELVE_HOURS, ONE_DAY, ONE_MONTH,
+            ONE_YEAR, TEN_YEARS, HUNDRED_YEARS, THOUSAND_YEARS, TEN_THOUSAND_YEARS,
+            HUNDRED_THOUSAND_YEARS, ONE_MILLION_YEARS, TEN_MILLION_YEARS, MAX)
+    }
 }

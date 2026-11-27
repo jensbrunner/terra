@@ -5,6 +5,12 @@ import korlibs.korge.view.Container
 import korlibs.korge.view.Text
 import korlibs.korge.view.container
 import terra.climate.YEAR_SECONDS
+import terra.render.TectonicLayer
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import terra.simulation.WorldPresentationSnapshot
 
 /** Presents live terrain, climate, and water information for the selected tile. */
@@ -16,7 +22,9 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     private val climateText: Text
     private val rows = mutableListOf<Pair<Text, Text>>()
     private val tabs = mutableListOf<AtlasButton>()
-    private var detailed = false
+    private var tab = 0
+    private var geologyLayerSelected = false
+    private var elevationMode = false
     private var presentation: WorldPresentationSnapshot? = null
     private var requestedGeneration = -1L
     private var selectedTile: Pair<Int, Int>? = null
@@ -30,9 +38,9 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         panel = parent.container {
             headerText = atlasText(font, "Explore the map", 20.0, 12.0, 28.0)
             contextText = atlasText(font, "Select a tile to see its conditions.", 20.0, 56.0, 17.0, muted = true)
-            listOf("Overview", "Details").forEachIndexed { index, name ->
-                tabs += AtlasButton(this, font, name, 20 + index * 184.0, 96.0, 176.0, 44.0) {
-                    detailed = index == 1
+            listOf("Overview", "Details", "Geology").forEachIndexed { index, name ->
+                tabs += AtlasButton(this, font, name, 20 + index * 124.0, 96.0, 112.0, 44.0) {
+                    tab = index
                     refresh()
                 }
             }
@@ -54,7 +62,14 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         climateText = climateLabel
     }
 
-    fun update(snapshot: WorldPresentationSnapshot?, generation: Long, tile: Pair<Int, Int>?) {
+    fun update(snapshot: WorldPresentationSnapshot?, generation: Long, tile: Pair<Int, Int>?, layer: TectonicLayer?) {
+        elevationMode = layer == TectonicLayer.ELEVATION
+        val geology = layer == TectonicLayer.PLATES || layer == TectonicLayer.AGE
+        if (geologyLayerSelected != geology) {
+            if (geology) tab = 2
+            else if (tab == 2) tab = 0
+            geologyLayerSelected = geology
+        }
         presentation = snapshot
         requestedGeneration = generation
         selectedTile = tile
@@ -62,19 +77,78 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     }
 
     private fun refresh() {
-        tabs.forEachIndexed { index, button -> button.selected = (index == 1) == detailed }
+        tabs.forEachIndexed { index, button ->
+            button.view.visible = !elevationMode
+            button.selected = index == tab
+        }
+        val detailed = tab == 1
+        val showingGeology = tab == 2
         val snapshot = presentation
         val ready = snapshot != null && snapshot.progress.generation == requestedGeneration
         val tile = selectedTile
+        val geology = snapshot?.tectonics
         val selected = if (ready) tile else null
 
-        selectionText.textSize = if (selected != null && detailed) 16.0 else 18.0
+        selectionText.textSize = if (!showingGeology && selected != null && detailed) 16.0 else 18.0
         rows.forEach { (label, value) ->
-            label.visible = selected != null && !detailed
+            label.visible = !elevationMode && selected != null && !detailed
             value.visible = label.visible
         }
-        climateText.visible = selected != null && !detailed
+        climateText.visible = !elevationMode && selected != null && !detailed
         selectionText.visible = selected == null || detailed
+
+        if (elevationMode) {
+            selectionText.visible = false
+            if (selected == null || geology == null) {
+                header.text = "Elevation"
+                context.text = "Select a tile to read its elevation."
+            } else {
+                val (x, y) = selected
+                val metres = geology.elevationAt(y * geology.width + x).toDouble()
+                header.text = "${formatNumber(abs(metres), 0)} m"
+                val position = when {
+                    metres < 0 -> "Below sea level"
+                    metres > 0 -> "Above sea level"
+                    else -> "At sea level"
+                }
+                context.text = "$position · Tile $x, $y"
+            }
+            return
+        }
+
+        if (showingGeology) {
+            rows.forEach { (label, value) -> label.visible = false; value.visible = false }
+            climateText.visible = false
+            selectionText.visible = true
+            if (selected == null || geology == null) {
+                header.text = "Explore the crust"
+                context.text = "Select a tile to inspect its geology."
+                selectionText.text = ""
+                return
+            }
+            val (x, y) = selected
+            val index = y * geology.width + x
+            header.text = if (geology.continentalAt(index)) "Continental crust" else "Oceanic crust"
+            context.text = "Tile $x, $y · Plate ${geology.plateAt(index)}"
+            val boundary = geology.boundaryAt(index)
+            val drift = geology.driftAt(index)
+            val heading = (4 * atan2(drift.east, -drift.south) / PI).roundToInt()
+            val direction = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(heading + 8) % 8]
+            selectionText.text = buildString {
+                appendLine("Drift   $direction · ${formatNumber(100 * hypot(drift.east, drift.south), 0)} tiles / 100 Myr")
+                appendLine("Crust age   ${geology.crustAgeAt(index)} Myr")
+                geology.hotspotAgeAt(index)?.let { appendLine("Hotspot volcanism   $it Myr ago") }
+                appendLine("Elevation   ${formatNumber(geology.elevationAt(index).toDouble(), 0)} m")
+                appendLine("Loose sediment   ${formatNumber(geology.sedimentAt(index).toDouble(), 0)} m")
+                val sedimentaryRock = geology.sedimentaryRockAt(index)
+                if (sedimentaryRock >= 1f) {
+                    appendLine("Sedimentary rock   ${formatNumber(sedimentaryRock.toDouble(), 0)} m")
+                    appendLine("Mean burial age   ${geology.meanBurialAgeAt(index)} Myr")
+                }
+                append(boundary.label)
+            }
+            return
+        }
 
         if (selected == null || snapshot == null) {
             header.text = if (ready) "Explore the map" else "Building world…"
@@ -88,7 +162,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         val weather = snapshot.weather
         val drainage = snapshot.drainage
         val cell = world[x, y]
-        header.text = cell.terrain.label
+        header.text = if (drainage.isLakeTileWet(x, y)) "Lake" else cell.terrain.label
         context.text = "Tile $x, $y · Climate & weather"
 
         val rowsForTile = listOf(
@@ -123,8 +197,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     private fun detailedText(snapshot: WorldPresentationSnapshot, x: Int, y: Int): String {
         val weather = snapshot.weather
         val drainage = snapshot.drainage
-        return "Plate ${snapshot.world.plateId(x, y) + 1} · ${snapshot.world.plateBoundary(x, y).label}\n" +
-            "Budget interval ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
+        return "Budget interval ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
             "Annual rain   ${formatNumber(weather.rainMmThisUpdate(x, y), 3)} mm\n" +
             "Current rain rate   ${formatNumber(weather.precipitationMmPerHour(x, y), 3)} mm/h\n" +
             "Wind speed   ${formatNumber(weather.windSpeedMetersPerSecond(x, y), 1)} m/s\n" +
