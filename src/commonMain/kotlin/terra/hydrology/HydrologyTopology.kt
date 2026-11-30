@@ -10,13 +10,11 @@ import kotlin.math.max
 internal class HydrologyTopology(
     elevation: DoubleArray,
     ocean: BooleanArray,
-    inheritedWater: BooleanArray? = null,
     private val surface: SphericalSurface
 ) {
     constructor(world: World) : this(
-        DoubleArray(world.surface.tileCount) { world.cellAtSurfaceTile(it).elevation },
-        BooleanArray(world.surface.tileCount) { world.cellAtSurfaceTile(it).terrain == Terrain.OCEAN },
-        BooleanArray(world.surface.tileCount) { world.inlandWaterDepthMm(it) > 0.0 }, world.surface)
+        DoubleArray(world.surface.tileCount, world::heightMetres),
+        BooleanArray(world.surface.tileCount) { !world.isLandTile(it) }, world.surface)
     private val count = surface.tileCount
     /** Original immutable terrain elevation in cubed-sphere tile order. */
     val terrainElevation = elevation.copyOf()
@@ -29,6 +27,7 @@ internal class HydrologyTopology(
 
     /** Count of land tiles whose downstream paths pass through each tile, including itself if land. */
     val upstreamLandTileCount = IntArray(count)
+    val upstreamLandFraction = DoubleArray(count)
 
     /** Upstream-first order; every linked downstream tile occurs later in this array. */
     val processingOrder: IntArray
@@ -44,7 +43,7 @@ internal class HydrologyTopology(
         downstreamIndex = flood.downstream
         filledElevation = flood.filledElevation
 
-        lakeCandidates = if (closedRoot < 0) findLakeCandidates(terrainElevation, inheritedWater) else listOf(
+        lakeCandidates = if (closedRoot < 0) findLakeCandidates(terrainElevation) else listOf(
             // All-land fallback: one nonspilling basin whose wet footprint grows
             // from the global minimum. Its storage is finite; capacity is unbounded.
             LakeCandidate(0, IntArray(count) { it }, Double.POSITIVE_INFINITY, closedRoot)
@@ -62,16 +61,20 @@ internal class HydrologyTopology(
     }
 
     private fun buildUpstreamLandArea() {
-        for (tile in 0 until count) upstreamLandTileCount[tile] = if (oceanByTile[tile]) 0 else 1
+        for (tile in 0 until count) if (!oceanByTile[tile]) {
+            upstreamLandTileCount[tile] = 1
+            upstreamLandFraction[tile] = surface.areaFraction(tile)
+        }
         for (tile in processingOrder) {
             val downstream = downstreamIndex[tile]
             if (downstream >= 0) {
                 upstreamLandTileCount[downstream] += upstreamLandTileCount[tile]
+                upstreamLandFraction[downstream] += upstreamLandFraction[tile]
             }
         }
     }
 
-    private fun findLakeCandidates(elevation: DoubleArray, inheritedWater: BooleanArray?): List<LakeCandidate> {
+    private fun findLakeCandidates(elevation: DoubleArray): List<LakeCandidate> {
         val grouped = IntArray(count) { -1 }
         val queue = IntArray(count)
         val distances = IntArray(count)
@@ -116,11 +119,9 @@ internal class HydrologyTopology(
             queue[tail++] = start
             grouped[start] = group
             var maximumDepth = 0.0
-            var holdsWater = false
             while (head < tail) {
                 val current = queue[head++]
                 maximumDepth = max(maximumDepth, spillLevel - elevation[current])
-                if (inheritedWater?.get(current) == true) holdsWater = true
                 for (direction in SurfaceDirection.entries) {
                     val next = surface.neighbor(current, direction)
                     if (grouped[next] >= 0 || filledElevation[next] != spillLevel ||
@@ -131,7 +132,7 @@ internal class HydrologyTopology(
                 }
             }
 
-            if (holdsWater || tail >= MIN_LAKE_BASIN_TILES && maximumDepth >= MIN_LAKE_DEPRESSION_DEPTH) {
+            if (tail >= MIN_LAKE_BASIN_TILES && maximumDepth >= MIN_LAKE_DEPRESSION_DEPTH) {
                 val basinTiles = IntArray(tail) { queue[it] }
                 basinTiles.sort()
                 var exitTile = -1
@@ -163,7 +164,6 @@ internal class HydrologyTopology(
                         externalExitTile = exitTile,
                         externalDownstreamTile = exitDownstream,
                         externalSpillElevation = exitSaddle,
-                        inheritedWater = inheritedWater,
                         basinOwner = basinOwner,
                         distances = distances,
                         queue = queue,
@@ -182,27 +182,10 @@ internal class HydrologyTopology(
     private fun buildSubBasins(
         tiles: IntArray, grouped: IntArray, group: Int, elevation: DoubleArray,
         externalExitTile: Int, externalDownstreamTile: Int, externalSpillElevation: Double,
-        inheritedWater: BooleanArray?, basinOwner: IntArray, distances: IntArray, queue: IntArray,
+        basinOwner: IntArray, distances: IntArray, queue: IntArray,
         candidates: MutableList<LakeCandidate>
     ) {
         val basins = mutableListOf<MutableList<Int>>()
-        // A connected inherited lake shares a water level across any submerged saddles.
-        for (tile in tiles) {
-            if (inheritedWater?.get(tile) != true || basinOwner[tile] >= 0) continue
-            val owner = basins.size
-            val members = mutableListOf(tile)
-            basins.add(members)
-            basinOwner[tile] = owner
-            var head = 0
-            while (head < members.size) {
-                neighbors(members[head++]) { next ->
-                    if (grouped[next] == group && basinOwner[next] < 0 && inheritedWater[next]) {
-                        basinOwner[next] = owner
-                        members.add(next)
-                    }
-                }
-            }
-        }
         for (tile in tiles.sortedWith(compareBy<Int> { elevation[it] }.thenBy { it })) {
             if (basinOwner[tile] >= 0) continue
             var lower = -1
@@ -274,8 +257,7 @@ internal class HydrologyTopology(
                 }
             }
             downstreamIndex[exit] = downstream[basin]
-            if (members.any { inheritedWater?.get(it) == true } ||
-                (members.size >= MIN_LAKE_BASIN_TILES && spill[basin] - members.minOf { elevation[it] } >= MIN_LAKE_DEPRESSION_DEPTH))
+            if (members.size >= MIN_LAKE_BASIN_TILES && spill[basin] - members.minOf { elevation[it] } >= MIN_LAKE_DEPRESSION_DEPTH)
                 candidates.add(LakeCandidate(candidates.size, members.toIntArray(), spill[basin], exit))
         }
     }
@@ -314,7 +296,7 @@ internal class HydrologyTopology(
     companion object {
         /** Game-scale filtering policy for excluding tiny numerical terrain pits. */
         const val MIN_LAKE_BASIN_TILES = 4
-        const val MIN_LAKE_DEPRESSION_DEPTH = 0.015
+        const val MIN_LAKE_DEPRESSION_DEPTH = 150.0
     }
 }
 

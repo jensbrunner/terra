@@ -9,17 +9,18 @@ import korlibs.math.geom.Size
 
 /** Shared visual language; constructed once, with state changes kept out of layout code. */
 internal object AtlasUi {
-    val background = Colors["#0c151b"]
-    val panel = Colors["#15242c"]
-    val line = Colors["#36505b"]
-    val text = Colors["#e8f0ee"]
-    val muted = Colors["#b4c7cc"]
-    val accent = Colors["#82d1bb"]
-    val warm = Colors["#e9c38d"]
+    val background = Colors["#0b111a"]
+    val canvas = Colors["#0e1723"]
+    val panel = Colors["#151f2c"]
+    val line = Colors["#2b3e50"]
+    val text = Colors["#edf0eb"]
+    val muted = Colors["#acbecc"]
+    val accent = Colors["#f2d39c"]
+    val warm = Colors["#e9b773"]
 }
 
 internal fun Container.atlasCard(width: Double, height: Double) =
-    roundRect(Size(width, height), RectCorners(12), fill = AtlasUi.panel,
+    roundRect(Size(width, height), RectCorners(9), fill = AtlasUi.panel,
         stroke = AtlasUi.line, strokeThickness = 1.0)
 
 internal fun Container.atlasText(font: SystemFont, value: String, x: Double, y: Double,
@@ -30,8 +31,8 @@ internal class AtlasButton(parent: Container, font: SystemFont, label: String,
     x: Double, y: Double, width: Double, height: Double = 44.0, private val action: () -> Unit
 ) {
     val view = parent.container { }.xy(x, y)
-    private val background = view.roundRect(Size(width, height), RectCorners(7), fill = Colors.WHITE)
-    val caption = view.atlasText(font, label, 12.0, (height - 22) / 2, 18.0)
+    private val background = view.roundRect(Size(width, height), RectCorners(5), fill = Colors.WHITE)
+    val caption = view.atlasText(font, label, 10.0, (height - 19) / 2, 16.5)
     private var hover = false
     var selected = false
         set(value) { if (field != value) { field = value; refresh() } }
@@ -49,10 +50,10 @@ internal class AtlasButton(parent: Container, font: SystemFont, label: String,
 
     private fun refresh() {
         background.color = Colors[when {
-            selected && hover -> "#3c7166"
-            selected -> "#2a554d"
-            hover && enabled -> "#304650"
-            else -> "#22353e"
+            selected && hover -> "#594a37"
+            selected -> "#413a2e"
+            hover && enabled -> "#2d4052"
+            else -> "#202e3e"
         }]
         caption.color = if (selected) AtlasUi.accent else AtlasUi.text
         view.alpha = if (enabled) 1.0 else 0.4

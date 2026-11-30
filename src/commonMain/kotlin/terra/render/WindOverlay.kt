@@ -14,8 +14,12 @@ internal object WindGlyph {
     private val halo = Colors["#10252e"].withA(205)
     const val MAX_SPEED = 20.0
 
+    private fun speedFraction(speed: Double) = (speed / MAX_SPEED).coerceIn(0.0, 1.0)
+
+    fun length(speed: Double) = 1.5 + 9.0 * speedFraction(speed)
+
     fun color(speedMetersPerSecond: Double): RGBA {
-        val position = (speedMetersPerSecond / MAX_SPEED).coerceIn(0.0, 1.0) * (palette.size - 1)
+        val position = speedFraction(speedMetersPerSecond) * (palette.size - 1)
         val index = position.toInt().coerceAtMost(palette.size - 2)
         val f = position - index
         val a = palette[index]; val b = palette[index + 1]
@@ -27,7 +31,7 @@ internal object WindGlyph {
     fun draw(builder: ShapeBuilder, x: Double, y: Double, u: Double, v: Double, speed: Double, scale: Double = 1.0) {
         if (!u.isFinite() || !v.isFinite() || !speed.isFinite()) return
         val direction = hypot(u, v)
-        val strength = (speed / MAX_SPEED).coerceIn(0.0, 1.0)
+        val strength = speedFraction(speed)
         val thickness = (0.52 + 0.28 * strength) * scale
         with(builder) {
             if (speed < 0.2 || direction < 1e-9) {
@@ -37,7 +41,7 @@ internal object WindGlyph {
                 return
             }
             val dx = u / direction; val dy = v / direction
-            val length = (1.5 + 9.0 * strength) * scale
+            val length = length(speed) * scale
             val head = (0.8 + 1.1 * strength) * scale
             val halfHead = head * 0.65
             val tailX = x - dx * length / 2; val tailY = y - dy * length / 2

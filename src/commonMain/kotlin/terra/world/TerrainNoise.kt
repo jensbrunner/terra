@@ -25,7 +25,7 @@ internal class TerrainNoise(private val settings: TerrainGenerationSettings) {
         return total / weight
     }
 
-    private fun valueNoise3(x: Double, y: Double, z: Double, seed: Int): Double {
+    fun valueNoise3(x: Double, y: Double, z: Double, seed: Int): Double {
         val ix = floor(x).toInt(); val iy = floor(y).toInt(); val iz = floor(z).toInt()
         fun fade(value: Double) = value * value * value * (value * (value * 6 - 15) + 10)
         fun lerp(a: Double, b: Double, t: Double) = a + (b - a) * t

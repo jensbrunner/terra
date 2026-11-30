@@ -8,7 +8,7 @@ import terra.world.TerrainNoise
 import terra.world.PlanetScale
 import kotlin.math.*
 
-/** Finite soil, snow and drainage stores fed by seasonal climate budgets. */
+/** Finite soil, snow and drainage stores driven by the latest weather interval. */
 internal class LandscapeWater(world: World) {
     private val surface = world.surface
     private val count = surface.tileCount
@@ -19,7 +19,7 @@ internal class LandscapeWater(world: World) {
     private val soilBalance = SoilWaterBalance()
     private val snow = DoubleArray(count)
     private val substrateNoise = TerrainNoise(TerrainGenerationSettings())
-    private val mapRadius = PlanetScale.RADIUS
+    private val mapRadius = PlanetScale.RADIUS_METRES
     private val infiltrationScale = DoubleArray(count) { tile ->
         val east = surface.neighbor(tile, SurfaceDirection.EAST)
         val west = surface.neighbor(tile, SurfaceDirection.WEST)
@@ -29,13 +29,13 @@ internal class LandscapeWater(world: World) {
         val westDistance = surface.distanceRadians(tile, west) * mapRadius
         val southDistance = surface.distanceRadians(tile, south) * mapRadius
         val northDistance = surface.distanceRadians(tile, north) * mapRadius
-        val slope = abs(world.cellAtSurfaceTile(east).elevation - world.cellAtSurfaceTile(west).elevation) /
+        val slope = abs(world.heightMetres(east) - world.heightMetres(west)) /
             max(1e-6, eastDistance + westDistance) +
-            abs(world.cellAtSurfaceTile(south).elevation - world.cellAtSurfaceTile(north).elevation) /
+            abs(world.heightMetres(south) - world.heightMetres(north)) /
             max(1e-6, southDistance + northDistance)
-        (1 - 0.65 * (slope / 0.05).coerceIn(0.0, 1.0)).coerceIn(0.25, 1.0)
+        (1 - 0.65 * (slope / 0.0035).coerceIn(0.0, 1.0)).coerceIn(0.25, 1.0)
     }
-    /** Fixed substrate/rooting depth: coherent geology texture and slope, independent of cover. */
+    /** Fixed substrate/rooting depth: spatial soil texture and slope, independent of cover. */
     val soilCapacityMm = DoubleArray(count) { i ->
         val coordinate = surface.coordinate(i)
         val texture = 0.5 + 0.5 * substrateNoise.spherical(coordinate.longitudeRadians,
@@ -45,16 +45,19 @@ internal class LandscapeWater(world: World) {
     val precipitation = DoubleArray(count)
     val drainage = DoubleArray(count)
     val overflow = DoubleArray(count)
+    val actualEvaporation = DoubleArray(count)
     init {
         for (i in 0 until count) if (land[i]) {
             soil[i] = 0.3 * soilCapacityMm[i]
         }
     }
     /** Apply precipitation and evaporation depths integrated over the interval. */
-    internal fun advance(precipitationMm: DoubleArray, evaporationMm: DoubleArray, temperatureC: DoubleArray, seconds: Double) {
+    internal fun advance(precipitationMm: DoubleArray, evaporationMm: DoubleArray, temperatureC: DoubleArray,
+                         seconds: Double, rainSeconds: Double) {
         precipitationMm.copyInto(precipitation)
         drainage.fill(0.0)
         overflow.fill(0.0)
+        actualEvaporation.fill(0.0)
         val days = seconds / 86400.0
         val drainageDecay = exp(-seconds / DRAINAGE_SECONDS)
         for (i in 0 until count) {
@@ -69,20 +72,22 @@ internal class LandscapeWater(world: World) {
             val demand = evaporationMm[i]
             if (surfaceWater.isLakeWet(i)) {
                 surfaceWater.receiveLakeRainDepth(i, input)
-                surfaceWater.evaporateLakeDepth(i, demand)
+                actualEvaporation[i] = surfaceWater.evaporateLakeDepth(i, demand)
                 continue
             }
-            evolveBucket(i, input, demand, seconds, drainageDecay)
+            evolveBucket(i, input, demand, seconds, if (melt > 0) seconds else rainSeconds, drainageDecay)
         }
         surfaceWater.advance(seconds)
     }
 
-    private fun evolveBucket(tile: Int, input: Double, demand: Double, seconds: Double, drainageDecay: Double) {
-        val infiltrated = SoilWaterBalance.infiltratedMm(input, seconds, infiltrationScale[tile])
+    private fun evolveBucket(tile: Int, input: Double, demand: Double, seconds: Double,
+                             wetSeconds: Double, drainageDecay: Double) {
+        val infiltrated = SoilWaterBalance.infiltratedMm(input, wetSeconds, infiltrationScale[tile])
         val rootAccess = surfaceWater.supplyRoots(tile, min(max(0.0, demand - soil[tile] - infiltrated), 0.5 * seconds / 86400.0))
-        soilBalance.advance(soil[tile], soilCapacityMm[tile], input, seconds, infiltrationScale[tile],
+        soilBalance.advance(soil[tile], soilCapacityMm[tile], input, seconds, infiltrationScale[tile], wetSeconds,
             potentialEvaporationMm = demand, rootSupplyMm = rootAccess, drainageDecay = drainageDecay)
         soil[tile] = soilBalance.soilMm
+        actualEvaporation[tile] = soilBalance.evaporationMm
         drainage[tile] = soilBalance.drainageMm
         overflow[tile] = soilBalance.runoffMm
         surfaceWater.receiveDepth(tile, soilBalance.drainageMm, soilBalance.runoffMm)

@@ -1,61 +1,10 @@
 package terra.hydrology
 
 import kotlin.math.exp
-import kotlin.math.PI
 import kotlin.test.*
-import terra.world.SurfaceDirection
-import terra.world.Tectonics
 import terra.world.World
 
 class SurfaceWaterTest {
-    @Test
-    fun disconnectedTectonicLowlandRetainsItsWaterAsAFiniteLake() {
-        val world = World(31742, 40, 30)
-        val surface = world.surface
-        val center = surface.tileAt(0.0, 0.0)
-        val distance = IntArray(surface.tileCount) { -1 }
-        val queue = IntArray(surface.tileCount)
-        val directions = arrayOf(SurfaceDirection.NORTH, SurfaceDirection.EAST,
-            SurfaceDirection.SOUTH, SurfaceDirection.WEST)
-        var head = 0
-        var tail = 1
-        queue[0] = center
-        distance[center] = 0
-        while (head < tail) {
-            val tile = queue[head++]
-            if (distance[tile] == 6) continue
-            for (direction in directions) {
-                val next = surface.neighbor(tile, direction)
-                if (distance[next] >= 0) continue
-                distance[next] = distance[tile] + 1
-                queue[tail++] = next
-            }
-        }
-        val elevations = FloatArray(surface.tileCount) { tile ->
-            when (distance[tile]) {
-                in 0..2 -> -120f
-                in 3..6 -> 360f
-                else -> -4500f
-            }
-        }
-        val geology = Tectonics(world.seed, elevations, surface).snapshot()
-        world.applyTectonicTerrain(geology)
-        val basin = center
-        assertTrue(geology.oceanAt(surface.tileAt(PI, 0.0)))
-        assertTrue(geology.oceanAt(surface.tileAt(-PI / 2, 0.0)))
-        assertTrue(geology.elevationAt(basin) < 0)
-        assertFalse(geology.oceanAt(basin))
-        val water = SurfaceWater(world)
-        val lakeId = water.snapshot().lakeIdAtSurfaceTile(basin)
-        val stored = water.lakeWaterMmTiles(lakeId)
-        assertEquals(stored, water.totalWaterMmTiles, 1e-6)
-        assertTrue(water.snapshot().isLakeSurfaceTileWet(basin))
-        assertEquals(lakeId, water.snapshot().lakeIdAtSurfaceTile(surface.neighbor(basin, SurfaceDirection.EAST)))
-        water.evaporateLake(basin, stored)
-        water.advance(21600.0)
-        assertFalse(water.snapshot().isLakeSurfaceTileWet(basin))
-    }
-
     @Test
     fun groundwaterRecedesAnalyticallyAndRoutingAccountsForEveryDrop() {
         val world = World(31742, 48, 36)

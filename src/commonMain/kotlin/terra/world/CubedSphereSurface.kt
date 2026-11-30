@@ -42,25 +42,91 @@ class CubedSphereSurface(val faceSize: Int) : SphericalSurface {
         return SphericalCoordinate(atan2(p.y, p.x), kotlin.math.asin(p.z.coerceIn(-1.0, 1.0)))
     }
 
+    fun idAt(index: Int): SurfaceCellId {
+        val (face, column, row) = cell(index)
+        return SurfaceCellId(face, column, row)
+    }
+
+    fun baseIndex(id: SurfaceCellId): Int {
+        require((id.column shr id.level) < faceSize && (id.row shr id.level) < faceSize)
+        return tileIndex(id.face, id.column shr id.level, id.row shr id.level)
+    }
+
+    fun centerOf(id: SurfaceCellId): SphericalCoordinate {
+        baseIndex(id)
+        val childStep = step / (1 shl id.level)
+        val point = frames[id.face].point(-1 + (id.column + 0.5) * childStep, -1 + (id.row + 0.5) * childStep)
+        return SphericalCoordinate(atan2(point.y, point.x), kotlin.math.asin(point.z.coerceIn(-1.0, 1.0)))
+    }
+
+    fun cellAreaSquareMetres(id: SurfaceCellId): Double {
+        val base = baseIndex(id)
+        if (id.level == 0) return PlanetScale.SURFACE_SQUARE_METRES * areaFraction(base)
+        val childStep = step / (1 shl id.level)
+        val s = -1 + id.column * childStep
+        val t = -1 + id.row * childStep
+        val frame = frames[id.face]
+        val a = frame.point(s, t)
+        val b = frame.point(s + childStep, t)
+        val c = frame.point(s + childStep, t + childStep)
+        val d = frame.point(s, t + childStep)
+        return (triangleArea(a, b, c) + triangleArea(a, c, d)) * PlanetScale.RADIUS_METRES * PlanetScale.RADIUS_METRES
+    }
+
     override fun tileAt(longitudeRadians: Double, latitudeRadians: Double): Int {
         val latCos = cos(latitudeRadians)
         return tileAtVector(latCos * cos(longitudeRadians), latCos * sin(longitudeRadians), sin(latitudeRadians))
     }
 
     override fun tileAtVector(x: Double, y: Double, z: Double): Int {
-        val axis = when {
-            abs(x) >= abs(y) && abs(x) >= abs(z) -> if (x >= 0) 0 else 1
-            abs(y) >= abs(z) -> if (y >= 0) 2 else 3
-            else -> if (z >= 0) 4 else 5
-        }
+        val axis = faceAt(x, y, z)
         val frame = frames[axis]
-        val denominator = x * frame.normal.x + y * frame.normal.y + z * frame.normal.z
-        val s = (x * frame.u.x + y * frame.u.y + z * frame.u.z) / denominator
-        val t = (x * frame.v.x + y * frame.v.y + z * frame.v.z) / denominator
-        val x = floor((s + 1) / step).toInt().coerceIn(0, faceSize - 1)
-        val y = floor((t + 1) / step).toInt().coerceIn(0, faceSize - 1)
-        return tileIndex(axis, x, y)
+        val denominator = frame.normal.dot(x, y, z)
+        val column = ((frame.u.dot(x, y, z) / denominator + 1) / step).toInt().coerceIn(0, faceSize - 1)
+        val row = ((frame.v.dot(x, y, z) / denominator + 1) / step).toInt().coerceIn(0, faceSize - 1)
+        return tileIndex(axis, column, row)
     }
+
+    /** Bilinear stencil between tile centers, crossing onto adjacent faces at the edges. */
+    internal fun rasterSample(x: Double, y: Double, z: Double, tiles: IntArray, fractions: ByteArray,
+                              pixel: Int): Int {
+        val face = faceAt(x, y, z)
+        val frame = frames[face]
+        val denominator = frame.normal.dot(x, y, z)
+        val s = (frame.u.dot(x, y, z) / denominator + 1) / step - 0.5
+        val t = (frame.v.dot(x, y, z) / denominator + 1) / step - 0.5
+        val column = floor(s).toInt()
+        val row = floor(t).toInt()
+        val offset = pixel * 4
+        tiles[offset] = adjoiningTile(face, column, row)
+        tiles[offset + 1] = adjoiningTile(face, column + 1, row)
+        tiles[offset + 2] = adjoiningTile(face, column, row + 1)
+        tiles[offset + 3] = adjoiningTile(face, column + 1, row + 1)
+        fractions[pixel * 2] = ((s - column) * 255 + 0.5).toInt().toByte()
+        fractions[pixel * 2 + 1] = ((t - row) * 255 + 0.5).toInt().toByte()
+        return tileIndex(face, (s + 0.5).toInt().coerceIn(0, faceSize - 1),
+            (t + 0.5).toInt().coerceIn(0, faceSize - 1))
+    }
+
+    private fun adjoiningTile(face: Int, column: Int, row: Int): Int {
+        if (column in 0 until faceSize && row in 0 until faceSize) return tileIndex(face, column, row)
+        val frame = frames[face]
+        val s = -1 + (column + 0.5) * step
+        val t = -1 + (row + 0.5) * step
+        return tileAtVector(
+            frame.normal.x + frame.u.x * s + frame.v.x * t,
+            frame.normal.y + frame.u.y * s + frame.v.y * t,
+            frame.normal.z + frame.u.z * s + frame.v.z * t
+        )
+    }
+
+    private fun faceAt(x: Double, y: Double, z: Double) = when {
+        abs(x) >= abs(y) && abs(x) >= abs(z) -> if (x >= 0) 0 else 1
+        abs(y) >= abs(z) -> if (y >= 0) 2 else 3
+        else -> if (z >= 0) 4 else 5
+    }
+
+    private fun Vector3.dot(x: Double, y: Double, z: Double) = this.x * x + this.y * y + this.z * z
 
     override fun areaFraction(tile: Int) = areas[tile]
 

@@ -4,7 +4,7 @@ import terra.world.EquirectangularProjection
 import terra.world.SphericalSurface
 import kotlin.math.hypot
 
-/** Current weather, climate normals, and the most recent seasonal landscape water budget. */
+/** Current weather, climate normals, and the most recent committed water budget. */
 class EnvironmentSnapshot internal constructor(
     val width: Int, val height: Int,
     private val surface: SphericalSurface,

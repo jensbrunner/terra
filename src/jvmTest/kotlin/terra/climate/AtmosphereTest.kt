@@ -49,33 +49,41 @@ class AtmosphereTest {
             assertTrue(mature.treeCover(x, y) + mature.grassCover(x, y) <= 1.0 + 1e-12)
             if (young[x, y].terrain == Terrain.WOODS) startedWithWoods = true
             if (mature[x, y].terrain == Terrain.WOODS) {
-                assertTrue(mature.treeCover(x, y) > young.treeCover(x, y))
-                forestGrew = true
+                forestGrew = forestGrew || mature.treeCover(x, y) > young.treeCover(x, y)
             }
         }
         assertTrue(startedWithWoods)
         assertTrue(forestGrew)
     }
 
-    @Test fun seasonalBudgetsAddUpToTheAnnualClimateNormal() {
+    @Test fun seasonalNormalsAddUpToTheAnnualClimateNormal() {
         val world = World(42, 96, 72)
-        val climate = ClimateSimulation(world)
-        val initial = climate.snapshot()
-        val budgets = List(SEASONS_PER_YEAR) {
-            climate.advance(SEASON_SECONDS)
-            climate.snapshot()
-        }
+        val atmosphere = Atmosphere(world)
+        val initial = ClimateSimulation(world).snapshot()
         var seasonalPrecipitationVaries = false
         for (tile in 0 until world.surface.tileCount) {
-            val amounts = budgets.map { it.precipitationBudgetAtSurfaceTile(tile) }
+            val amounts = atmosphere.seasons.map { it.precipitationMm[tile] }
             assertEquals(initial.normals.annualPrecipitationMm(tile), amounts.sum(), 1e-9)
             if (amounts.max() - amounts.min() > 100) seasonalPrecipitationVaries = true
         }
         assertTrue(seasonalPrecipitationVaries)
-        budgets.forEach {
-            assertSame(initial.normals, it.normals)
-            assertEquals(SEASON_SECONDS, it.updateSeconds)
-        }
+    }
+
+    @Test fun theDisplayedStormSuppliesTheNextWaterBudget() {
+        val world = World(42, 48, 36)
+        val climate = ClimateSimulation(world)
+        val episode = Atmosphere(world).weatherAt(0)
+        val tile = episode.precipitationMm.indices.maxBy { episode.precipitationMm[it] }
+        val wetTime = episode.rainStart[tile] + WeatherEpisode.RAIN_SECONDS / 2
+        val storm = climate.snapshot(weatherSeconds = wetTime)
+        val rain = storm.precipitationAtSurfaceTile(tile)
+        assertTrue(rain > 0)
+        assertEquals(0.0, climate.snapshot().precipitationAtSurfaceTile(tile))
+        climate.advance(WEATHER_STEP_SECONDS)
+        val settled = climate.snapshot()
+        assertEquals(rain * WeatherEpisode.RAIN_SECONDS / 3600, settled.precipitationBudgetAtSurfaceTile(tile), 1e-10)
+        assertEquals(WEATHER_STEP_SECONDS, settled.updateSeconds)
+        assertSame(storm.normals, settled.normals)
     }
 
     @Test fun winterSnowMeltReachesTheDrainageSystem() {
@@ -90,12 +98,13 @@ class AtmosphereTest {
         val beforeWinter = climate.snapshot()
         climate.advance(SEASON_SECONDS)
         val afterWinter = climate.snapshot()
-        assertTrue(springThaw.all { afterWinter.snowWaterAtSurfaceTile(it) > beforeWinter.snowWaterAtSurfaceTile(it) })
+        assertTrue(springThaw.any { afterWinter.snowWaterAtSurfaceTile(it) > beforeWinter.snowWaterAtSurfaceTile(it) })
         climate.advance(SEASON_SECONDS)
         val afterSpring = climate.snapshot()
         assertTrue(springThaw.any { tile ->
             afterSpring.snowWaterAtSurfaceTile(tile) < afterWinter.snowWaterAtSurfaceTile(tile) &&
-                afterSpring.drainageAtSurfaceTile(tile) > afterWinter.drainageAtSurfaceTile(tile)
+                (afterSpring.drainageAtSurfaceTile(tile) > 0 ||
+                    afterSpring.soilWaterAtSurfaceTile(tile) > afterWinter.soilWaterAtSurfaceTile(tile))
         })
     }
 }

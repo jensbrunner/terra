@@ -3,6 +3,7 @@ package terra.hydrology
 import terra.world.World
 import terra.world.EquirectangularProjection
 import terra.world.SphericalSurface
+import terra.world.PlanetScale
 import kotlin.math.*
 
 /** Fixed drainage graph, three slow stores: groundwater, channels and lakes.
@@ -10,18 +11,14 @@ import kotlin.math.*
  * Only water reaching an ocean tile is returned as boundary export.
  */
 internal class SurfaceWater(
-    world: World, initialGroundwaterMm: Double = 0.0, initialLakeFraction: Double = 0.0,
-    inheritInlandWater: Boolean = true
+    world: World, initialGroundwaterMm: Double = 0.0, initialLakeFraction: Double = 0.0
 ) {
     private val topology = HydrologyTopology(world)
     private val count = world.surface.tileCount
     private val tileArea = DoubleArray(count) { world.surface.areaFraction(it) * count }
     private val lakeIds = IntArray(count) { -1 }
     private val basins = topology.lakeCandidates.map { candidate ->
-        val inheritedWater = if (inheritInlandWater) candidate.tileIndices.sumOf {
-            world.inlandWaterDepthMm(it) * tileArea[it]
-        } else 0.0
-        Lake(candidate, topology.terrainElevation, tileArea, initialLakeFraction, inheritedWater)
+        Lake(candidate, topology.terrainElevation, tileArea, initialLakeFraction)
     }
     private val groundwater = DoubleArray(count) { if (topology.isLandTile(it)) initialGroundwaterMm else 0.0 }
     private val channels = DoubleArray(count)
@@ -39,12 +36,10 @@ internal class SurfaceWater(
 
     init {
         for (lake in topology.lakeCandidates) for (tile in lake.tileIndices) lakeIds[tile] = lake.id
-        if (inheritInlandWater) {
-            for (tile in 0 until count) if (lakeIds[tile] < 0) runoff[tile] = world.inlandWaterDepthMm(tile)
-        }
         geography = SurfaceWaterGeography(world.width, world.height,
             BooleanArray(count) { topology.isLandTile(it) }, topology.downstreamIndex,
-            topology.upstreamLandTileCount, BooleanArray(count) { topology.isVirtualSpillLink(it) }, lakeIds,
+            topology.upstreamLandTileCount, topology.upstreamLandFraction,
+            BooleanArray(count) { topology.isVirtualSpillLink(it) }, lakeIds,
             world.surface)
         // Time-zero baseflow and channel inventories are funded by the initial
         // groundwater store, just as soil/lake inventories are initial conditions.
@@ -59,26 +54,6 @@ internal class SurfaceWater(
         }
         incoming.fill(0.0)
         refreshLakes()
-    }
-
-    /** Re-route existing inventories on the new graph; old lakes drain or refill new basins naturally. */
-    fun rebuild(world: World): SurfaceWater {
-        val next = SurfaceWater(world, inheritInlandWater = false)
-        for (i in 0 until count) next.receiveDepth(i, groundwater[i] + recharge[i], channels[i] + runoff[i])
-        for (lake in basins) {
-            val level = lake.level()
-            val weightedDepth = lake.candidate.tileIndices.sumOf {
-                max(0.0, level - topology.terrainElevation[it]) * tileArea[it]
-            }
-            if (weightedDepth > 0) {
-                for (i in lake.candidate.tileIndices) {
-                    val depth = max(0.0, level - topology.terrainElevation[i])
-                    next.receive(i, 0.0, lake.water * depth / weightedDepth)
-                }
-            } else next.receive(lake.candidate.exitTileIndex, 0.0,
-                lake.water / tileArea[lake.candidate.exitTileIndex])
-        }
-        return next
     }
 
     val totalWaterMmTiles get() = basins.sumOf { it.water } + tileArea.indices.sumOf { tile ->
@@ -192,8 +167,7 @@ internal class SurfaceWater(
         val candidate: LakeCandidate,
         elevation: DoubleArray,
         tileArea: DoubleArray,
-        initialFraction: Double,
-        inheritedWater: Double
+        initialFraction: Double
     ) {
         private val sortedTiles = candidate.tileIndices.sortedBy { elevation[it] }.toIntArray()
         private val heights = DoubleArray(sortedTiles.size) { elevation[sortedTiles[it]] }
@@ -212,7 +186,7 @@ internal class SurfaceWater(
             capacity = heights.indices.sumOf {
                 max(0.0, candidate.spillElevation - heights[it]) * areas[it]
             } * MM_PER_ELEVATION
-            water = inheritedWater + if (capacity.isFinite()) capacity * initialFraction else 0.0
+            water = if (capacity.isFinite()) capacity * initialFraction else 0.0
         }
         fun level(): Double {
             if (water <= 0) return heights[0]
@@ -226,13 +200,13 @@ internal class SurfaceWater(
                 (water / MM_PER_ELEVATION + prefix[flooded]) / areaPrefix[flooded])
         }
     }
-    private companion object { const val MM_PER_ELEVATION = 10_000_000.0 }
+    private companion object { const val MM_PER_ELEVATION = 1000.0 }
 }
 
 internal class SurfaceWaterGeography(
     val width: Int, val height: Int, val land: BooleanArray, val downstream: IntArray,
-    val upstream: IntArray, val virtualSpill: BooleanArray, val lakeIds: IntArray,
-    private val surface: SphericalSurface
+    val upstream: IntArray, val upstreamLandFraction: DoubleArray, val virtualSpill: BooleanArray, val lakeIds: IntArray,
+    val surface: SphericalSurface
 )
 {
     val projection = EquirectangularProjection(surface, width, height)
@@ -254,6 +228,10 @@ class SurfaceWaterSnapshot internal constructor(
     internal fun lakeIdAtSurfaceTile(tile: Int) = geography.lakeIds[tile]
     internal fun upstreamLandSurfaceTileCount(tile: Int) = geography.upstream[tile]
     internal fun dischargeSurfaceTileMmTilesPerDay(tile: Int) = discharge[tile] * 86400.0
+    fun contributingAreaSquareKilometres(tile: Int) =
+        geography.upstreamLandFraction[tile] * PlanetScale.SURFACE_SQUARE_METRES / 1e6
+    fun dischargeCubicMetresPerSecond(tile: Int) =
+        discharge[tile] * geography.surface.areaFraction(tile) * PlanetScale.SURFACE_SQUARE_METRES / 1000
     internal fun isStreamSurfaceTile(tile: Int) = isLandSurfaceTile(tile) &&
         upstreamLandSurfaceTileCount(tile) >= 12 && dischargeSurfaceTileMmTilesPerDay(tile) > 0.01
     fun isLandTile(x: Int, y: Int) = geography.land[index(x, y)]

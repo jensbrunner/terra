@@ -83,6 +83,13 @@ class TerrainSettingsPanel(
     }
     fun updateBiomeSummary(value: String) { summary.text = value }
 
+    internal fun loadSettings(value: TerrainGenerationSettings) {
+        settings = value
+        applied = value
+        renderTab()
+        refreshPendingChanges()
+    }
+
     private fun elevationSliders() = listOf(
         slider("Base elevation", { it.baseElevation }, 0.0, 0.8, 0.01, 2) { s, v -> s.copy(baseElevation = v) },
         slider("Sea level", { it.seaLevel }, 0.05, 0.7, 0.005, 3) { s, v -> s.copy(seaLevel = v) },

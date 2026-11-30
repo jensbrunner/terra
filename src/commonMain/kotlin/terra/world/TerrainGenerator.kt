@@ -144,7 +144,9 @@ internal class TerrainGenerator(
             for (i in elevation.indices) elevation[i] += delta[i]
         }
         // Incise on the same sphere graph used by the live world.
-        val topology = HydrologyTopology(elevation,
+        val topology = HydrologyTopology(DoubleArray(elevation.size) {
+            elevation[it] * PlanetScale.METRES_PER_TERRAIN_UNIT
+        },
             BooleanArray(elevation.size) { elevation[it] < settings.seaLevel }, surface = surface)
         val original = elevation.copyOf()
         for (position in topology.processingOrder.indices.reversed()) {

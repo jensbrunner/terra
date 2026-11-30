@@ -27,6 +27,9 @@ internal class Atmosphere(private val world: World) {
     private val coordinates = Array(count) { world.surface.coordinate(it) }
     private val latitude = DoubleArray(count) { coordinates[it].latitudeRadians }
     private val longitude = DoubleArray(count) { coordinates[it].longitudeRadians }
+    private val unitX = DoubleArray(count) { cos(latitude[it]) * cos(longitude[it]) }
+    private val unitY = DoubleArray(count) { cos(latitude[it]) * sin(longitude[it]) }
+    private val unitZ = DoubleArray(count) { sin(latitude[it]) }
     private val eastWind = DoubleArray(count) { 12 * ((1 - cos(4 * latitude[it])) * 0.5) - 6 }
     private val land = BooleanArray(count)
     private val westward = IntArray(count) { directionalNeighbor(it, -1, 0) }
@@ -53,14 +56,17 @@ internal class Atmosphere(private val world: World) {
     private val weather = DoubleArray(count) { tile ->
         noise.spherical(longitude[tile], latitude[tile], world.seed + 951, 3, 18.0)
     }
+    private val detailWeather = DoubleArray(count) { tile ->
+        noise.spherical(longitude[tile], latitude[tile], world.seed + 1951, 3, 7.0)
+    }
+    private var cachedWeather: WeatherEpisode? = null
 
     init { refreshGeography() }
 
-    fun refreshGeography() {
+    private fun refreshGeography() {
         for (tile in 0 until count) {
-            val cell = world.cellAtSurfaceTile(tile)
             land[tile] = world.isLandTile(tile)
-            elevation[tile] = if (land[tile]) (cell.elevation - world.seaLevel) * 10_000 else 0.0
+            elevation[tile] = if (land[tile]) world.heightMetres(tile) else 0.0
         }
         traceWind(westward, westMoisture, westRain)
         traceWind(eastward, eastMoisture, eastRain)
@@ -198,48 +204,70 @@ internal class Atmosphere(private val world: World) {
         return best
     }
 
-    fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater, totalSeconds: Double = seconds): EnvironmentSnapshot {
-        val temperature = DoubleArray(count)
-        val humidity = DoubleArray(count)
-        val clouds = DoubleArray(count)
-        val rain = DoubleArray(count)
-        val east = DoubleArray(count)
-        val south = DoubleArray(count)
-        val pressure = DoubleArray(count)
+    fun weatherAt(index: Long): WeatherEpisode {
+        cachedWeather?.let { if (it.index == index) return it }
+        val episode = WeatherEpisode(index, count)
+        val seconds = (index + 0.5) * WEATHER_STEP_SECONDS
         val phase = thermalSeason(seconds)
-        // Interpolate between quarter midpoints for continuous displayed weather across budget boundaries.
-        val seasonPosition = (seconds % YEAR_SECONDS) / SEASON_SECONDS + SEASONS_PER_YEAR - 0.5
-        val earlier = seasonPosition.toInt()
-        val seasonBlend = seasonPosition - earlier
-        val earlierRain = seasons[earlier % SEASONS_PER_YEAR].precipitationMm
-        val laterRain = seasons[(earlier + 1) % SEASONS_PER_YEAR].precipitationMm
-        val drift = seconds / (300 * DAY_SECONDS) * 2 * PI
-        val detailDrift = seconds / (90 * DAY_SECONDS) * 2 * PI
+        val season = seasons[index.mod(WEATHER_STEPS_PER_YEAR.toLong()).toInt() / WEATHER_STEPS_PER_SEASON]
+        val drift = (seconds % (300 * DAY_SECONDS)) / (300 * DAY_SECONDS) * 2 * PI
+        val detailDrift = (seconds % (90 * DAY_SECONDS)) / (90 * DAY_SECONDS) * 2 * PI
+        val cosine = cos(drift)
+        val sine = sin(drift)
+        val detailCosine = cos(detailDrift)
+        val detailSine = sin(detailDrift)
         for (i in 0 until count) {
-            val coordinate = coordinates[i]
-            val fieldPoint = world.surface.rotate(coordinate, 0.0, PI / 2, drift)
-            val detailPoint = world.surface.rotate(coordinate, -PI / 2, 0.28, detailDrift)
-            val field = sampleWeather(fieldPoint.longitudeRadians, fieldPoint.latitudeRadians)
-            val detail = sampleWeather(detailPoint.longitudeRadians, detailPoint.latitudeRadians)
-            val seasonalRain = (earlierRain[i] + (laterRain[i] - earlierRain[i]) * seasonBlend) * SEASONS_PER_YEAR
-            val wet = seasonalRain / 1800
-            val cloud = ((field * 0.75 + detail * 0.25 + wet * 0.35 - 0.08) * 5).coerceIn(0.0, 1.0)
-            clouds[i] = cloud
-            humidity[i] = (0.25 + 0.45 * moisture[i] + 0.25 * cloud).coerceIn(0.0, 1.0)
-            // Representative showers use the active season's precipitation normal.
-            rain[i] = max(0.0, cloud - 0.55) * seasonalRain / 500
-            temperature[i] = 273.15 + temperatureC[i] + phase * temperatureAmplitude[i] + field * 3
-            east[i] = eastWind[i] + field * 4
-            south[i] = detail * 5
-            pressure[i] = 1013.25 - field * 18
+            val x = unitX[i]
+            val y = unitY[i]
+            val z = unitZ[i]
+            val field = weather[world.surface.tileAtVector(cosine * x - sine * y, sine * x + cosine * y, z)]
+            val detail = detailWeather[world.surface.tileAtVector(detailCosine * x - detailSine * z, y,
+                detailSine * x + detailCosine * z)]
+            val temperature = temperatureC[i] + phase * temperatureAmplitude[i] + field * 3
+            val steering = field + 0.35 * detail
+            val depth = season.precipitationMm[i] / WEATHER_STEPS_PER_SEASON * (1 + 3.2 * steering).coerceIn(0.0, 2.5)
+            val cloud = (0.27 + 1.7 * steering + depth * 0.013).coerceIn(0.0, 1.0)
+            episode.temperatureC[i] = temperature
+            episode.precipitationMm[i] = depth
+            episode.evaporationMm[i] = (350 + 32 * max(0.0, temperature + 5)) / WEATHER_STEPS_PER_YEAR *
+                (1.15 - 0.3 * cloud)
+            episode.rainStart[i] = (0.28 + 0.24 * detail).coerceIn(0.05, 0.59) * WEATHER_STEP_SECONDS
+            episode.clouds[i] = cloud
+            episode.humidity[i] = (0.23 + 0.45 * moisture[i] + 0.30 * cloud).coerceIn(0.0, 1.0)
+            episode.east[i] = eastWind[i] + steering * 6
+            episode.south[i] = detail * 7
+            episode.pressure[i] = 1013.25 - steering * 23
         }
-        return EnvironmentSnapshot(width, height, world.surface, totalSeconds, updateSeconds, humidity, clouds, rain, temperature,
-            east, south, pressure, normals, surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),
+        cachedWeather = episode
+        return episode
+    }
+
+    fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater, totalSeconds: Double): EnvironmentSnapshot {
+        val episode = weatherAt(floor(seconds / WEATHER_STEP_SECONDS).toLong())
+        val offset = seconds - episode.index * WEATHER_STEP_SECONDS
+        return EnvironmentSnapshot(width, height, world.surface, totalSeconds, updateSeconds, episode.humidity, episode.clouds,
+            DoubleArray(count) { episode.precipitationRate(it, offset) }, DoubleArray(count) { episode.temperatureC[it] + 273.15 },
+            episode.east, episode.south, episode.pressure, normals, surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),
             DoubleArray(count) { surface.snowWaterMm(it) }, surface.precipitation.copyOf(),
             surface.drainage.copyOf(), surface.overflow.copyOf(), seconds)
     }
+}
 
-    private fun sampleWeather(longitude: Double, latitude: Double): Double {
-        return weather[world.surface.tileAt(longitude, latitude)]
-    }
+/** One deterministic weather interval. The rain rate integrates to the depth passed to hydrology. */
+internal class WeatherEpisode(val index: Long, tileCount: Int) {
+    val temperatureC = DoubleArray(tileCount)
+    val precipitationMm = DoubleArray(tileCount)
+    val evaporationMm = DoubleArray(tileCount)
+    val rainStart = DoubleArray(tileCount)
+    val clouds = DoubleArray(tileCount)
+    val humidity = DoubleArray(tileCount)
+    val east = DoubleArray(tileCount)
+    val south = DoubleArray(tileCount)
+    val pressure = DoubleArray(tileCount)
+
+    fun precipitationRate(tile: Int, offset: Double) =
+        if (offset >= rainStart[tile] && offset < rainStart[tile] + RAIN_SECONDS)
+            precipitationMm[tile] * 3600 / RAIN_SECONDS else 0.0
+
+    companion object { const val RAIN_SECONDS = 0.38 * WEATHER_STEP_SECONDS }
 }

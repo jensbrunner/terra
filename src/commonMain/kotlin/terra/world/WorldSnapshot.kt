@@ -2,20 +2,26 @@ package terra.world
 
 /** Published cells are immutable; the backing array is never shared with a mutable World. */
 class WorldSnapshot internal constructor(
-    val generation: Long, val width: Int, val height: Int, val surface: SphericalSurface,
+    val generation: Long, val seed: Int, val width: Int, val height: Int, val surface: SphericalSurface,
     private val mapProjection: EquirectangularProjection, val biomeRevision: Long,
-    val elevationRevision: Long, val seaLevel: Double,
-    private val cells: Array<Cell>, private val summary: String,
+    val seaLevel: Double,
+    internal val geography: PhysicalGeography, private val cover: Array<Terrain>,
+    private val mountainHeight: Double, private val summary: String,
     private val trees: DoubleArray,
     private val grasses: DoubleArray,
     private val limitations: Array<GrowthLimitation>
 ) {
-    operator fun get(x: Int, y: Int): Cell = cells[surfaceTile(x, y)]
-    internal fun cellAtSurfaceTile(tile: Int): Cell = cells[tile]
+    operator fun get(x: Int, y: Int): Cell = cellAtSurfaceTile(surfaceTile(x, y))
+    internal fun cellAtSurfaceTile(tile: Int): Cell =
+        Cell(seaLevel + heightMetres(tile) / PlanetScale.METRES_PER_TERRAIN_UNIT, terrain(tile))
+    fun heightMetres(tile: Int) = geography.heightMetres(tile)
+    fun isOcean(tile: Int) = geography.isOcean(tile)
+    fun landCover(tile: Int): Terrain? = if (geography.isOcean(tile)) null else cover[tile]
+    private fun terrain(tile: Int) = geography.terrainLabel(tile, cover[tile], mountainHeight)
     internal fun forEachChangedTerrainTile(previous: WorldSnapshot, action: (Int) -> Unit) {
         require(previous.generation == generation && previous.surface.tileCount == surface.tileCount)
-        for (tile in cells.indices) {
-            if (cells[tile].terrain != previous.cells[tile].terrain) action(tile)
+        for (tile in cover.indices) {
+            if (terrain(tile) != previous.terrain(tile)) action(tile)
         }
     }
     internal fun treeCoverAtSurfaceTile(tile: Int) = trees[tile]

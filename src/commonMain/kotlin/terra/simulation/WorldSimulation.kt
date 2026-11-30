@@ -4,96 +4,68 @@ import terra.MAP_WIDTH_TILES
 import terra.MAP_HEIGHT_TILES
 import terra.climate.ClimateSimulation
 import terra.climate.EnvironmentSnapshot
-import terra.climate.YEAR_SECONDS
 import terra.hydrology.SurfaceWaterSnapshot
 import terra.world.TerrainGenerationSettings
 import terra.world.World
 import terra.world.WorldSnapshot
-import terra.world.Tectonics
-import terra.world.TectonicSnapshot
 import terra.world.CubedSphereSurface
-
-internal const val MILLION_YEARS_SECONDS = 1_000_000 * YEAR_SECONDS
+import terra.world.PlanetScale
 
 data class WorldRequest(
     val generation: Long = 0, val seed: Int = 31742,
     val width: Int = MAP_WIDTH_TILES, val height: Int = MAP_HEIGHT_TILES,
-    val terrain: TerrainGenerationSettings = TerrainGenerationSettings()
-)
+    val terrain: TerrainGenerationSettings = TerrainGenerationSettings(),
+    val faceSize: Int = PlanetScale.DEFAULT_FACE_SIZE
+) {
+    init {
+        require(width > 0 && height > 0)
+        require(faceSize in 2..256)
+    }
+}
 
 data class SimulationProgress(
     val generation: Long, val completedSeconds: Double, val achievedSecondsPerWallSecond: Double,
     val pendingSeconds: Double, val paused: Boolean, val quantumSeconds: Double,
-    val rateLimited: Boolean, val millionYears: Int = 0, val calendarSeconds: Double = completedSeconds
+    val rateLimited: Boolean
 )
 
 data class WorldPresentationSnapshot(
     val progress: SimulationProgress, val world: WorldSnapshot, val weather: EnvironmentSnapshot,
-    val drainage: SurfaceWaterSnapshot, val tectonics: TectonicSnapshot
+    val drainage: SurfaceWaterSnapshot
 )
+
+data class WorldFileStatus(val message: String, val loaded: WorldRequest? = null)
 
 /** Mutable physics belongs to one worker; only immutable snapshots leave it. */
 internal class WorldSimulation(val request: WorldRequest) {
-    private val surface = CubedSphereSurface.forMapDimensions(request.width, request.height)
-    private val world = World(request.seed, request.width, request.height, request.terrain, surface)
-    private var geologicalFastForward = false
-    private val tectonics = Tectonics(request.seed,
-        FloatArray(surface.tileCount) { i ->
-            ((world.cellAtSurfaceTile(i).elevation - world.seaLevel) * 10_000).toFloat()
-        }, world.surface)
-    private var geologyView = tectonics.snapshot().also(world::applyTectonicTerrain)
+    private val world = World(request.seed, request.width, request.height, request.terrain, CubedSphereSurface(request.faceSize))
     private val climate = ClimateSimulation(world)
-    private var worldView = world.snapshot(request.generation)
-    var calendarSeconds = 0.0
-        private set
-    val millionYears get() = tectonics.millionYears
-    val completedSeconds get() = millionYears * MILLION_YEARS_SECONDS + calendarSeconds
-
-    fun advanceTectonics(steps: Int) {
-        repeat(steps) { tectonics.step() }
-    }
-
-    fun advanceGeological(seconds: Double) {
-        require(seconds.isFinite() && seconds > 0)
-        geologicalFastForward = true
-        val target = calendarSeconds + seconds
-        val steps = (target / MILLION_YEARS_SECONDS).toInt()
-        if (steps > 0) advanceTectonics(steps)
-        calendarSeconds = target - steps * MILLION_YEARS_SECONDS
-    }
-
-    private fun applyGeology() {
-        if (geologyView.millionYears == millionYears) return
-        geologyView = tectonics.snapshot()
-        world.applyTectonicTerrain(geologyView)
-        climate.refreshAfterTectonics(calendarSeconds)
-    }
+    private var published = world.snapshot(request.generation)
+    private var elapsedMillis = 0L
+    val completedSeconds get() = elapsedMillis / 1000.0
 
     fun advance(seconds: Double) {
-        require(seconds.isFinite() && seconds > 0)
-        if (geologicalFastForward) {
-            applyGeology()
-            if (climate.elapsedSeconds != calendarSeconds) climate.resumeAt(calendarSeconds)
-            geologicalFastForward = false
-        }
-        val target = calendarSeconds + seconds
-        if (target >= MILLION_YEARS_SECONDS) {
-            advanceTectonics((target / MILLION_YEARS_SECONDS).toInt())
-            calendarSeconds = target % MILLION_YEARS_SECONDS
-        } else {
-            applyGeology()
-            climate.advance(seconds)
-            calendarSeconds = climate.elapsedSeconds
-        }
+        val duration = durationMillis(seconds)
+        require(duration <= Long.MAX_VALUE - elapsedMillis)
+        advanceTo(elapsedMillis + duration)
+    }
+
+    private fun advanceTo(millis: Long) {
+        require(millis >= elapsedMillis)
+        climate.advanceTo(millis / 1000.0)
+        elapsedMillis = millis
     }
 
     fun snapshot(progress: SimulationProgress): WorldPresentationSnapshot {
-        applyGeology()
-        if (worldView.biomeRevision != world.biomeRevision || worldView.elevationRevision != world.elevationRevision) {
-            worldView = world.snapshot(request.generation)
-        }
-        val drainage = climate.surfaceState.surfaceWater.snapshot()
-        return WorldPresentationSnapshot(progress, worldView, climate.snapshot(completedSeconds, calendarSeconds), drainage, geologyView)
+        if (published.biomeRevision != world.biomeRevision) published = world.snapshot(request.generation)
+        return WorldPresentationSnapshot(progress, published, climate.snapshot(), climate.surfaceState.surfaceWater.snapshot())
+    }
+
+    fun checkpoint() = WorldCheckpoint(request, elapsedMillis)
+
+    companion object {
+        fun restore(checkpoint: WorldCheckpoint): WorldSimulation =
+            WorldSimulation(checkpoint.request).apply { advanceTo(checkpoint.elapsedMillis) }
     }
 }
 
@@ -101,6 +73,9 @@ expect class SimulationWorker(request: WorldRequest) {
     fun updateControls(speed: SimulationSpeed, paused: Boolean)
     fun regenerate(request: WorldRequest)
     fun latestSnapshot(): WorldPresentationSnapshot?
+    fun saveWorld()
+    fun loadWorld()
+    val worldFileStatus: WorldFileStatus?
     val failure: String?
     fun close()
 }
