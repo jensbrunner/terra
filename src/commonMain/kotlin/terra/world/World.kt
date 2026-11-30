@@ -2,6 +2,7 @@ package terra.world
 
 import kotlin.math.expm1
 import kotlin.math.max
+import kotlin.math.roundToInt
 import terra.MAP_HEIGHT_TILES
 import terra.MAP_WIDTH_TILES
 
@@ -12,13 +13,14 @@ class World(
     val seed: Int,
     val width: Int = MAP_WIDTH_TILES,
     val height: Int = MAP_HEIGHT_TILES,
-    internal val settings: TerrainGenerationSettings = TerrainGenerationSettings()
+    internal val settings: TerrainGenerationSettings = TerrainGenerationSettings(),
+    val surface: SphericalSurface = CubedSphereSurface.forMapDimensions(width, height)
 ) {
-    private val tileCount = width * height
-    private val cells = TerrainGenerator(seed, width, height, settings).generate()
+    private val tileCount = surface.tileCount
+    internal val mapProjection = EquirectangularProjection(surface, width, height)
+    private val cells = TerrainGenerator(seed, settings, surface).generate()
         .map { Cell(it, classifyPhysicalTerrain(it)) }
         .toTypedArray()
-    private val terrainChanges = BooleanArray(tileCount)
     private val inlandWaterMetres = FloatArray(tileCount)
     private val trees = DoubleArray(tileCount)
     private val grasses = DoubleArray(tileCount) { if (cells[it].terrain == Terrain.OCEAN) 0.0 else 1.0 }
@@ -31,6 +33,8 @@ class World(
         private set
 
     operator fun get(x: Int, y: Int): Cell = cells[index(x, y)]
+    internal fun cellAtSurfaceTile(tile: Int) = cells[tile]
+    internal fun isLandTile(tile: Int) = cells[tile].terrain != Terrain.OCEAN
 
     fun isLand(x: Int, y: Int) = this[x, y].terrain != Terrain.OCEAN
 
@@ -42,6 +46,7 @@ class World(
     }
 
     internal fun applyTectonicTerrain(tectonics: TectonicSnapshot) {
+        require(tectonics.tileCount == tileCount)
         for (i in cells.indices) {
             val metres = tectonics.elevationAt(i)
             val elevation = seaLevel + metres / 10_000.0
@@ -53,6 +58,7 @@ class World(
             limitations[i] = GrowthLimitation.NONE
         }
         elevationRevision++
+        biomeRevision++
     }
 
     /** Annual climate sets carrying capacity; cover takes years to establish or die back. */
@@ -61,13 +67,11 @@ class World(
         val forestLoss = -expm1(-years / 5.0)
         val grassResponse = -expm1(-years / 3.0)
         for (i in cells.indices) {
-            val x = i % width
-            val y = i / width
-            if (!isLand(x, y)) continue
+            if (!isLandTile(i)) continue
             val warm = smoothstep(temperatureC[i], -8.0, 10.0)
             val moisture = waterAvailability[i].coerceIn(0.0, 1.0)
             val water = smoothstep(moisture, 0.12, 0.55)
-            val rock = smoothstep(elevationMeters(x, y), 2400.0, 4200.0)
+            val rock = smoothstep((cells[i].elevation - seaLevel) * 10_000, 2400.0, 4200.0)
             val targetTrees = 0.94 * warm * smoothstep(moisture, 0.45, 0.9) * (1 - rock)
             trees[i] += (targetTrees - trees[i]) * if (targetTrees > trees[i]) forestGrowth else forestLoss
             val targetGrass = (1 - trees[i]) * warm * water * (1 - rock)
@@ -90,20 +94,10 @@ class World(
         grasses.copyInto(grassCover)
     }
 
-    fun snapshot(generation: Long, previous: WorldSnapshot? = null): WorldSnapshot {
-        if (previous != null && previous.generation == generation) {
-            for (i in cells.indices) {
-                if (cells[i].terrain != previous[i % width, i / width].terrain) terrainChanges[i] = true
-            }
-        }
-
-        val changedTiles = IntArray(terrainChanges.count { it })
-        var next = 0
-        for (i in terrainChanges.indices) if (terrainChanges[i]) changedTiles[next++] = i
-
+    fun snapshot(generation: Long): WorldSnapshot {
         return WorldSnapshot(
-            generation, width, height, biomeRevision, elevationRevision, seaLevel,
-            cells.copyOf(), landBiomeSummary(), changedTiles,
+            generation, width, height, surface, mapProjection, biomeRevision, elevationRevision, seaLevel,
+            cells.copyOf(), landBiomeSummary(),
             trees.copyOf(), grasses.copyOf(), limitations.copyOf()
         )
     }
@@ -131,19 +125,23 @@ class World(
 
     /** Single pass keeps the inspector summary cheap as the live map changes. */
     fun landBiomeSummary(): String {
-        val counts = IntArray(Terrain.entries.size)
-        for (cell in cells) if (cell.terrain != Terrain.OCEAN) counts[cell.terrain.ordinal]++
-        val landCount = counts.sum()
-        if (landCount == 0) return "No land"
+        val areaByTerrain = DoubleArray(Terrain.entries.size)
+        var landArea = 0.0
+        for (tile in cells.indices) if (cells[tile].terrain != Terrain.OCEAN) {
+            val area = surface.areaFraction(tile)
+            areaByTerrain[cells[tile].terrain.ordinal] += area
+            landArea += area
+        }
+        if (landArea == 0.0) return "No land"
 
-        fun percent(terrain: Terrain) = counts[terrain.ordinal] * 100 / landCount
+        fun percent(terrain: Terrain) = (areaByTerrain[terrain.ordinal] * 100 / landArea).roundToInt()
         return "Plains ${percent(Terrain.PLAINS)}% · Steppe ${percent(Terrain.STEPPE)}% · " +
             "Woods ${percent(Terrain.WOODS)}%\n" +
             "Desert ${percent(Terrain.DESERT)}% · Tundra ${percent(Terrain.TUNDRA)}% · " +
             "Mountains ${percent(Terrain.MOUNTAINS)}%"
     }
 
-    private fun index(x: Int, y: Int) = worldIndex(x, y, width, height)
+    private fun index(x: Int, y: Int) = mapProjection.tileAtPixel(x, y)
 
     private fun smoothstep(value: Double, edge0: Double, edge1: Double): Double {
         val t = ((value - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)

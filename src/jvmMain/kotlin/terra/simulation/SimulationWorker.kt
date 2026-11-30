@@ -51,7 +51,7 @@ actual class SimulationWorker actual constructor(request: WorldRequest) {
                         previousWall = System.nanoTime(); rateStarted = previousWall
                         changed = true
                     }
-                    val simulation = owner!!
+                    val simulation = owner
                     val now = System.nanoTime()
                     val command = controls.get()
                     val geological = command.speed.usesTectonicSteps

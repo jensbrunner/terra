@@ -2,27 +2,26 @@ package terra.hydrology
 
 import terra.world.Terrain
 import terra.world.World
-import terra.world.wrapIndex
-import terra.world.worldIndex
+import terra.world.SphericalSurface
+import terra.world.SurfaceDirection
 import kotlin.math.max
 
-/** Immutable D8 drainage geography: periodic longitude and latitude. */
-class HydrologyTopology internal constructor(
-    val width: Int,
-    val height: Int,
+/** Immutable D8 drainage geography on the cubed-sphere tile graph. */
+internal class HydrologyTopology(
     elevation: DoubleArray,
     ocean: BooleanArray,
-    inheritedWater: BooleanArray? = null
+    inheritedWater: BooleanArray? = null,
+    private val surface: SphericalSurface
 ) {
-    constructor(world: World) : this(world.width, world.height,
-        DoubleArray(world.width * world.height) { world[it % world.width, it / world.width].elevation },
-        BooleanArray(world.width * world.height) { world[it % world.width, it / world.width].terrain == Terrain.OCEAN },
-        BooleanArray(world.width * world.height) { world.inlandWaterDepthMm(it) > 0.0 })
-    private val count = width * height
-    /** Original immutable terrain elevation in row-major order. */
+    constructor(world: World) : this(
+        DoubleArray(world.surface.tileCount) { world.cellAtSurfaceTile(it).elevation },
+        BooleanArray(world.surface.tileCount) { world.cellAtSurfaceTile(it).terrain == Terrain.OCEAN },
+        BooleanArray(world.surface.tileCount) { world.inlandWaterDepthMm(it) > 0.0 }, world.surface)
+    private val count = surface.tileCount
+    /** Original immutable terrain elevation in cubed-sphere tile order. */
     val terrainElevation = elevation.copyOf()
 
-    /** Downstream row-major tile index, or -1 for ocean or the explicit closed-world terminal basin. */
+    /** Downstream tile index, or -1 for ocean or the explicit closed-world terminal basin. */
     val downstreamIndex: IntArray
 
     /** Priority-Flood filled elevation used to identify spill levels; world elevations stay unchanged. */
@@ -39,9 +38,8 @@ class HydrologyTopology internal constructor(
     private val oceanByTile = ocean.copyOf()
 
     init {
-        require(width >= 3 && height >= 1 && width.toLong() * height <= Int.MAX_VALUE)
         require(elevation.size == count && ocean.size == count && elevation.all { it.isFinite() })
-        val flood = DrainageFlood(width, height)
+        val flood = DrainageFlood(surface)
         val closedRoot = flood.build(oceanByTile, terrainElevation::get)
         downstreamIndex = flood.downstream
         filledElevation = flood.filledElevation
@@ -78,8 +76,37 @@ class HydrologyTopology internal constructor(
         val queue = IntArray(count)
         val distances = IntArray(count)
         val basinOwner = IntArray(count) { -1 }
+        val downstreamPath = IntArray(count)
+        val pathGroup = IntArray(count) { -1 }
+        val pathReachesGroup = BooleanArray(count)
         val candidates = ArrayList<LakeCandidate>()
         var group = 0
+
+        fun drainsBackInto(start: Int, targetGroup: Int): Boolean {
+            var cursor = start
+            var pathSize = 0
+            var reachesGroup = false
+            while (cursor >= 0 && pathSize < count) {
+                if (grouped[cursor] == targetGroup) {
+                    reachesGroup = true
+                    break
+                }
+                if (pathGroup[cursor] == targetGroup) {
+                    reachesGroup = pathReachesGroup[cursor]
+                    break
+                }
+                downstreamPath[pathSize++] = cursor
+                cursor = downstreamIndex[cursor]
+            }
+            // Match the old bounded walk: exhausting the tile count is treated as a loop.
+            if (pathSize == count) reachesGroup = true
+            for (i in 0 until pathSize) {
+                val tile = downstreamPath[i]
+                pathGroup[tile] = targetGroup
+                pathReachesGroup[tile] = reachesGroup
+            }
+            return reachesGroup
+        }
 
         for (start in 0 until count) {
             if (filledElevation[start] <= elevation[start] || grouped[start] >= 0) continue
@@ -94,13 +121,8 @@ class HydrologyTopology internal constructor(
                 val current = queue[head++]
                 maximumDepth = max(maximumDepth, spillLevel - elevation[current])
                 if (inheritedWater?.get(current) == true) holdsWater = true
-                val x = current % width
-                val y = current / width
-                for (dy in -1..1) for (dx in -1..1) {
-                    if (dx == 0 && dy == 0) continue
-                    val nx = (x + dx + width) % width
-                    val ny = wrapIndex(y + dy, height)
-                    val next = ny * width + nx
+                for (direction in SurfaceDirection.entries) {
+                    val next = surface.neighbor(current, direction)
                     if (grouped[next] >= 0 || filledElevation[next] != spillLevel ||
                         filledElevation[next] <= elevation[next]
                     ) continue
@@ -116,26 +138,10 @@ class HydrologyTopology internal constructor(
                 var exitDownstream = -1
                 var exitSaddle = Double.POSITIVE_INFINITY
                 for (tile in basinTiles) {
-                    val x = tile % width
-                    val y = tile / width
-                    for (dy in -1..1) for (dx in -1..1) {
-                        if (dx == 0 && dy == 0) continue
-                        val nx = (x + dx + width) % width
-                        val ny = wrapIndex(y + dy, height)
-                        val next = ny * width + nx
+                    for (direction in SurfaceDirection.entries) {
+                        val next = surface.neighbor(tile, direction)
                         if (grouped[next] == group) continue
-                        var cursor = next
-                        var reachesThisBasin = false
-                        var traversed = 0
-                        while (cursor >= 0 && traversed < count) {
-                            if (grouped[cursor] == group) {
-                                reachesThisBasin = true
-                                break
-                            }
-                            cursor = downstreamIndex[cursor]
-                            traversed++
-                        }
-                        if (reachesThisBasin || traversed == count) continue
+                        if (drainsBackInto(next, group)) continue
                         val saddle = max(elevation[tile], elevation[next])
                         if (saddle < exitSaddle ||
                             (saddle == exitSaddle && (exitTile < 0 || tile < exitTile ||
@@ -275,10 +281,8 @@ class HydrologyTopology internal constructor(
     }
 
     private inline fun neighbors(tile: Int, visit: (Int) -> Unit) {
-        val x = tile % width; val y = tile / width
-        for (dy in -1..1) for (dx in -1..1) {
-            if (dx == 0 && dy == 0) continue
-            val next = worldIndex(x + dx, y + dy, width, height)
+        for (direction in SurfaceDirection.entries) {
+            val next = surface.neighbor(tile, direction)
             if (next != tile) visit(next)
         }
     }
@@ -315,7 +319,7 @@ class HydrologyTopology internal constructor(
 }
 
 /** Potential inland basin metadata; these tiles are not assumed to contain water. */
-data class LakeCandidate(
+internal data class LakeCandidate(
     val id: Int,
     val tileIndices: IntArray,
     val spillElevation: Double,

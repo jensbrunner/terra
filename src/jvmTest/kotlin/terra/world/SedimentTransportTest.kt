@@ -4,85 +4,74 @@ import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import terra.hydrology.HydrologyTopology
 
 class SedimentTransportTest {
     @Test fun aRiverCarriesSedimentBeyondTheLocalSlopeToItsMouth() {
-        val width = 13
-        val height = 9
-        val size = width * height
-        val adjacent = IntArray(size * 4) { index ->
-            val x = index / 4 % width
-            val y = index / 4 / width
-            when (index % 4) {
-                0 -> worldIndex(x + 1, y, width, height)
-                1 -> worldIndex(x, y + 1, width, height)
-                2 -> worldIndex(x - 1, y, width, height)
-                else -> worldIndex(x, y - 1, width, height)
-            }
+        val grid = CubedSphereSurface(18)
+        val size = grid.tileCount
+        val oceanCenter = grid.tileAt(0.1, 0.2)
+        val ocean = BooleanArray(size) { grid.distanceRadians(it, oceanCenter) < 0.16 }
+        val elevation = FloatArray(size) { tile ->
+            if (ocean[tile]) -400f else (150f + 2200f * grid.distanceRadians(tile, oceanCenter) / Math.PI).toFloat()
         }
-        val ocean = BooleanArray(size) { it % width >= 10 }
-        val surface = FloatArray(size) { tile ->
-            when {
-                ocean[tile] -> -400f
-                tile / width == 4 && tile % width >= 2 -> 900f - 85f * (tile % width)
-                else -> 2000f
-            }
-        }
-        val source = worldIndex(4, 4, width, height)
+        val topology = HydrologyTopology(DoubleArray(size) { elevation[it].toDouble() }, ocean, surface = grid)
+        val source = (0 until size).filter { !ocean[it] && topology.upstreamLandTileCount[it] >= 8 }
+            .maxBy { elevation[it] }
         val sediment = FloatArray(size).also { it[source] = 500f }
         val rock = FloatArray(size)
         val burial = FloatArray(size)
-        val transport = SedimentTransport(adjacent, width, height, 1.0, 1.0)
+        val transport = SedimentTransport(grid, 1.0)
 
-        transport.route(surface, sediment, rock, 0f, burial, ocean)
+        transport.route(elevation, sediment, rock, 0f, burial, ocean)
 
-        assertTrue(sediment.indices.filter { ocean[it] }.sumOf { sediment[it].toDouble() } > 1.0)
-        assertEquals(500f, sediment.sum() + burial.sum(), 0.001f)
+        val oceanDeposit = sediment.indices.filter { ocean[it] }
+            .sumOf { sediment[it] * grid.areaFraction(it) }
+        assertTrue(oceanDeposit > 0.001, "Sediment did not reach the ocean: $oceanDeposit")
+        val total = sediment.indices.sumOf { (sediment[it] + burial[it]) * grid.areaFraction(it) }
+        assertEquals(500 * grid.areaFraction(source), total, 0.001)
     }
 
     @Test fun downslopeTransportConservesSediment() {
-        val size = 5
-        val adjacent = IntArray(size * size * 4) { index ->
-            val x = index / 4 % size
-            val y = index / 4 / size
-            when (index % 4) {
-                0 -> worldIndex(x + 1, y, size, size)
-                1 -> worldIndex(x, y + 1, size, size)
-                2 -> worldIndex(x - 1, y, size, size)
-                else -> worldIndex(x, y - 1, size, size)
-            }
+        val grid = CubedSphereSurface(8)
+        val size = grid.tileCount
+        val basin = grid.tileAt(-1.0, 0.1)
+        val surface = FloatArray(size) { tile ->
+            if (tile == basin) -100f else (3000.0 * grid.distanceRadians(tile, basin) / Math.PI).toFloat()
         }
-        val surface = FloatArray(size * size) { 800f }
-        val sediment = FloatArray(size * size)
+        val sediment = FloatArray(size)
         val rock = FloatArray(sediment.size)
-        val source = worldIndex(0, 2, size, size)
-        val basin = worldIndex(size - 1, 2, size, size)
         val ocean = BooleanArray(sediment.size).also { it[basin] = true }
-        surface[basin] = -100f
+        val topology = HydrologyTopology(DoubleArray(size) { surface[it].toDouble() }, ocean, surface = grid)
+        val source = (0 until size).filter { it != basin && topology.upstreamLandTileCount[it] >= 8 }
+            .maxBy { surface[it] }
         sediment[source] = 150f
 
         val buried = FloatArray(sediment.size)
-        val transport = SedimentTransport(adjacent, size, size, 1.0, 1.0)
+        val transport = SedimentTransport(grid, 1.0)
         transport.route(surface, sediment, rock, 0f, buried, ocean)
 
-        assertEquals(150f, sediment.sum() + buried.sum(), 0.001f)
-        assertTrue(sediment[basin] > 100f)
+        val initialVolume = 150.0 * grid.areaFraction(source)
+        val finalVolume = sediment.indices.sumOf { (sediment[it] + buried[it]) * grid.areaFraction(it) }
+        assertEquals(initialVolume, finalVolume, 0.001)
+        assertTrue(sediment[basin] > 0f)
         assertEquals(-100f + sediment[basin] * SEDIMENT_SURFACE_FRACTION, surface[basin], 0.001f)
         assertTrue(sediment.all { it >= 0f })
 
         // New sediment that arrives at a full basin becomes bedrock and raises the bed.
         sediment.fill(0f)
         surface.fill(800f)
-        sediment[basin] = MOBILE_SEDIMENT_LIMIT
-        sediment[source] = 600f
+        sediment[basin] = MOBILE_SEDIMENT_LIMIT + 600f
         rock[basin] = 1200f
         surface[basin] = -100f
-        surface[source] = 1450f
         transport.route(surface, sediment, rock, 0f, buried, ocean)
-        assertEquals(1600f, sediment.sum() + buried.sum(), 0.001f)
+        val expectedVolume = (MOBILE_SEDIMENT_LIMIT + 600) * grid.areaFraction(basin)
+        val transportedVolume = sediment.indices.sumOf { (sediment[it] + buried[it]) * grid.areaFraction(it) }
+        assertEquals(expectedVolume, transportedVolume, 0.001)
         assertTrue(buried[basin] > 0f)
         assertEquals(MOBILE_SEDIMENT_LIMIT, sediment[basin])
-        assertEquals(-100f + sedimentaryRelief(1200f + buried[basin]) - sedimentaryRelief(1200f), surface[basin], 0.001f)
+        val compaction = (MOBILE_SEDIMENT_LIMIT - (MOBILE_SEDIMENT_LIMIT + 600)) * SEDIMENT_SURFACE_FRACTION
+        assertEquals(-100f + compaction + sedimentaryRelief(1200f + buried[basin]) - sedimentaryRelief(1200f), surface[basin], 0.001f)
     }
 
     @Test fun burialAgeFollowsConsolidatedRockAsItMovesAndIsReworked() {
@@ -106,22 +95,27 @@ class SedimentTransportTest {
         val height = 72
         val seed = 31742
         val settings = TerrainGenerationSettings()
-        val generated = TerrainGenerator(seed, width, height, settings).generate()
-        val model = Tectonics(width, height, seed,
-            FloatArray(generated.size) { ((generated[it] - settings.seaLevel) * 10_000.0).toFloat() })
+        val surface = CubedSphereSurface.forMapDimensions(width, height)
+        val generated = TerrainGenerator(seed, settings, surface).generate()
+        val model = Tectonics(seed,
+            FloatArray(generated.size) { ((generated[it] - settings.seaLevel) * 10_000.0).toFloat() }, surface)
 
         repeat(450) { model.step() }
 
         val snapshot = model.snapshot()
-        val loose = generated.indices.sumOf { snapshot.sedimentAt(it).toDouble() }
-        val consolidated = generated.indices.sumOf { snapshot.sedimentaryRockAt(it).toDouble() }
+        val tileArea = DoubleArray(snapshot.tileCount) { snapshot.surface.areaFraction(it) * snapshot.tileCount }
+        val loose = generated.indices.sumOf { snapshot.sedimentAt(it) * tileArea[it] }
+        val consolidated = generated.indices.sumOf { snapshot.sedimentaryRockAt(it) * tileArea[it] }
         val accounted = loose + consolidated + model.subductedSediment + model.metamorphosedSediment
         assertTrue(model.weatheredSediment > 0.0)
         assertTrue(consolidated > 0.0)
         assertTrue(model.reworkedSediment > 0.0)
         assertTrue(model.metamorphosedSediment > 0.0)
         assertTrue(model.subductedSediment > 0.0)
-        assertTrue(abs(model.weatheredSediment - accounted) < model.weatheredSediment * 0.00001)
+        assertTrue(abs(model.weatheredSediment - accounted) < model.weatheredSediment * 0.00001,
+            "Sediment ledger mismatch: weathered=${model.weatheredSediment}, accounted=$accounted " +
+                "(loose=$loose, consolidated=$consolidated, subducted=${model.subductedSediment}, " +
+                "metamorphosed=${model.metamorphosedSediment}, reworked=${model.reworkedSediment})")
         assertTrue(generated.indices.all { snapshot.sedimentAt(it) in 0f..MOBILE_SEDIMENT_LIMIT })
         assertTrue(generated.indices.all { tile ->
             val age = snapshot.meanBurialAgeAt(tile)

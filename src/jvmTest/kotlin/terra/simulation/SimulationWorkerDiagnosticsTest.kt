@@ -35,6 +35,9 @@ class SimulationWorkerDiagnosticsTest {
                 val seconds = (System.nanoTime() - begin) / 1e9
                 assertTrue(frozen.progress.millionYears > retained.progress.millionYears,
                     "The maximum speed should advance tectonic time")
+                assertTrue(frozen.progress.millionYears - retained.progress.millionYears > 170,
+                    "The max-speed worker should pass the reported 170 Myr freeze point in one window; " +
+                        "advanced ${frozen.progress.millionYears - retained.progress.millionYears} Myr")
                 assertTrue(frozen.progress.achievedSecondsPerWallSecond.isFinite())
                 val rate = (frozen.progress.completedSeconds - initial) / YEAR_SECONDS / seconds
                 file.appendText("trial=$trial calendarYearsPerSecond=$rate windowSeconds=$seconds\n")

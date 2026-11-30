@@ -1,8 +1,8 @@
 package terra.climate
 
 import kotlin.math.*
-import terra.world.TerrainGenerator.Companion.REFERENCE_HEIGHT
-import terra.world.TerrainGenerator.Companion.REFERENCE_WIDTH
+import terra.world.PlanetScale
+import terra.world.SurfaceDirection
 import terra.world.TerrainGenerationSettings
 import terra.world.TerrainNoise
 import terra.world.World
@@ -11,118 +11,191 @@ import terra.world.World
 internal class Atmosphere(private val world: World) {
     private val width = world.width
     private val height = world.height
-    private val count = width * height
+    private val count = world.surface.tileCount
     val temperatureC = DoubleArray(count)
-    val annualRain = DoubleArray(count)
-    val evaporation = DoubleArray(count)
     val moisture = DoubleArray(count)
-    private val latitude = DoubleArray(height) { asin(1 - 2.0 * (it + 0.5) / height) }
-    private val westExposure = DoubleArray(height) { (1 - cos(4 * latitude[it])) * 0.5 }
-    private val eastWind = DoubleArray(height) { 12 * westExposure[it] - 6 }
+    internal class Season(tileCount: Int) {
+        val precipitationMm = DoubleArray(tileCount)
+        val potentialEvaporationMm = DoubleArray(tileCount)
+        val temperatureC = DoubleArray(tileCount)
+    }
+    val seasons = List(SEASONS_PER_YEAR) { Season(count) }
+    private val seasonPhase = DoubleArray(SEASONS_PER_YEAR) { thermalSeason((it + 0.5) * SEASON_SECONDS) }
+    private val precipitationWeight = DoubleArray(SEASONS_PER_YEAR)
+    private val temperatureAmplitude = DoubleArray(count)
+    private lateinit var normals: ClimateNormals
+    private val coordinates = Array(count) { world.surface.coordinate(it) }
+    private val latitude = DoubleArray(count) { coordinates[it].latitudeRadians }
+    private val longitude = DoubleArray(count) { coordinates[it].longitudeRadians }
+    private val eastWind = DoubleArray(count) { 12 * ((1 - cos(4 * latitude[it])) * 0.5) - 6 }
     private val land = BooleanArray(count)
-    private val westMoisture = DoubleArray(width)
-    private val eastMoisture = DoubleArray(width)
-    private val westRain = DoubleArray(width)
-    private val eastRain = DoubleArray(width)
+    private val westward = IntArray(count) { directionalNeighbor(it, -1, 0) }
+    private val eastward = IntArray(count) { directionalNeighbor(it, 1, 0) }
+    private val northward = IntArray(count) { directionalNeighbor(it, 0, 1) }
+    private val southward = IntArray(count) { directionalNeighbor(it, 0, -1) }
+    private val westMoisture = DoubleArray(count)
+    private val eastMoisture = DoubleArray(count)
+    private val westRain = DoubleArray(count)
+    private val eastRain = DoubleArray(count)
     private val oceanExposure = DoubleArray(count)
     private val slopeRain = DoubleArray(count)
-    private val mixingRadius = max(1, (height / REFERENCE_HEIGHT * 4).roundToInt())
-    private val cellSpacing = REFERENCE_WIDTH / width
+    private val cellSpacing = PlanetScale.RADIUS * sqrt(4 * PI / count)
+    private val mixingRadius = max(1, (4 / cellSpacing).roundToInt())
+    private val traceSteps = max(mixingRadius, (2 * 68 / cellSpacing).roundToInt())
+    private val windPath = IntArray(traceSteps + 1)
     private val inlandDecay = exp(-cellSpacing / 68.0)
     private val terrainResponse = 1 - exp(-cellSpacing / 2.8)
     private val elevation = DoubleArray(count)
-    private val continentality = DoubleArray(count)
     private val noise = TerrainNoise(TerrainGenerationSettings())
-    private val regionalNoise = DoubleArray(count) { i ->
-        noise.periodic((i % width + 0.5) * REFERENCE_WIDTH / width, (i / width + 0.5) * REFERENCE_HEIGHT / height,
-            world.seed + 421, 3, 55.0)
+    private val regionalNoise = DoubleArray(count) { tile ->
+        noise.spherical(longitude[tile], latitude[tile], world.seed + 421, 3, 55.0)
     }
-    private val weatherWidth = 64
-    private val weatherHeight = 32
-    private val weather = DoubleArray(weatherWidth * weatherHeight) {
-        noise.periodic(it % weatherWidth * REFERENCE_WIDTH / weatherWidth, it / weatherWidth * REFERENCE_HEIGHT / weatherHeight,
-            world.seed + 951, 3, 18.0)
+    private val weather = DoubleArray(count) { tile ->
+        noise.spherical(longitude[tile], latitude[tile], world.seed + 951, 3, 18.0)
     }
 
     init { refreshGeography() }
 
     fun refreshGeography() {
-        for (i in 0 until count) {
-            val x = i % width
-            val y = i / width
-            elevation[i] = world.elevationMeters(x, y)
-            land[i] = world.isLand(x, y)
+        for (tile in 0 until count) {
+            val cell = world.cellAtSurfaceTile(tile)
+            land[tile] = world.isLandTile(tile)
+            elevation[tile] = if (land[tile]) (cell.elevation - world.seaLevel) * 10_000 else 0.0
         }
-        for (y in 0 until height) {
-            crossLatitude(y, 1, westMoisture, westRain)
-            crossLatitude(y, -1, eastMoisture, eastRain)
-            val west = westExposure[y]
-            for (x in 0 until width) {
-                val i = y * width + x
-                oceanExposure[i] = westMoisture[x] * west + eastMoisture[x] * (1 - west)
-                slopeRain[i] = westRain[x] * west + eastRain[x] * (1 - west)
-            }
+        traceWind(westward, westMoisture, westRain)
+        traceWind(eastward, eastMoisture, eastRain)
+        for (tile in 0 until count) {
+            val west = (1 - cos(4 * latitude[tile])) * 0.5
+            oceanExposure[tile] = westMoisture[tile] * west + eastMoisture[tile] * (1 - west)
+            slopeRain[tile] = westRain[tile] * west + eastRain[tile] * (1 - west)
         }
-        for (y in 0 until height) {
-            val latitudeDegrees = latitude[y] * 180 / PI
-            val sun = sin(latitude[y]).pow(2)
-            for (x in 0 until width) {
-                val i = y * width + x
-                val regional = regionalNoise[i]
-                // Regional departures keep the climate belts from drawing straight lines across continents.
-                val lat = abs(latitudeDegrees + 13 * regional)
-                val tropical = exp(-(lat / 16).pow(2))
-                val stormTrack = exp(-((lat - 52) / 16).pow(2))
-                // Mix nearby inland air so peninsulas and passes cannot draw row-wide rain stripes.
-                var maritime = oceanExposure[i] * (mixingRadius + 1)
-                var weight = mixingRadius + 1
-                if (land[i]) {
-                    for (offset in -mixingRadius..mixingRadius) {
-                        if (offset == 0 || y + offset !in 0 until height) continue
-                        val neighbor = i + offset * width
-                        if (!land[neighbor]) continue
-                        val contribution = mixingRadius + 1 - abs(offset)
-                        maritime += oceanExposure[neighbor] * contribution
+        val annualPrecipitation = DoubleArray(count)
+        val coldestSeason = DoubleArray(count)
+        val warmestSeason = DoubleArray(count)
+        for (tile in 0 until count) {
+            val latitudeDegrees = latitude[tile] * 180 / PI
+            val sun = sin(latitude[tile]).pow(2)
+            val regional = regionalNoise[tile]
+            // Regional departures keep the climate belts from drawing straight lines across continents.
+            val localLatitude = latitudeDegrees + 13 * regional
+            // Mix nearby inland air on the spherical neighbor graph.
+            var maritime = oceanExposure[tile] * (mixingRadius + 1)
+            var weight = mixingRadius + 1
+            if (land[tile]) {
+                var north = tile
+                var south = tile
+                for (offset in 1..mixingRadius) {
+                    north = northward[north]
+                    south = southward[south]
+                    val contribution = mixingRadius + 1 - offset
+                    if (land[north]) {
+                        maritime += oceanExposure[north] * contribution
+                        weight += contribution
+                    }
+                    if (land[south]) {
+                        maritime += oceanExposure[south] * contribution
                         weight += contribution
                     }
                 }
-                maritime /= weight
-                continentality[i] = 1 - maritime
-                temperatureC[i] = 28 - 41 * sun - 6 * sun * continentality[i] - elevation[i] * 0.006 + regional * 3
-                val localRain = 90 + 540 * tropical + 160 * stormTrack
-                val oceanRain = maritime * (270 + 1250 * tropical + 720 * stormTrack)
-                annualRain[i] = ((localRain + oceanRain + 1100 * slopeRain[i]) * (1 + 0.35 * regional))
-                    .coerceIn(40.0, 4000.0)
-                evaporation[i] = max(180.0, 350 + 32 * max(0.0, temperatureC[i] + 5))
-                moisture[i] = (annualRain[i] / evaporation[i]).coerceIn(0.0, 1.0)
+            }
+            maritime /= weight
+            val continentality = 1 - maritime
+            temperatureC[tile] = 28 - 41 * sun - 6 * sun * continentality -
+                elevation[tile] * 0.006 + regional * 3
+            temperatureAmplitude[tile] = sin(latitude[tile]) * (7 + 14 * continentality)
+            val averageRain = precipitationSeasonWeight(localLatitude, maritime, slopeRain[tile], 0.0)
+            val annualRain = (averageRain * (1 + 0.35 * regional))
+                .coerceIn(40.0, 4000.0)
+            annualPrecipitation[tile] = annualRain
+            coldestSeason[tile] = Double.POSITIVE_INFINITY
+            warmestSeason[tile] = Double.NEGATIVE_INFINITY
+            var annualDemand = 0.0
+            var weightSum = 0.0
+            for (index in seasons.indices) {
+                val phase = seasonPhase[index]
+                val season = seasons[index]
+                val temperature = temperatureC[tile] + phase * temperatureAmplitude[tile]
+                season.temperatureC[tile] = temperature
+                coldestSeason[tile] = min(coldestSeason[tile], temperature)
+                warmestSeason[tile] = max(warmestSeason[tile], temperature)
+                val demand = max(180.0, 350 + 32 * max(0.0, temperature + 5)) / SEASONS_PER_YEAR
+                season.potentialEvaporationMm[tile] = demand
+                annualDemand += demand
+                val weight = precipitationSeasonWeight(localLatitude, maritime, slopeRain[tile], phase)
+                precipitationWeight[index] = weight
+                weightSum += weight
+            }
+            for (index in seasons.indices) {
+                seasons[index].precipitationMm[tile] = annualRain * precipitationWeight[index] / weightSum
+            }
+            moisture[tile] = (annualRain / annualDemand).coerceIn(0.0, 1.0)
+        }
+        normals = ClimateNormals(temperatureC.copyOf(), annualPrecipitation, coldestSeason, warmestSeason)
+    }
+
+    private fun precipitationSeasonWeight(latitude: Double, maritime: Double, slopeRain: Double, phase: Double): Double {
+        // The tropical rain belt migrates with the warm hemisphere. The storm tracks shift more slowly.
+        val tropical = exp(-((latitude - 12 * phase) / 16).pow(2))
+        val stormTrack = exp(-((abs(latitude - 5 * phase) - 52) / 16).pow(2))
+        return 90 + 540 * tropical + 160 * stormTrack +
+            maritime * (270 + 1250 * tropical + 720 * stormTrack) + 1100 * slopeRain
+    }
+
+    private fun traceWind(upwind: IntArray, vapor: DoubleArray, rain: DoubleArray) {
+        for (target in 0 until count) {
+            var cursor = target
+            for (step in 0..traceSteps) {
+                windPath[step] = cursor
+                cursor = upwind[cursor]
+            }
+            var moisture = 0.0
+            var airHeight = 0.0
+            for (step in traceSteps downTo 0) {
+                val tile = windPath[step]
+                if (land[tile]) {
+                    val ground = 0.6 * elevation[tile] + 0.2 *
+                        (elevation[northward[tile]] + elevation[southward[tile]])
+                    val lift = (ground - airHeight) * terrainResponse
+                    airHeight += lift
+                    val condensed = moisture * (1 - exp(-max(0.0, lift) / 1400))
+                    moisture = (moisture - condensed) * inlandDecay
+                    if (step == 0) rain[target] = condensed * 6 / cellSpacing
+                } else {
+                    airHeight *= 1 - terrainResponse
+                    moisture = 1.0
+                    if (step == 0) rain[target] = 0.0
+                }
+                if (step == 0) vapor[target] = moisture
             }
         }
     }
 
-    private fun crossLatitude(y: Int, direction: Int, vapor: DoubleArray, rain: DoubleArray) {
-        val row = y * width
-        val north = max(0, y - 1) * width
-        val south = min(height - 1, y + 1) * width
-        var moisture = 0.0
-        var airHeight = 0.0
-        // A second circuit carries moisture and windward relief through the longitude seam.
-        repeat(width * 2) { step ->
-            val x = if (direction > 0) step % width else width - 1 - step % width
-            val i = row + x
-            if (land[i]) {
-                val ground = 0.6 * elevation[i] + 0.2 * (elevation[north + x] + elevation[south + x])
-                val lift = (ground - airHeight) * terrainResponse
-                airHeight += lift
-                val condensed = moisture * (1 - exp(-max(0.0, lift) / 1400))
-                moisture = (moisture - condensed) * inlandDecay
-                rain[x] = condensed * 6 / cellSpacing
-            } else {
-                airHeight *= 1 - terrainResponse
-                moisture = 1.0
-                rain[x] = 0.0
+    private fun directionalNeighbor(tile: Int, eastSign: Int, northSign: Int): Int {
+        val lon = longitude[tile]
+        val lat = latitude[tile]
+        val px = cos(lat) * cos(lon)
+        val py = cos(lat) * sin(lon)
+        val pz = sin(lat)
+        val tx = -eastSign * sin(lon) - northSign * sin(lat) * cos(lon)
+        val ty = eastSign * cos(lon) - northSign * sin(lat) * sin(lon)
+        val tz = northSign * cos(lat)
+        var best = world.surface.neighbor(tile, SurfaceDirection.NORTH)
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (direction in SurfaceDirection.entries) {
+            val neighbor = world.surface.neighbor(tile, direction)
+            val neighborLongitude = longitude[neighbor]
+            val neighborLatitude = latitude[neighbor]
+            val qx = cos(neighborLatitude) * cos(neighborLongitude)
+            val qy = cos(neighborLatitude) * sin(neighborLongitude)
+            val qz = sin(neighborLatitude)
+            val projection = px * qx + py * qy + pz * qz
+            val score = (qx - projection * px) * tx + (qy - projection * py) * ty + (qz - projection * pz) * tz
+            if (score > bestScore) {
+                bestScore = score
+                best = neighbor
             }
-            vapor[x] = moisture
         }
+        return best
     }
 
     fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater, totalSeconds: Double = seconds): EnvironmentSnapshot {
@@ -133,42 +206,40 @@ internal class Atmosphere(private val world: World) {
         val east = DoubleArray(count)
         val south = DoubleArray(count)
         val pressure = DoubleArray(count)
-        val season = sin(2 * PI * (seconds / YEAR_SECONDS - 0.25))
-        val drift = seconds / (300 * DAY_SECONDS)
-        val driftSouth = 0.015 * sin(seconds / (12 * DAY_SECONDS))
-        for (y in 0 until height) for (x in 0 until width) {
-            val i = y * width + x
-            val field = sampleWeather(x.toDouble() / width - drift,
-                y.toDouble() / height + driftSouth)
-            val detail = sampleWeather(x.toDouble() / width * 3 - seconds / (18 * DAY_SECONDS),
-                y.toDouble() / height * 3 + seconds / (90 * DAY_SECONDS))
-            val wet = annualRain[i] / 1800
+        val phase = thermalSeason(seconds)
+        // Interpolate between quarter midpoints for continuous displayed weather across budget boundaries.
+        val seasonPosition = (seconds % YEAR_SECONDS) / SEASON_SECONDS + SEASONS_PER_YEAR - 0.5
+        val earlier = seasonPosition.toInt()
+        val seasonBlend = seasonPosition - earlier
+        val earlierRain = seasons[earlier % SEASONS_PER_YEAR].precipitationMm
+        val laterRain = seasons[(earlier + 1) % SEASONS_PER_YEAR].precipitationMm
+        val drift = seconds / (300 * DAY_SECONDS) * 2 * PI
+        val detailDrift = seconds / (90 * DAY_SECONDS) * 2 * PI
+        for (i in 0 until count) {
+            val coordinate = coordinates[i]
+            val fieldPoint = world.surface.rotate(coordinate, 0.0, PI / 2, drift)
+            val detailPoint = world.surface.rotate(coordinate, -PI / 2, 0.28, detailDrift)
+            val field = sampleWeather(fieldPoint.longitudeRadians, fieldPoint.latitudeRadians)
+            val detail = sampleWeather(detailPoint.longitudeRadians, detailPoint.latitudeRadians)
+            val seasonalRain = (earlierRain[i] + (laterRain[i] - earlierRain[i]) * seasonBlend) * SEASONS_PER_YEAR
+            val wet = seasonalRain / 1800
             val cloud = ((field * 0.75 + detail * 0.25 + wet * 0.35 - 0.08) * 5).coerceIn(0.0, 1.0)
             clouds[i] = cloud
             humidity[i] = (0.25 + 0.45 * moisture[i] + 0.25 * cloud).coerceIn(0.0, 1.0)
-            // A representative current shower, independent of the annual landscape budget.
-            rain[i] = max(0.0, cloud - 0.55) * annualRain[i] / 500
-            temperature[i] = 273.15 + temperatureC[i] + season * sin(latitude[y]) *
-                (7 + 14 * continentality[i]) + field * 3
-            east[i] = eastWind[y] + field * 4
+            // Representative showers use the active season's precipitation normal.
+            rain[i] = max(0.0, cloud - 0.55) * seasonalRain / 500
+            temperature[i] = 273.15 + temperatureC[i] + phase * temperatureAmplitude[i] + field * 3
+            east[i] = eastWind[i] + field * 4
             south[i] = detail * 5
             pressure[i] = 1013.25 - field * 18
         }
-        return EnvironmentSnapshot(width, height, totalSeconds, updateSeconds, humidity, clouds, rain, temperature,
-            east, south, pressure, annualRain.copyOf(), surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),
-            DoubleArray(count) { surface.snowWaterMm(it) }, surface.rain.copyOf(),
+        return EnvironmentSnapshot(width, height, world.surface, totalSeconds, updateSeconds, humidity, clouds, rain, temperature,
+            east, south, pressure, normals, surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),
+            DoubleArray(count) { surface.snowWaterMm(it) }, surface.precipitation.copyOf(),
             surface.drainage.copyOf(), surface.overflow.copyOf(), seconds)
     }
 
-    private fun sampleWeather(x: Double, y: Double): Double {
-        val xx = (x - floor(x)) * weatherWidth
-        val yy = (y - floor(y)) * weatherHeight
-        val ix = floor(xx).toInt(); val iy = floor(yy).toInt()
-        val tx = xx - ix; val ty = yy - iy
-        val a = weather[iy * weatherWidth + ix]
-        val b = weather[iy * weatherWidth + (ix + 1) % weatherWidth]
-        val c = weather[(iy + 1) % weatherHeight * weatherWidth + ix]
-        val d = weather[(iy + 1) % weatherHeight * weatherWidth + (ix + 1) % weatherWidth]
-        return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty
+    private fun sampleWeather(longitude: Double, latitude: Double): Double {
+        return weather[world.surface.tileAt(longitude, latitude)]
     }
 }

@@ -15,14 +15,14 @@ import korlibs.korge.view.*
 import korlibs.korge.ui.uiSlider
 import korlibs.korge.ui.UISlider
 import korlibs.math.geom.Size
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.time.TimeSource
-import terra.*
+import terra.WINDOW_HEIGHT
+import terra.WINDOW_WIDTH
 import terra.render.ClimateLayer
 import terra.render.WindGlyph
-import terra.render.TerrainMapView
+import terra.render.GlobeMapView
 import terra.render.TectonicLayer
 import terra.render.ElevationPalette
 import terra.render.plateBoundaryColor
@@ -53,9 +53,8 @@ class AtlasScene : Scene() {
     private lateinit var helpContent: Container
     private var layoutWidth = 0.0
     private var layoutHeight = 0.0
-    private lateinit var mapLayer: Container
     private lateinit var mapViewport: FixedSizeContainer
-    private lateinit var mapView: TerrainMapView
+    private var globeView: GlobeMapView? = null
     private lateinit var settingsPanel: TerrainSettingsPanel
     private lateinit var uiFont: SystemFont
     private val layerButtons = mutableMapOf<ClimateLayer, AtlasButton>()
@@ -79,23 +78,21 @@ class AtlasScene : Scene() {
     private lateinit var windLegendPanel: Container
     private lateinit var legendPanel: Container
     private val activeOverlays = mutableSetOf<ClimateLayer>()
-    private var selectedTile: Pair<Int, Int>? = null
+    private var selectedTile: Int? = null
     private var paused = false
     private var simulationSpeed = SimulationSpeed.ONE_YEAR
     private var smoothedFrameTimeSeconds = 1.0 / 60.0
     private var frameTimeDisplayElapsed = 0.0
     private var statusDisplayElapsed = 0.1
     private var previousFrameTime = TimeSource.Monotonic.markNow()
-    private val camera = MapCamera(1064.0, 816.0, MAP_WIDTH_TILES, MAP_HEIGHT_TILES)
-    private var dragStartPanX = 0.0
-    private var dragStartPanY = 0.0
+    private var previousDragX = 0.0
+    private var previousDragY = 0.0
     private var draggedMap = false
 
     override suspend fun SContainer.sceneMain() {
         uiFont = SystemFont.getDefaultFont()
         background = solidRect(WINDOW_WIDTH, WINDOW_HEIGHT, AtlasUi.background)
-        mapViewport = fixedSizeContainer(Size(camera.viewportWidth, camera.viewportHeight), clip = true).xy(16.0, 92.0)
-        mapLayer = mapViewport.container { }
+        mapViewport = fixedSizeContainer(Size(WINDOW_WIDTH, WINDOW_HEIGHT), clip = true)
         terrainTextures = loadTerrainTextures()
 
         drawControls()
@@ -112,7 +109,6 @@ class AtlasScene : Scene() {
         drawFrameTimeCounter()
         drawHelp()
         layoutWindow()
-        applyMapTransform()
 
         mapViewport.keys {
             ClimateLayer.entries.forEach { layer ->
@@ -123,7 +119,7 @@ class AtlasScene : Scene() {
             justDown(Key.E) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleMapMode(TectonicLayer.ELEVATION) }
             justDown(Key.M) { showHelp() }
             justDown(Key.SPACE) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) togglePause() }
-            justDown(Key.HOME) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) { camera.home(); applyMapTransform() } }
+            justDown(Key.HOME) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) homeView() }
             justDown(Key.H) { toggleHelp() }
             justDown(Key.ESCAPE) { helpPanel.visible = false; settingsPanel.closeMenus() }
             justDown(Key.LEFT) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) cycleSpeed(-1) }
@@ -138,21 +134,7 @@ class AtlasScene : Scene() {
             updateFrameTimeCounter(realSeconds)
             val snapshot = simulation.latestSnapshot()
             if (snapshot != null && snapshot.progress.generation == requestedGeneration && snapshot !== presentation) {
-                val previous = presentation
-                presentation = snapshot
-                val changedWorld = previous?.world !== snapshot.world
-                if (!this@AtlasScene::mapView.isInitialized) {
-                    mapView = TerrainMapView(mapLayer, snapshot.world, terrainTextures)
-                    applyMapTransform()
-                } else if (changedWorld) mapView.updateWorld(snapshot.world)
-                if (changedWorld) settingsPanel.updateBiomeSummary(snapshot.world.landBiomeSummary())
-                if (previous?.surfaceWater !== snapshot.surfaceWater) refreshSurfaceWater()
-                updateSelectionInfo()
-
-            }
-            if (this@AtlasScene::mapView.isInitialized) {
-                mapView.advanceVisuals(realSeconds)
-                refreshOverlays()
+                acceptPresentation(snapshot)
             }
             // Status strings only change with publications/controls, not at the
             // display refresh rate. Keep formatting off the animation hot path.
@@ -165,24 +147,36 @@ class AtlasScene : Scene() {
         }
 
         mapViewport.onClick { event ->
-            if (!draggedMap && !helpPanel.visible && !settingsPanel.hasOpenMenu()) selectTileAt(event.currentPosLocal.x, event.currentPosLocal.y)
+            if (!draggedMap && !helpPanel.visible && !settingsPanel.hasOpenMenu()) {
+                val tile = globeView?.tileAt(event.currentPosLocal.x, event.currentPosLocal.y)
+                if (tile != null) selectSurfaceTile(tile)
+            }
             draggedMap = false
         }
         mapViewport.onScroll { event ->
             if (helpPanel.visible || settingsPanel.hasOpenMenu()) return@onScroll
             val delta = event.scrollDeltaYLines.toDouble().coerceIn(-64.0, 64.0)
-            if (delta != 0.0) zoomBy(1.12.pow(-delta), event.currentPosLocal.x, event.currentPosLocal.y)
+            if (delta != 0.0) {
+                val factor = 1.12.pow(-delta)
+                globeView?.zoomBy(factor)
+            }
         }
         mapViewport.onMouseDrag { drag ->
             if (helpPanel.visible || settingsPanel.hasOpenMenu()) return@onMouseDrag
+            val offset = drag.localDXY
             if (drag.start) {
-                dragStartPanX = camera.x
-                dragStartPanY = camera.y
+                globeView?.setInteracting(true)
+                previousDragX = 0.0
+                previousDragY = 0.0
                 draggedMap = false
             }
-            if (drag.dx * drag.dx + drag.dy * drag.dy > 16) draggedMap = true
-            camera.moveTo(dragStartPanX + drag.dx, dragStartPanY + drag.dy)
-            applyMapTransform()
+            val deltaX = offset.x - previousDragX
+            val deltaY = offset.y - previousDragY
+            previousDragX = offset.x
+            previousDragY = offset.y
+            if (offset.x * offset.x + offset.y * offset.y > 16) draggedMap = true
+            globeView?.rotateBy(deltaX, deltaY)
+            if (drag.end) globeView?.setInteracting(false)
         }
     }
 
@@ -207,14 +201,15 @@ class AtlasScene : Scene() {
         footerLabel.xy(24.0, height - 32)
         frameTimeLabel.xy(width - 264, height - 32)
         windLegendPanel.y = height - 174
-        mapViewport.xy(20.0, top)
-        mapViewport.unscaledSize = Size(width - 460, bodyHeight)
+        val viewportWidth = width
+        val viewportHeight = height
+        mapViewport.xy(0.0, 0.0)
+        mapViewport.unscaledSize = Size(viewportWidth, viewportHeight)
         mapViewport.invalidateRender()
-        camera.resize(width - 460, bodyHeight)
+        globeView?.resize(viewportWidth, viewportHeight)
         helpShade.width = width; helpShade.height = height
         helpContent.xy((width - 960) / 2, (height - 720) / 2)
         settingsPanel.resize(width, height)
-        applyMapTransform()
     }
 
     override suspend fun sceneDestroy() {
@@ -369,9 +364,9 @@ class AtlasScene : Scene() {
                 atlasText(uiFont, "Explore your world", 28.0, 28.0, 30.0)
                 AtlasButton(this, uiFont, "Close", 836.0, 24.0, 96.0) { helpPanel.visible = false }
                 atlasText(uiFont, "NAVIGATE", 28.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Drag                Pan the map\nScroll              Zoom at the pointer\nHome              Fit the map\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to 100 Myr/s\n1–9                  Toggle weather layers\nE                     Elevation\nEsc                  Close panels", 28.0, 148.0, 19.0)
+                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Zoom the globe\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to 100 Myr/s\n1–9                  Weather and climate layers\nE                     Elevation\nEsc                  Close panels", 28.0, 148.0, 19.0)
                 atlasText(uiFont, "CLIMATE & LANDSCAPE", 492.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nAnnual rain feeds soil, rivers and lakes.\nPlains become woods, steppe or desert.\n\nVegetation establishes over decades.\nIncrease time speed to move plates and reshape\nthe landscape, climate and rivers.", 492.0, 148.0, 18.0)
+                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nIncrease time speed to move plates and reshape\nthe landscape, climate and rivers.", 492.0, 148.0, 18.0)
                 solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 492.0)
                 atlasText(uiFont, "At geological speeds, climate refreshes as tectonic steps reshape the land.\nLandform edits rebuild the world.", 28.0, 520.0, 18.0, muted = true)
                 lateinit var diagnostics: AtlasButton
@@ -410,19 +405,41 @@ class AtlasScene : Scene() {
         simulation.regenerate(WorldRequest(generation = requestedGeneration, terrain = settings))
         simulation.updateControls(simulationSpeed, paused)
         selectedTile = null
-        if (::mapView.isInitialized) mapView.clearSelection()
+        globeView?.selectTile(null)
         settingsPanel.updateBiomeSummary("Rebuilding world…")
         updateSelectionInfo()
         updateSimulationStatus()
     }
 
-    private fun selectTileAt(screenX: Double, screenY: Double) {
-        if (presentation?.progress?.generation != requestedGeneration || !this@AtlasScene::mapView.isInitialized) return
-        val (x, y) = camera.tileAt(screenX, screenY) ?: return
-        selectedTile = x to y
-        showSidebar(true)
-        mapView.selectTile(x, y)
+    private fun acceptPresentation(snapshot: WorldPresentationSnapshot) {
+        val previous = presentation
+        presentation = snapshot
+        val changedWorld = previous?.world !== snapshot.world
+        if (globeView == null) {
+            val globe = GlobeMapView(mapViewport, snapshot.world.surface, snapshot.world.width,
+                snapshot.world.height, terrainTextures)
+            globeView = globe
+            globe.show(true)
+            globe.update(snapshot.tectonics, snapshot.world, geologyLayer,
+                snapshot.weather, activeOverlays, snapshot.drainage)
+            globe.resize(mapViewport.unscaledSize.width, mapViewport.unscaledSize.height)
+        } else globeView?.update(snapshot.tectonics, snapshot.world, geologyLayer,
+            snapshot.weather, activeOverlays, snapshot.drainage)
+        if (changedWorld) settingsPanel.updateBiomeSummary(snapshot.world.landBiomeSummary())
         updateSelectionInfo()
+        refreshOverlays()
+    }
+
+    private fun selectSurfaceTile(tile: Int) {
+        if (presentation?.progress?.generation != requestedGeneration) return
+        selectedTile = tile
+        showSidebar(true)
+        globeView?.selectTile(tile)
+        updateSelectionInfo()
+    }
+
+    private fun homeView() {
+        globeView?.home()
     }
 
     private fun updateSelectionInfo() {
@@ -453,13 +470,8 @@ class AtlasScene : Scene() {
 
     private fun refreshOverlays() {
         val snapshot = presentation ?: return
-        if (!::mapView.isInitialized) return
-        mapView.updateTectonics(snapshot.tectonics, geologyLayer)
-        mapView.updateOverlays(snapshot.weather, if (geologyLayer == null) activeOverlays else emptySet())
-    }
-
-    private fun refreshSurfaceWater() {
-        if (presentation != null && this@AtlasScene::mapView.isInitialized) mapView.updateSurfaceWater(presentation!!.surfaceWater)
+        globeView?.update(snapshot.tectonics, snapshot.world, geologyLayer,
+            snapshot.weather, activeOverlays, snapshot.drainage)
     }
 
     private fun SContainer.drawControls() {
@@ -472,13 +484,13 @@ class AtlasScene : Scene() {
             pauseButton = AtlasButton(this, uiFont, "Pause", 556.0, 38.0, 112.0) { togglePause() }
             pauseLabel = pauseButton.caption
             speedLabel = atlasText(uiFont, simulationSpeed.label, 700.0, 8.0, 17.0)
-            speedSlider = uiSlider(value = speedSliderPosition(simulationSpeed), min = 0.0,
-                max = 1000.0, step = 0.0001, decimalPlaces = 4,
+            speedSlider = uiSlider(value = simulationSpeed.sliderPosition, min = 0.0,
+                max = SimulationSpeed.SLIDER_STEPS, step = 0.0001, decimalPlaces = 4,
                 size = Size(292.0, 32.0)) { showTooltip = false }.xy(700.0, 42.0)
-            speedSlider.onChange.add { selectSpeed(speedAtPosition(it)) }
-            AtlasButton(this, uiFont, "Home", 1020.0, 38.0, 96.0) { camera.home(); applyMapTransform() }
-            AtlasButton(this, uiFont, "Settings", 1128.0, 38.0, 144.0) { settingsPanel.toggle() }
-            AtlasButton(this, uiFont, "Help", 1284.0, 38.0, 112.0) { toggleHelp() }
+            speedSlider.onChange.add { selectSpeed(SimulationSpeed.fromSliderPosition(it)) }
+            AtlasButton(this, uiFont, "Home", 1004.0, 38.0, 88.0) { homeView() }
+            AtlasButton(this, uiFont, "Settings", 1100.0, 38.0, 116.0) { settingsPanel.toggle() }
+            AtlasButton(this, uiFont, "Help", 1224.0, 38.0, 88.0) { toggleHelp() }
         }
         layerPanel = container {
             sidebarBackground = atlasCard(400.0, 768.0)
@@ -486,28 +498,30 @@ class AtlasScene : Scene() {
                 sidebarTabs += AtlasButton(this, uiFont, name, 16 + index * 184.0, 16.0, 176.0) { showSidebar(index == 1) }
             }
             layerContent = container {
-                atlasText(uiFont, "Colour overlay", 20.0, 12.0, 18.0)
+                atlasText(uiFont, "Weather and climate", 20.0, 12.0, 18.0)
                 AtlasButton(this, uiFont, "Clear all", 268.0, 0.0, 112.0, 40.0) {
                     activeOverlays.clear(); geologyLayer = null
                     refreshLayerButtons(); refreshLegend(); refreshOverlays(); updateSelectionInfo()
                 }
                 listOf(ClimateLayer.HUMIDITY to "1  Humidity", ClimateLayer.PRECIPITATION to "3  Rain rate",
-                    ClimateLayer.PRESSURE to "4  Pressure", ClimateLayer.TEMPERATURE to "5  Temperature")
+                    ClimateLayer.PRESSURE to "4  Pressure", ClimateLayer.TEMPERATURE to "5  Temperature",
+                    ClimateLayer.ANNUAL_PRECIPITATION to "6  Annual precip.",
+                    ClimateLayer.ANNUAL_TEMPERATURE to "7  Annual mean °C")
                     .forEachIndexed { index, (layer, label) ->
                     layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index % 2 * 184.0,
-                        60 + index / 2 * 54.0, 176.0) { toggleLayer(layer) }
+                        49 + index / 2 * 46.0, 176.0) { toggleLayer(layer) }
                 }
-                atlasText(uiFont, "Additional layers", 20.0, 180.0, 17.0, muted = true)
+                atlasText(uiFont, "Additional layers", 20.0, 195.0, 17.0, muted = true)
                 listOf(ClimateLayer.CLOUDS to "2 Clouds", ClimateLayer.WIND to "9 Wind", ClimateLayer.DAY_NIGHT to "8 Light")
                     .forEachIndexed { index, (layer, label) ->
-                        layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index * 124.0, 216.0, 112.0) { toggleLayer(layer) }
+                        layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index * 124.0, 224.0, 112.0) { toggleLayer(layer) }
                     }
                 TectonicLayer.entries.forEachIndexed { index, layer ->
-                    geologyButtons += AtlasButton(this, uiFont, layer.label, 20.0 + index * 124, 270.0, 112.0) {
+                    geologyButtons += AtlasButton(this, uiFont, layer.label, 20.0 + index * 124, 274.0, 112.0) {
                         toggleMapMode(layer)
                     }
                 }
-                layerHints = atlasText(uiFont, "Keys 1–5 and 8–9 toggle weather layers", 20.0, 336.0, 16.0, muted = true)
+                layerHints = atlasText(uiFont, "Keys 1–9 toggle weather and climate layers", 20.0, 332.0, 16.0, muted = true)
             }.xy(0.0, 80.0)
             inspectorHost = container { visible = false }.xy(0.0, 80.0)
         }
@@ -545,18 +559,7 @@ class AtlasScene : Scene() {
 
     private fun refreshSpeedButtons() {
         if (::speedLabel.isInitialized) speedLabel.text = simulationSpeed.label
-        if (::speedSlider.isInitialized) speedSlider.value = speedSliderPosition(simulationSpeed)
-    }
-
-    private fun speedAtPosition(position: Double): SimulationSpeed {
-        if (position >= 1000.0) return SimulationSpeed.MAX
-        return SimulationSpeed(exp(ln(SimulationSpeed.MAX.simulatedSecondsPerRealSecond) * position / 1000.0))
-    }
-
-    private fun speedSliderPosition(speed: SimulationSpeed): Double = when {
-        speed.isMax -> 1000.0
-        else -> (ln(speed.simulatedSecondsPerRealSecond) /
-            ln(SimulationSpeed.MAX.simulatedSecondsPerRealSecond) * 1000.0).coerceIn(0.0, 1000.0)
+        if (::speedSlider.isInitialized) speedSlider.value = simulationSpeed.sliderPosition
     }
 
     private fun togglePause() {
@@ -564,18 +567,6 @@ class AtlasScene : Scene() {
         simulation.updateControls(simulationSpeed, paused)
         pauseLabel.text = if (paused) "Resume" else "Pause"
         pauseButton.selected = paused
-    }
-
-    private fun zoomBy(factor: Double, anchorX: Double, anchorY: Double) {
-        camera.zoomBy(factor, anchorX, anchorY)
-        applyMapTransform()
-    }
-
-    private fun applyMapTransform() {
-        mapLayer.scaleX = camera.scale
-        mapLayer.scaleY = camera.scale
-        mapLayer.xy(camera.x, camera.y)
-        if (::mapView.isInitialized) mapView.viewportChanged()
     }
 
 }

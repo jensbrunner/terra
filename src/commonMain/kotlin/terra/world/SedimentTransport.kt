@@ -3,7 +3,6 @@ package terra.world
 import terra.hydrology.DrainageFlood
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
 
 // Part of the deposit's thickness is offset by subsidence under its own load.
 internal const val SEDIMENT_SURFACE_FRACTION = 0.5f
@@ -13,15 +12,23 @@ internal const val MOBILE_SEDIMENT_LIMIT = 1000f
 internal fun sedimentaryRelief(thickness: Float) = 950f * thickness / (3200f + thickness)
 
 /** Routes loose material down the terrain and lets it settle in lowlands and on the seafloor. */
-internal class SedimentTransport(private val adjacent: IntArray, width: Int, height: Int, xScale: Double, yScale: Double) {
-    private val change = FloatArray(adjacent.size / 4)
+internal class SedimentTransport(
+    private val surfaceGrid: SphericalSurface,
+    planetRadius: Double
+) {
+    private val change = FloatArray(surfaceGrid.tileCount)
     private val catchment = IntArray(change.size)
-    private val drainage = DrainageFlood(width, height)
+    private val drainage = DrainageFlood(surfaceGrid)
     private val neighbors = IntArray(8)
     private val weights = FloatArray(8)
-    private val diagonalScale = (1 / sqrt(1 / (xScale * xScale) + 1 / (yScale * yScale))).toFloat()
-    private val inverseDistance = floatArrayOf(xScale.toFloat(), yScale.toFloat(), xScale.toFloat(), yScale.toFloat(),
-        diagonalScale, diagonalScale, diagonalScale, diagonalScale)
+    private val adjacent = IntArray(surfaceGrid.tileCount * SurfaceDirection.entries.size) { slot ->
+        surfaceGrid.neighbor(slot / SurfaceDirection.entries.size, SurfaceDirection.entries[slot % SurfaceDirection.entries.size])
+    }
+    private val tileArea = DoubleArray(surfaceGrid.tileCount) { surfaceGrid.areaFraction(it) }
+    private val inverseDistance = FloatArray(adjacent.size) { slot ->
+        val tile = slot / SurfaceDirection.entries.size
+        1f / (surfaceGrid.distanceRadians(tile, adjacent[slot]) * planetRadius).toFloat()
+    }
 
     fun route(surface: FloatArray, sediment: FloatArray, rock: FloatArray, seaLevel: Float, burial: FloatArray,
         ocean: BooleanArray) {
@@ -33,17 +40,13 @@ internal class SedimentTransport(private val adjacent: IntArray, width: Int, hei
             for (tile in sediment.indices) {
                 val supply = sediment[tile]
                 if (supply <= 0f) continue
-                val edge = tile * 4
-                for (direction in 0..3) neighbors[direction] = adjacent[edge + direction]
-                neighbors[4] = adjacent[neighbors[1] * 4]
-                neighbors[5] = adjacent[neighbors[1] * 4 + 2]
-                neighbors[6] = adjacent[neighbors[3] * 4]
-                neighbors[7] = adjacent[neighbors[3] * 4 + 2]
+                val edge = tile * SurfaceDirection.entries.size
+                for (direction in neighbors.indices) neighbors[direction] = adjacent[edge + direction]
 
                 var total = 0f
                 var steepest = 0f
                 for (direction in neighbors.indices) {
-                    val slope = max(0f, (surface[tile] - surface[neighbors[direction]]) * inverseDistance[direction])
+                    val slope = max(0f, (surface[tile] - surface[neighbors[direction]]) * inverseDistance[edge + direction])
                     weights[direction] = slope * slope
                     total += weights[direction]
                     steepest = max(steepest, slope)
@@ -56,9 +59,10 @@ internal class SedimentTransport(private val adjacent: IntArray, width: Int, hei
                     val neighbor = neighbors[direction]
                     // Keep simultaneous inflows from overshooting a receiving tile's source slopes.
                     val capacity = (surface[tile] - surface[neighbor]) / (8 * SEDIMENT_SURFACE_FRACTION)
-                    val transfer = min(outgoing * weights[direction] / total, capacity)
-                    change[tile] -= transfer
-                    change[neighbor] += transfer
+                    val volume = min(outgoing * tileArea[tile] * weights[direction] / total,
+                        capacity * tileArea[neighbor])
+                    change[tile] -= (volume / tileArea[tile]).toFloat()
+                    change[neighbor] += (volume / tileArea[neighbor]).toFloat()
                 }
             }
             settleChanges(surface, sediment, rock, burial)
@@ -77,11 +81,10 @@ internal class SedimentTransport(private val adjacent: IntArray, width: Int, hei
             val fall = surface[tile] - surface[next]
             // Dry channels carry load in one pass. Below-waterline floors and uphill spill links retain it.
             if (catchment[tile] < 8 || surface[tile] < seaLevel || fall <= 0f) continue
-            val share = (0.43f + catchment[tile] / 160f).coerceAtMost(0.84f)
             val capacity = fall / (2 * SEDIMENT_SURFACE_FRACTION)
-            val transfer = min((sediment[tile] + change[tile]) * share, capacity)
+            val transfer = min(sediment[tile] + change[tile], capacity)
             change[tile] -= transfer
-            change[next] += transfer
+            change[next] += (transfer * tileArea[tile] / tileArea[next]).toFloat()
         }
     }
 

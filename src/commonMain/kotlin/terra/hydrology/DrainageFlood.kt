@@ -1,12 +1,15 @@
 package terra.hydrology
 
 import terra.IntHeap
-import terra.world.wrapIndex
+import terra.world.SphericalSurface
+import terra.world.SurfaceDirection
 import kotlin.math.max
 
-/** Finds a drainage outlet for each tile on a wrapped map, including through depressions. */
-internal class DrainageFlood(private val width: Int, private val height: Int) {
-    private val count = width * height
+/** Finds a drainage outlet over the spherical neighbor graph, including through depressions. */
+internal class DrainageFlood(
+    private val surface: SphericalSurface
+) {
+    private val count = surface.tileCount
     val downstream = IntArray(count)
     val filledElevation = DoubleArray(count)
     val downstreamFirst = IntArray(count)
@@ -31,11 +34,8 @@ internal class DrainageFlood(private val width: Int, private val height: Int) {
         while (frontier.isNotEmpty()) {
             val tile = frontier.removeMin()
             downstreamFirst[end++] = tile
-            val x = tile % width
-            val y = tile / width
-            for (dy in -1..1) for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val neighbor = wrapIndex(y + dy, height) * width + (x + dx + width) % width
+            for (direction in SurfaceDirection.entries) {
+                val neighbor = surface.neighbor(tile, direction)
                 if (visited[neighbor]) continue
                 visited[neighbor] = true
                 filledElevation[neighbor] = max(elevationAt(neighbor), filledElevation[tile])
@@ -52,15 +52,12 @@ internal class DrainageFlood(private val width: Int, private val height: Int) {
         for (tile in downstream.indices) {
             if (downstream[tile] < 0) continue
             val elevation = filledElevation[tile]
-            val x = tile % width
-            val y = tile / width
             var steepest = 0.0
             var outlet = downstream[tile]
-            for (dy in -1..1) for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val neighbor = wrapIndex(y + dy, height) * width + (x + dx + width) % width
+            for (direction in SurfaceDirection.entries) {
+                val neighbor = surface.neighbor(tile, direction)
                 val drop = elevation - filledElevation[neighbor]
-                val slope = if (dx != 0 && dy != 0) drop * 0.7071067811865476 else drop
+                val slope = drop / surface.distanceRadians(tile, neighbor)
                 if (slope > steepest) {
                     steepest = slope
                     outlet = neighbor
@@ -72,12 +69,6 @@ internal class DrainageFlood(private val width: Int, private val height: Int) {
     }
 
     private fun onCoast(tile: Int, ocean: BooleanArray): Boolean {
-        val x = tile % width
-        val y = tile / width
-        for (dy in -1..1) {
-            val row = wrapIndex(y + dy, height) * width
-            for (dx in -1..1) if (!ocean[row + (x + dx + width) % width]) return true
-        }
-        return false
+        return SurfaceDirection.entries.any { !ocean[surface.neighbor(tile, it)] }
     }
 }

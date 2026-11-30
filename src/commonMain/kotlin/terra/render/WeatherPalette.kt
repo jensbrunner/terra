@@ -10,6 +10,8 @@ private val humidityPalette = listOf("#a34d36", "#d7a84e", "#e9e0a1", "#91c889",
 private val precipitationPalette = listOf("#3155b7", "#238fd0", "#24c4c0", "#62d17f", "#e6df4b", "#f39435", "#df3f45", "#a92770")
 private val temperaturePalette = listOf("#536eeb", "#299bc4", "#a8d4c0", "#f0dfa0", "#f29a45", "#d84a3c", "#a93359")
 private val pressurePalette = listOf("#3155b7", "#56a9d8", "#d4e5df", "#e9d17c", "#d84a3c")
+private val annualPrecipitationPalette = listOf("#bf7c49", "#e6cc91", "#a6cfa6", "#41b7ad", "#3061bb")
+private const val MAX_ANNUAL_PRECIPITATION_MM = 3000.0
 
 internal data class WeatherLegend(val title: String, val colors: List<String>, val low: String, val middle: String, val high: String) {
     fun colorAt(fraction: Double): RGBA = interpolatePalette(fraction, colors)
@@ -24,16 +26,27 @@ internal fun weatherLegend(layer: ClimateLayer): WeatherLegend? = when (layer) {
     )
     ClimateLayer.PRESSURE -> WeatherLegend("Column pressure · hPa", pressurePalette, "980", "1013", "1046")
     ClimateLayer.TEMPERATURE -> WeatherLegend("Air temperature · °C", temperaturePalette, "−20", "7.5", "35+")
+    ClimateLayer.ANNUAL_PRECIPITATION -> WeatherLegend(
+        "Annual precipitation · mm", annualPrecipitationPalette, "0", "1,500", "3,000+"
+    )
+    ClimateLayer.ANNUAL_TEMPERATURE -> WeatherLegend("Annual mean temperature · °C", temperaturePalette, "−20", "7.5", "35+")
     else -> null
 }
 
-internal fun tileColor(layer: ClimateLayer, weather: EnvironmentSnapshot, x: Int, y: Int) =
+internal fun tileColorAtSurfaceTile(layer: ClimateLayer, weather: EnvironmentSnapshot, tile: Int) =
     when (layer) {
         ClimateLayer.CLOUDS -> Colors["#eef3fa"]
-        ClimateLayer.HUMIDITY -> interpolatePalette(weather.relativeHumidity(x, y), humidityPalette)
-        ClimateLayer.PRECIPITATION -> precipitationColor(weather.precipitationMmPerHour(x, y), weather.snowFraction(x, y))
-        ClimateLayer.PRESSURE -> interpolatePalette((weather.pressureHpa(x, y) - 980.0) / 66.0, pressurePalette)
-        ClimateLayer.TEMPERATURE -> interpolatePalette((weather.temperatureC(x, y) + 20.0) / 55.0, temperaturePalette)
+        ClimateLayer.HUMIDITY -> interpolatePalette(weather.relativeHumidityAtSurfaceTile(tile), humidityPalette)
+        ClimateLayer.PRECIPITATION -> precipitationColor(
+            weather.precipitationAtSurfaceTile(tile), weather.snowFractionAtSurfaceTile(tile))
+        ClimateLayer.PRESSURE -> interpolatePalette((weather.pressureAtSurfaceTile(tile) - 980.0) / 66.0, pressurePalette)
+        ClimateLayer.TEMPERATURE -> interpolatePalette((weather.temperatureAtSurfaceTile(tile) + 20.0) / 55.0, temperaturePalette)
+        ClimateLayer.ANNUAL_PRECIPITATION -> interpolatePalette(
+            weather.normals.annualPrecipitationMm(tile) / MAX_ANNUAL_PRECIPITATION_MM, annualPrecipitationPalette
+        )
+        ClimateLayer.ANNUAL_TEMPERATURE -> interpolatePalette(
+            (weather.normals.annualTemperatureC(tile) + 20.0) / 55.0, temperaturePalette
+        )
         ClimateLayer.DAY_NIGHT -> Colors["#071321"]
         ClimateLayer.WIND -> Colors["#f3f1d4"]
     }

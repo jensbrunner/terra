@@ -3,19 +3,11 @@ package terra.world
 import kotlin.math.*
 import kotlin.random.Random
 import terra.IntHeap
-import terra.world.TerrainGenerator.Companion.REFERENCE_HEIGHT
-import terra.world.TerrainGenerator.Companion.REFERENCE_WIDTH
-
-enum class PlateBoundary(val label: String) {
-    INTERIOR("Plate interior"), RIDGE("Ocean ridge"), TRENCH("Trench"),
-    COLLISION("Continental collision"), TRANSFORM("Transform"), RIFT("Continental rift")
-}
-
-/** Continuous driving velocity in map tiles per million years, before collision constraints. */
-data class PlateDrift(val east: Double, val south: Double)
+import terra.world.SphericalCoordinate
+import terra.world.SphericalSurface
+import terra.world.SurfaceDirection
 
 // Negative ocean dates seed pre-existing seafloor. Continental dates occupy a separate range.
-private const val CONTINENT_EPOCH = 10_000
 private const val OLD_OCEAN_AGE = 115
 private const val SHELF_DEPTH = -650f
 // The initial shallow platform becomes continental crust. The slope beyond it remains marine.
@@ -30,54 +22,23 @@ private val oceanCoolingDepth = FloatArray(1025) { age ->
     (-2850 - 1900 * sqrt(age / (age + 58.0))).toFloat()
 }
 
-class TectonicSnapshot internal constructor(
-    val millionYears: Int,
-    val plateCount: Int,
-    val continentalWelds: Int,
-    val seaLevelMetres: Float,
-    val width: Int,
-    val height: Int,
-    private val owners: IntArray,
-    private val birth: IntArray,
-    private val heightMeters: FloatArray,
-    private val ocean: BooleanArray,
-    private val sedimentMetres: FloatArray,
-    private val sedimentaryMetres: FloatArray,
-    private val meanSedimentBurialYear: FloatArray,
-    private val boundaries: ByteArray,
-    private val lastHotspotYear: IntArray,
-    private val drift: Map<Int, PlateDrift>
-) {
-    fun plateAt(index: Int) = owners[index]
-    fun continentalAt(index: Int) = birth[index] < -CONTINENT_EPOCH
-    fun crustAgeAt(index: Int) = millionYears - birth[index] - if (continentalAt(index)) CONTINENT_EPOCH else 0
-    fun elevationAt(index: Int) = heightMeters[index]
-    fun oceanAt(index: Int) = ocean[index]
-    fun sedimentAt(index: Int) = sedimentMetres[index]
-    fun sedimentaryRockAt(index: Int) = sedimentaryMetres[index]
-    fun meanBurialAgeAt(index: Int) = if (sedimentaryMetres[index] > 0f)
-        (millionYears - meanSedimentBurialYear[index]).roundToInt() else null
-    fun boundaryAt(index: Int) = PlateBoundary.entries[boundaries[index].toInt()]
-    fun hotspotAgeAt(index: Int) = lastHotspotYear[index].takeIf { it > 0 }?.let { millionYears - it }
-    fun driftAt(index: Int) = drift.getValue(owners[index])
-}
-
 /** One step is one million years. Continental material travels as discrete, conserved parcels. */
 internal class Tectonics(
-    private val width: Int,
-    private val height: Int,
     private val seed: Int,
-    initialElevation: FloatArray
+    initialElevation: FloatArray,
+    private val surface: SphericalSurface
 ) {
     private class Plate(
-        val id: Int, var angle: Double, val speed: Double, var changeAt: Int, var riftAfter: Int
+        val id: Int, var angle: Double, val speed: Double, var changeAt: Int, var riftAfter: Int,
+        var anchor: SphericalCoordinate
     ) {
-        var x = 0.0
-        var y = 0.0
-        var dx = 0
-        var dy = 0
+        var dx = 0.0
+        var dy = 0.0
         var vx = 0.0
         var vy = 0.0
+        var rotationPoleLongitude = 0.0
+        var rotationPoleLatitude = 0.0
+        var rotationAngle = 0.0
         var target = angle
         var spreadingUntil = 0
         var assemblyAfter = 0
@@ -88,7 +49,7 @@ internal class Tectonics(
         var slabParent = -1
     }
 
-    private data class Rift(val axis: Int, val warp: IntArray, val seam: Int, val split: Int, val wrappedContacts: Int, val cost: Double)
+    private data class Rift(val normal: Vector3, val offset: Double, val cost: Double)
 
     private data class PlateComponent(val start: Int, val end: Int, val original: Int, var owner: Int = -1) {
         val size get() = end - start
@@ -99,6 +60,9 @@ internal class Tectonics(
     private class Crust(size: Int) {
         val owner = IntArray(size)
         val birth = IntArray(size)
+        // Continuous material coordinates survive rasterization so sub-tile motion accumulates.
+        val longitude = DoubleArray(size)
+        val latitude = DoubleArray(size)
         // For continents this is height relative to the starting datum. For ocean floor it is local roughness.
         val relief = FloatArray(size)
         val base = FloatArray(size)
@@ -106,12 +70,14 @@ internal class Tectonics(
         val deformation = FloatArray(size)
         val rockTexture = FloatArray(size)
         val sediment = FloatArray(size)
-        val lastHotspotYear = IntArray(size)
+        val lastHotspotYear = IntArray(size) { -1 }
         val sedimentary = SedimentaryRock(size)
 
         fun copy(from: Crust, source: Int, target: Int) {
             owner[target] = from.owner[source]
             birth[target] = from.birth[source]
+            longitude[target] = from.longitude[source]
+            latitude[target] = from.latitude[source]
             relief[target] = from.relief[source]
             base[target] = from.base[source]
             weakness[target] = from.weakness[source]
@@ -123,9 +89,24 @@ internal class Tectonics(
         }
     }
 
-    private val size = width * height
-    private val xScale = width / REFERENCE_WIDTH
-    private val yScale = height / REFERENCE_HEIGHT
+    private val size = surface.tileCount
+    private val tileArea = DoubleArray(size) { surface.areaFraction(it) * size }
+    private val coordinates = Array(size) { surface.coordinate(it) }
+    private val radialPosition = Array(size) { tile ->
+        val coordinate = coordinates[tile]
+        val latitudeCos = cos(coordinate.latitudeRadians)
+        Vector3(latitudeCos * cos(coordinate.longitudeRadians),
+            latitudeCos * sin(coordinate.longitudeRadians), sin(coordinate.latitudeRadians))
+    }
+    private val cumulativeSurfaceArea = DoubleArray(size).also { cumulative ->
+        var total = 0.0
+        for (tile in cumulative.indices) {
+            total += surface.areaFraction(tile)
+            cumulative[tile] = total
+        }
+    }
+    private val planetRadius = PlanetScale.RADIUS
+    private val meanTileSpacing = planetRadius * sqrt(4 * PI / size)
     private val random = Random(seed xor 0x7ec701c)
     private val plateLimit = min(18, size)
     private val plates = arrayOfNulls<Plate>(plateLimit)
@@ -133,7 +114,7 @@ internal class Tectonics(
     private var crust = Crust(size)
     private var moved = Crust(size)
     private val adjacent = IntArray(size * 4)
-    private val sedimentTransport = SedimentTransport(adjacent, width, height, xScale, yScale)
+    private val sedimentTransport = SedimentTransport(surface, PlanetScale.RADIUS)
     private val routedBurial = FloatArray(size)
     private var sedimentWaterline = 0f
     private val queue = IntArray(size)
@@ -145,6 +126,7 @@ internal class Tectonics(
     }
     private val oceanRiftWeakness = FloatArray(size)
     private val continentTargets = IntArray(size)
+    private val movedSource = IntArray(size)
     private val displacedShelf = IntArray(size)
     private val squeezed = IntArray(size)
     private val jam = IntArray(plates.size * plates.size)
@@ -162,15 +144,15 @@ internal class Tectonics(
     private val collisionNormalY = DoubleArray(jam.size)
     private val upliftDistance = ByteArray(size)
     private val nearestContinent = IntArray(size)
-    private val assemblyDistance = IntArray(jam.size)
+    private val assemblyDistance = DoubleArray(jam.size)
     private val assemblyFrom = IntArray(jam.size)
     private val assemblyTo = IntArray(jam.size)
     private val nextRelief = FloatArray(size)
     private val shelfInfluence = FloatArray(size)
     private val nextShelfInfluence = FloatArray(size)
-    private val areas = IntArray(plates.size)
-    private val oldOcean = IntArray(plates.size)
-    private val continents = IntArray(plates.size)
+    private val areas = DoubleArray(plates.size)
+    private val oldOcean = DoubleArray(plates.size)
+    private val continents = DoubleArray(plates.size)
     private val contact = IntArray(plates.size * plates.size)
     private val contactDuration = IntArray(contact.size)
     private val slabPullX = DoubleArray(plates.size)
@@ -204,77 +186,42 @@ internal class Tectonics(
         private set
 
     init {
+        require(initialElevation.size == size)
         for (i in 0 until size) {
-            val x = i % width
-            val y = i / width
-            adjacent[i * 4] = worldIndex(x + 1, y, width, height)
-            adjacent[i * 4 + 1] = worldIndex(x, y + 1, width, height)
-            adjacent[i * 4 + 2] = worldIndex(x - 1, y, width, height)
-            adjacent[i * 4 + 3] = worldIndex(x, y - 1, width, height)
-            oceanRiftWeakness[i] = terrainNoise.periodic(x / xScale, y / yScale, seed xor 0x2fa1, 2, 31.0).toFloat()
+            adjacent[i * 4] = surface.neighbor(i, SurfaceDirection.EAST)
+            adjacent[i * 4 + 1] = surface.neighbor(i, SurfaceDirection.SOUTH)
+            adjacent[i * 4 + 2] = surface.neighbor(i, SurfaceDirection.WEST)
+            adjacent[i * 4 + 3] = surface.neighbor(i, SurfaceDirection.NORTH)
+            val coordinate = coordinates[i]
+            crust.longitude[i] = coordinate.longitudeRadians
+            crust.latitude[i] = coordinate.latitudeRadians
+            oceanRiftWeakness[i] = terrainNoise.spherical(coordinate.longitudeRadians, coordinate.latitudeRadians,
+                seed xor 0x2fa1, 2, 31.0).toFloat()
         }
         val count = min(11, size)
         val sites = ArrayList<Int>(count)
         repeat(count) { id ->
-            val site = (0 until 16).map { random.nextInt(size) }.maxBy { tile ->
-                sites.minOfOrNull { distanceSquared(tile, it) } ?: 0
+            val site = (0 until 16).map { randomSurfaceTile() }.maxBy { tile ->
+                sites.minOfOrNull { distanceSquared(tile, it) } ?: 0.0
             }
             sites += site
-            plates[id] = newPlate(random.nextDouble(2 * PI))
+            plates[id] = newPlate(random.nextDouble(2 * PI), anchorTile = sites[id])
         }
-        val siteX = DoubleArray(count) { (sites[it] % width + 0.5) / xScale }
-        val siteY = DoubleArray(count) { (sites[it] / width + 0.5) / yScale }
         for (i in 0 until size) {
-            val x = (i % width + 0.5) / xScale
-            val y = (i / width + 0.5) / yScale
-            // Broad, periodic bends give the inherited margins continuous arcs across the map seam.
-            val warpedX = wrapPosition(x + 16 * terrainNoise.periodic(x, y, seed xor 0x58b7, 1, 45.0), REFERENCE_WIDTH)
-            val warpedY = wrapPosition(y + 16 * terrainNoise.periodic(x, y, seed xor 0x17cf, 1, 45.0), REFERENCE_HEIGHT)
-            crust.owner[i] = sites.indices.minBy { index ->
-                val xDistance = abs(warpedX - siteX[index])
-                val yDistance = abs(warpedY - siteY[index])
-                val dx = min(xDistance, REFERENCE_WIDTH - xDistance)
-                val dy = min(yDistance, REFERENCE_HEIGHT - yDistance)
-                dx * dx + dy * dy
-            }
+            // Plate seeds compete by great-circle distance, so boundaries remain global at the poles.
+            crust.owner[i] = sites.indices.minBy { index -> distanceSquared(i, sites[index]) }
             val continental = initialElevation[i] >= INITIAL_CONTINENTAL_DEPTH
             crust.birth[i] = if (continental) -CONTINENT_EPOCH - random.nextInt(700, 2200) else 0
             crust.relief[i] = if (continental) initialElevation[i] else roughness(i)
             val height = initialElevation[i]
             crust.base[i] = if (height <= 0f) height else 2200f * height / (3400f + height)
             if (continental) {
-                crust.rockTexture[i] = terrainNoise.periodic(x, y, seed xor 0x5f1d, 3, 8.0).toFloat()
+                val coordinate = coordinates[i]
+                crust.rockTexture[i] = terrainNoise.spherical(coordinate.longitudeRadians,
+                    coordinate.latitudeRadians, seed xor 0x5f1d, 3, 8.0).toFloat()
             }
         }
-        // Keep a continental block and its shelf together on their most common plate.
-        val footprint = IntArray(count)
-        for (i in 0 until size) {
-            if (marked[i] || crust.birth[i] >= 0) continue
-            footprint.fill(0)
-            var end = 1
-            var highest = i
-            queue[0] = i
-            marked[i] = true
-            var head = 0
-            while (head < end) {
-                val tile = queue[head++]
-                footprint[crust.owner[tile]]++
-                if (initialElevation[tile] > initialElevation[highest]) highest = tile
-                for (edge in tile * 4 until tile * 4 + 4) {
-                    val neighbor = adjacent[edge]
-                    if (!marked[neighbor] && crust.birth[neighbor] < 0) {
-                        marked[neighbor] = true
-                        queue[end++] = neighbor
-                    }
-                }
-            }
-            val plate = footprint.indices.maxBy { footprint[it] }
-            val age = crust.birth[highest]
-            for (index in 0 until end) {
-                crust.owner[queue[index]] = plate
-                crust.birth[queue[index]] = age
-            }
-        }
+        assignContinentsToDominantPlates(initialElevation)
         extendStartingShelf(initialElevation)
         countPlates()
         reconnectPlates()
@@ -285,8 +232,41 @@ internal class Tectonics(
         readBoundaries()
         val initialSurface = solidSurface()
         settleShorelines(initialSurface)
-        oceanVolume = initialSurface.sumOf { max(0.0, -it.toDouble()) }
+        oceanVolume = initialSurface.indices.sumOf { max(0.0, -initialSurface[it].toDouble()) * tileArea[it] }
         hotspots = seedHotspots(initialSurface)
+    }
+
+    /** Preserve the old map's coherent continental blocks while assigning sphere tiles. */
+    private fun assignContinentsToDominantPlates(initialElevation: FloatArray) {
+        marked.fill(false)
+        for (start in 0 until size) {
+            if (marked[start] || !isContinental(crust.birth[start])) continue
+            var head = 0
+            var end = 1
+            var highest = start
+            val plateArea = DoubleArray(plates.size)
+            queue[0] = start
+            marked[start] = true
+            while (head < end) {
+                val tile = queue[head++]
+                plateArea[crust.owner[tile]] += tileArea[tile]
+                if (initialElevation[tile] > initialElevation[highest]) highest = tile
+                for (edge in tile * 4 until tile * 4 + 4) {
+                    val neighbor = adjacent[edge]
+                    if (marked[neighbor] || !isContinental(crust.birth[neighbor])) continue
+                    marked[neighbor] = true
+                    queue[end++] = neighbor
+                }
+            }
+            val owner = plateArea.indices.maxBy { plateArea[it] }
+            val age = crust.birth[highest]
+            for (index in 0 until end) {
+                val tile = queue[index]
+                crust.owner[tile] = owner
+                crust.birth[tile] = age
+            }
+        }
+        marked.fill(false)
     }
 
     private fun seedHotspots(surface: FloatArray): List<Hotspot> {
@@ -297,16 +277,15 @@ internal class Tectonics(
         val sources = mutableListOf<Hotspot>()
         repeat(5) {
             val center = List(32) { deepOcean[sourceRandom.nextInt(deepOcean.size)] }
-                .maxBy { site -> sites.minOfOrNull { distanceSquared(it, site) } ?: 0 }
+                .maxBy { site -> sites.minOfOrNull { distanceSquared(it, site) } ?: 0.0 }
             if (center in sites) return@repeat
             sites.add(center)
             val radius = sourceRandom.nextDouble(2.5, 3.8)
             val tiles = mutableListOf<Int>()
             val weights = mutableListOf<Float>()
             for (tile in surface.indices) {
-                val dx = periodicDelta((tile % width - center % width).toDouble(), width.toDouble()) / xScale
-                val dy = periodicDelta((tile / width - center / width).toDouble(), height.toDouble()) / yScale
-                val weight = 1.0 - (dx * dx + dy * dy) / (radius * radius)
+                val distance = sqrt(distanceSquared(tile, center))
+                val weight = 1.0 - distance * distance / (radius * radius)
                 if (weight <= 0.0) continue
                 tiles.add(tile)
                 weights.add((weight * weight).toFloat())
@@ -329,9 +308,8 @@ internal class Tectonics(
             marked[tile] = true
             queue[tail++] = tile
         }
-        val eastAge = 4.0 / xScale
-        val southAge = 4.0 / yScale
-        val diagonalAge = hypot(eastAge, southAge)
+        val tileAge = 4.0 / meanTileSpacing
+        val diagonalAge = tileAge * sqrt(2.0)
         var head = 0
         while (head < tail) {
             val tile = queue[head++ % size]
@@ -348,7 +326,7 @@ internal class Tectonics(
                     queue[tail++ % size] = next
                 }
             }
-            for (direction in 0..3) spread(adjacent[edge + direction], if (direction % 2 == 0) eastAge else southAge)
+            for (direction in 0..3) spread(adjacent[edge + direction], tileAge)
             for (vertical in 1..3 step 2) {
                 val northOrSouth = adjacent[edge + vertical]
                 for (horizontal in 0..2 step 2) {
@@ -365,11 +343,12 @@ internal class Tectonics(
 
     private fun extendStartingShelf(elevation: FloatArray) {
         var tail = 0
-        for (tile in elevation.indices) if (marked[tile]) {
+        for (tile in elevation.indices) if (isContinental(crust.birth[tile])) {
+            marked[tile] = true
             queue[tail++] = tile
             componentAt[tile] = 0
         }
-        val shelfWidth = max(1, (14 * min(xScale, yScale)).roundToInt())
+        val shelfWidth = max(1, (14 / meanTileSpacing).roundToInt())
         var head = 0
         while (head < tail) {
             val tile = queue[head++]
@@ -386,15 +365,52 @@ internal class Tectonics(
         }
     }
 
-    private fun newPlate(angle: Double, oceanic: Boolean = false): Plate = Plate(
+    private fun newPlate(
+        angle: Double,
+        oceanic: Boolean = false,
+        anchorTile: Int = random.nextInt(size)
+    ): Plate = Plate(
         nextId++, angle, random.nextDouble(0.19, 0.49),
-        millionYears + random.nextInt(70, 145), millionYears + 110
+        millionYears + random.nextInt(70, 145), millionYears + 110, coordinates[anchorTile]
     ).also { setHeadingVelocity(it, oceanic) }
+
+    private fun randomSurfaceTile(): Int {
+        val sample = random.nextDouble() * cumulativeSurfaceArea.last()
+        var low = 0
+        var high = cumulativeSurfaceArea.lastIndex
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (sample < cumulativeSurfaceArea[middle]) high = middle else low = middle + 1
+        }
+        return low
+    }
 
     private fun setHeadingVelocity(plate: Plate, oceanic: Boolean = false) {
         val speed = plate.speed * if (oceanic) 1.45 else 1.0
-        plate.vx = cos(plate.angle) * speed * xScale
-        plate.vy = sin(plate.angle) * speed * yScale
+        plate.vx = cos(plate.angle) * speed
+        plate.vy = sin(plate.angle) * speed
+    }
+
+    private fun updateStepRotation(plate: Plate) {
+        val latitude = plate.anchor.latitudeRadians
+        val eastward = plate.dx / planetRadius
+        val southward = plate.dy / planetRadius
+        val angle = hypot(eastward, southward)
+        if (angle <= 1e-12) {
+            plate.rotationAngle = 0.0
+            return
+        }
+
+        val longitude = plate.anchor.longitudeRadians
+        val latitudeCos = cos(latitude)
+        val radial = Vector3(latitudeCos * cos(longitude), latitudeCos * sin(longitude), sin(latitude))
+        val east = Vector3(-sin(longitude), cos(longitude), 0.0)
+        val south = Vector3(sin(latitude) * cos(longitude), sin(latitude) * sin(longitude), -latitudeCos)
+        val tangent = (east * (eastward / angle) + south * (southward / angle))
+        val pole = radial.cross(tangent).normalized()
+        plate.rotationPoleLongitude = atan2(pole.y, pole.x)
+        plate.rotationPoleLatitude = asin(pole.z.coerceIn(-1.0, 1.0))
+        plate.rotationAngle = angle
     }
 
     fun step() {
@@ -410,15 +426,16 @@ internal class Tectonics(
             plate.angle += periodicDelta(plate.target - plate.angle, 2 * PI) * 0.042
             val pull = if (millionYears < plate.spreadingUntil) 0.0 else
                 0.20 / max(24.0, hypot(slabPullX[slot], slabPullY[slot]))
-            val speed = if (continents[slot] == 0) plate.speed * 1.45 else plate.speed
+            val speed = if (continents[slot] == 0.0) plate.speed * 1.45 else plate.speed
             var vx = cos(plate.angle) * speed + pull * slabPullX[slot]
             var vy = sin(plate.angle) * speed + pull * slabPullY[slot]
             if (millionYears < plate.sinkingUntil) {
                 val overriding = plates.firstOrNull { it?.id == plate.overridingPlate }
                 val x = cos(plate.angle)
                 val y = sin(plate.angle)
-                val closing = (vx - (overriding?.vx ?: 0.0) / xScale) * x +
-                    (vy - (overriding?.vy ?: 0.0) / yScale) * y
+                val anchorTile = surface.tileAt(plate.anchor.longitudeRadians, plate.anchor.latitudeRadians)
+                val (otherEast, otherSouth) = overriding?.let { velocityAt(it, anchorTile) } ?: (0.0 to 0.0)
+                val closing = (vx - otherEast) * x + (vy - otherSouth) * y
                 val correction = max(0.0, 0.52 - closing)
                 vx += correction * x
                 vy += correction * y
@@ -432,19 +449,16 @@ internal class Tectonics(
                 vx += correction * x
                 vy += correction * y
             }
-            plate.vx = vx * xScale
-            plate.vy = vy * yScale
+            plate.vx = vx
+            plate.vy = vy
         }
         resistContinentalCollisions()
         for (plate in plates) {
             if (plate == null) continue
-            plate.x += plate.vx
-            plate.y += plate.vy
-            plate.dx = plate.x.roundToInt()
-            plate.dy = plate.y.roundToInt()
-            plate.x -= plate.dx
-            plate.y -= plate.dy
+            plate.dx = plate.vx
+            plate.dy = plate.vy
         }
+        for (plate in plates) if (plate != null) updateStepRotation(plate)
         constrainContinentalMotion()
         moveCrust()
         if (millionYears % 3 == 0) smoothOceanBoundaries()
@@ -456,6 +470,10 @@ internal class Tectonics(
             val tile = destination(source, plate)
             if (!isContinental(crust.birth[tile])) continue
             compression[tile] = max(compression[tile], squeezedPressure[source])
+        }
+        for (plate in plates) if (plate != null && plate.rotationAngle > 0.0) {
+            plate.anchor = surface.rotate(plate.anchor, plate.rotationPoleLongitude,
+                plate.rotationPoleLatitude, plate.rotationAngle)
         }
         spreadUplift(uplift, 5)
         spreadUplift(compression, 8)
@@ -494,7 +512,7 @@ internal class Tectonics(
         if (plates.indices.count { continents[it] >= minimum && plates[it]!!.assemblyAfter <= millionYears } < 2) return
 
         nearestContinent.fill(-1)
-        assemblyDistance.fill(Int.MAX_VALUE)
+        assemblyDistance.fill(Double.POSITIVE_INFINITY)
         var head = 0
         var end = 0
         // Multi-source search finds opposing shores, including at the map seams.
@@ -529,26 +547,46 @@ internal class Tectonics(
             }
         }
         // Pair each continent once, closing the nearest basins first.
-        for (pair in assemblyDistance.indices.filter { assemblyDistance[it] < Int.MAX_VALUE }
+        for (pair in assemblyDistance.indices.filter { assemblyDistance[it].isFinite() }
             .sortedBy { assemblyDistance[it] }) {
             val from = assemblyFrom[pair]
             val to = assemblyTo[pair]
             val a = plates[crust.owner[from]]!!
             val b = plates[crust.owner[to]]!!
             if (a.assemblyAngle != null || b.assemblyAngle != null) continue
-            val dx = periodicDelta((to % width - from % width).toDouble(), width.toDouble()) / xScale
-            val dy = periodicDelta((to / width - from / width).toDouble(), height.toDouble()) / yScale
-            val angle = atan2(dy, dx)
-            a.assemblyAngle = angle
-            b.assemblyAngle = angle + PI
+            a.assemblyAngle = headingToward(from, to, a)
+            b.assemblyAngle = headingToward(to, from, b)
         }
+    }
+
+    /** Convert a desired shore velocity into the equivalent heading at a plate's rotation anchor. */
+    private fun headingToward(from: Int, to: Int, plate: Plate): Double {
+        val (eastward, southward) = sphericalDisplacement(from, to)
+        val distance = hypot(eastward, southward)
+        if (distance <= 1e-9) return plate.angle
+
+        val coordinate = coordinates[from]
+        val east = Vector3(-sin(coordinate.longitudeRadians), cos(coordinate.longitudeRadians), 0.0)
+        val south = Vector3(sin(coordinate.latitudeRadians) * cos(coordinate.longitudeRadians),
+            sin(coordinate.latitudeRadians) * sin(coordinate.longitudeRadians), -cos(coordinate.latitudeRadians))
+        val tangent = (east * (eastward / distance) + south * (southward / distance))
+        val pole = radialPosition[from].cross(tangent)
+        val anchor = plate.anchor
+        val anchorCos = cos(anchor.latitudeRadians)
+        val anchorPosition = Vector3(anchorCos * cos(anchor.longitudeRadians),
+            anchorCos * sin(anchor.longitudeRadians), sin(anchor.latitudeRadians))
+        val velocity = pole.cross(anchorPosition)
+        val anchorEast = Vector3(-sin(anchor.longitudeRadians), cos(anchor.longitudeRadians), 0.0)
+        val anchorSouth = Vector3(sin(anchor.latitudeRadians) * cos(anchor.longitudeRadians),
+            sin(anchor.latitudeRadians) * sin(anchor.longitudeRadians), -anchorCos)
+        return atan2(velocity.dot(anchorSouth), velocity.dot(anchorEast))
     }
 
     private fun spreadUplift(pressureField: FloatArray, widthInReferenceTiles: Int) {
         upliftDistance.fill(0)
         var head = 0
         var end = 0
-        val beltWidth = (widthInReferenceTiles * min(xScale, yScale)).roundToInt().coerceIn(2, 24)
+        val beltWidth = (widthInReferenceTiles / meanTileSpacing).roundToInt().coerceIn(2, 24)
         for (tile in 0 until size) if (pressureField[tile] > 0f && isContinental(crust.birth[tile])) {
             upliftDistance[tile] = 1
             queue[end++] = tile
@@ -585,7 +623,8 @@ internal class Tectonics(
             if (continental) {
                 val excess = relief - crust.base[i]
                 val root = crust.deformation[i]
-                val erosion = (excess - root) * 0.008f + max(0f, relief - 3200f) * 0.022f
+                // Keep long-lived continental shields while higher peaks erode faster below.
+                val erosion = (excess - root) * 0.002f + max(0f, relief - 3200f) * 0.022f
                 weathered = if (erosion > 0f && relief + sedimentCover(i) >= sedimentWaterline) erosion else 0f
                 val shelf = crust.base[i] < 0f
                 val strength = if (shelf) 0.42f else (0.74f + crust.base[i] / 1700f).coerceAtMost(1.34f)
@@ -614,15 +653,15 @@ internal class Tectonics(
                 nextRelief[i] += sedimentaryRelief(remainingRock + excavated) - sedimentaryRelief(remainingRock)
             }
             if (!continental) {
-                val reliefLimit = if (crust.lastHotspotYear[i] > 0) HOTSPOT_RELIEF_LIMIT else 4400f
+                val reliefLimit = if (crust.lastHotspotYear[i] >= 0) HOTSPOT_RELIEF_LIMIT else 4400f
                 nextRelief[i] = min(nextRelief[i], reliefLimit)
             }
             val remaining = sediment + weathered - buried
             crust.sediment[i] = min(remaining, MOBILE_SEDIMENT_LIMIT)
             crust.sedimentary.bury(i, buried + (remaining - crust.sediment[i]), millionYears)
-            newlyWeathered += weathered - excavated
-            reworked += excavated
-            metamorphosed += crust.sedimentary.metamorphose(i, compression[i])
+            newlyWeathered += (weathered - excavated) * tileArea[i]
+            reworked += excavated * tileArea[i]
+            metamorphosed += crust.sedimentary.metamorphose(i, compression[i]) * tileArea[i]
         }
         weatheredSediment += newlyWeathered
         reworkedSediment += reworked
@@ -635,6 +674,7 @@ internal class Tectonics(
         squeezed.fill(-1)
         squeezedPressure.fill(0f)
         for (i in jam.indices) if (jam[i] > 0) jam[i]--
+        var passes = 0
         do {
             var blocked = false
             continentTargets.fill(-1)
@@ -648,14 +688,15 @@ internal class Tectonics(
                     if (plate.riftPartner == plates[other]!!.id && millionYears < plate.spreadingUntil) continue
                     val pair = pairIndex(slot, other)
                     val neighbor = plates[other]!!
-                    val east = periodicDelta((otherTile % width - i % width).toDouble(), width.toDouble()) / xScale
-                    val south = periodicDelta((otherTile / width - i / width).toDouble(), height.toDouble()) / yScale
+                    val (east, south) = sphericalDisplacement(i, otherTile)
                     val distance = hypot(east, south)
                     if (distance == 0.0) continue
                     val nx = east / distance
                     val ny = south / distance
+                    val (plateEast, plateSouth) = stepVelocityAt(plate, i)
+                    val (neighborEast, neighborSouth) = stepVelocityAt(neighbor, i)
                     val closing = max(0.0,
-                        ((plate.vx - neighbor.vx) / xScale) * nx + ((plate.vy - neighbor.vy) / yScale) * ny)
+                        (plateEast - neighborEast) * nx + (plateSouth - neighborSouth) * ny)
                     if (closing == 0.0) {
                         // A side-swipe can alias two tiles to one raster cell. Let moveCrust
                         // resolve that contact instead of stopping either plate.
@@ -669,46 +710,111 @@ internal class Tectonics(
                     squeezedPressure[i] = max(squeezedPressure[i], pressure)
                     squeezedPressure[otherTile] = max(squeezedPressure[otherTile], pressure)
 
-                    val xClosing = (plate.dx - neighbor.dx) * nx
-                    val yClosing = (plate.dy - neighbor.dy) * ny
-                    if (xClosing == 0.0 && yClosing == 0.0) continue
-                    if (abs(xClosing) >= abs(yClosing)) {
-                        if (plate.dx * nx > -neighbor.dx * nx) plate.dx = 0 else neighbor.dx = 0
+                    val firstNormal = transportNormalToAnchor(i, plate.anchor, nx, ny)
+                    val (reverseEast, reverseSouth) = sphericalDisplacement(otherTile, i)
+                    val reverseLength = hypot(reverseEast, reverseSouth).coerceAtLeast(1e-12)
+                    val secondNormal = transportNormalToAnchor(otherTile, neighbor.anchor,
+                        -reverseEast / reverseLength, -reverseSouth / reverseLength)
+                    val firstClosing = plate.dx * firstNormal.first + plate.dy * firstNormal.second
+                    val secondClosing = neighbor.dx * secondNormal.first + neighbor.dy * secondNormal.second
+                    val anchorClosing = firstClosing - secondClosing
+                    if (anchorClosing <= 0.0) continue
+                    // Cancel the dominant inward component on one side, leaving the other
+                    // plate to carry the collision while preserving tangential motion.
+                    if (firstClosing >= -secondClosing) {
+                        plate.dx -= firstClosing * firstNormal.first
+                        plate.dy -= firstClosing * firstNormal.second
+                        updateStepRotation(plate)
                     } else {
-                        if (plate.dy * ny > -neighbor.dy * ny) plate.dy = 0 else neighbor.dy = 0
+                        neighbor.dx -= secondClosing * secondNormal.first
+                        neighbor.dy -= secondClosing * secondNormal.second
+                        updateStepRotation(neighbor)
                     }
                     blocked = true
                     break
                 }
                 continentTargets[target] = i
             }
-        } while (blocked)
+            passes++
+        } while (blocked && passes < plates.size * 4)
+    }
+
+    /** Parallel-transports a boundary normal to the plate anchor before changing its step vector. */
+    private fun transportNormalToAnchor(tile: Int, anchor: SphericalCoordinate, eastAmount: Double, southAmount: Double): Pair<Double, Double> {
+        val from = coordinates[tile]
+        val fromRadial = radialPosition[tile]
+        val anchorCos = cos(anchor.latitudeRadians)
+        val toRadial = Vector3(anchorCos * cos(anchor.longitudeRadians),
+            anchorCos * sin(anchor.longitudeRadians), sin(anchor.latitudeRadians))
+        val fromEast = Vector3(-sin(from.longitudeRadians), cos(from.longitudeRadians), 0.0)
+        val fromSouth = Vector3(sin(from.latitudeRadians) * cos(from.longitudeRadians),
+            sin(from.latitudeRadians) * sin(from.longitudeRadians), -cos(from.latitudeRadians))
+        val tangent = fromEast * eastAmount + fromSouth * southAmount
+        val cross = fromRadial.cross(toRadial)
+        val sine = sqrt(cross.dot(cross))
+        val cosine = fromRadial.dot(toRadial).coerceIn(-1.0, 1.0)
+        val transported = when {
+            sine < 1e-10 && cosine > 0 -> tangent
+            sine < 1e-10 -> {
+                val axis = (if (abs(fromRadial.x) < 0.8) Vector3(1.0, 0.0, 0.0) else Vector3(0.0, 1.0, 0.0))
+                    .cross(fromRadial).normalized()
+                axis * (2 * axis.dot(tangent)) - tangent
+            }
+            else -> {
+                val axis = cross * (1.0 / sine)
+                val angleCos = cosine
+                tangent * angleCos + axis.cross(tangent) * sine + axis * (axis.dot(tangent) * (1 - angleCos))
+            }
+        }
+        val east = Vector3(-sin(anchor.longitudeRadians), cos(anchor.longitudeRadians), 0.0)
+        val south = Vector3(sin(anchor.latitudeRadians) * cos(anchor.longitudeRadians),
+            sin(anchor.latitudeRadians) * sin(anchor.longitudeRadians), -anchorCos)
+        return transported.dot(east) to transported.dot(south)
+    }
+
+    private fun movedCoordinate(i: Int, plate: Plate): SphericalCoordinate {
+        val coordinate = SphericalCoordinate(crust.longitude[i], crust.latitude[i])
+        if (plate.rotationAngle <= 0.0) return coordinate
+        return surface.rotate(coordinate, plate.rotationPoleLongitude,
+            plate.rotationPoleLatitude, plate.rotationAngle)
     }
 
     private fun destination(i: Int, plate: Plate): Int {
-        if (plate.dx == 0 && plate.dy == 0) return i
-        return worldIndex(i % width + plate.dx, i / width + plate.dy, width, height)
+        val moved = movedCoordinate(i, plate)
+        return surface.tileAt(moved.longitudeRadians, moved.latitudeRadians)
     }
 
     private fun pairIndex(a: Int, b: Int) = min(a, b) * plates.size + max(a, b)
 
     private fun moveCrust() {
         moved.owner.fill(-1)
+        movedSource.fill(-1)
         var displaced = 0
+        var sedimentBeforeMove = 0.0
         for (i in 0 until size) {
+            sedimentBeforeMove += (crust.sediment[i] + crust.sedimentary.thickness[i]) * tileArea[i]
             val slot = crust.owner[i]
-            val dest = destination(i, plates[slot]!!)
+            val movedPosition = movedCoordinate(i, plates[slot]!!)
+            val dest = surface.tileAt(movedPosition.longitudeRadians, movedPosition.latitudeRadians)
             val other = moved.owner[dest]
             if (other < 0) {
                 moved.copy(crust, i, dest)
+                scaleDepositsForMovedArea(i, dest)
+                moved.longitude[dest] = movedPosition.longitudeRadians
+                moved.latitude[dest] = movedPosition.latitudeRadians
+                movedSource[dest] = i
                 continue
             }
             val firstLand = isContinental(crust.birth[i])
             val secondLand = isContinental(moved.birth[dest])
             if (firstLand && secondLand) {
                 if (crust.relief[i] > moved.relief[dest]) {
-                    displacedShelf[displaced++] = continentTargets[dest]
+                    displacedShelf[displaced++] = movedSource[dest]
                     moved.copy(crust, i, dest)
+                    scaleDepositsForMovedArea(i, dest)
+                    moved.longitude[dest] = movedPosition.longitudeRadians
+                    moved.latitude[dest] = movedPosition.latitudeRadians
+                    movedSource[dest] = i
                     continentTargets[dest] = i
                 } else displacedShelf[displaced++] = i
                 continue
@@ -719,9 +825,12 @@ internal class Tectonics(
                     other -> true
                     else -> crust.owner[dest] == slot
                 })) {
-                subductedSediment += moved.sediment[dest] + moved.sedimentary.thickness[dest]
                 moved.copy(crust, i, dest)
-            } else subductedSediment += crust.sediment[i] + crust.sedimentary.thickness[i]
+                scaleDepositsForMovedArea(i, dest)
+                moved.longitude[dest] = movedPosition.longitudeRadians
+                moved.latitude[dest] = movedPosition.latitudeRadians
+                movedSource[dest] = i
+            }
             oceanRecycled++
         }
         for (index in 0 until displaced) {
@@ -730,68 +839,96 @@ internal class Tectonics(
             val deposit = shelfDeposit(target, crust.owner[source])
             if (moved.owner[deposit] >= 0) {
                 oceanRecycled++
-                subductedSediment += moved.sediment[deposit] + moved.sedimentary.thickness[deposit]
             }
             moved.copy(crust, source, deposit)
-            // Accreted material becomes part of the shelf. Carrying its old land elevation
-            // into the new location would raise a row of narrow artificial peninsulas.
-            moved.base[deposit] = min(-180f, moved.base[deposit])
-            moved.relief[deposit] = min(moved.base[deposit], moved.relief[deposit])
+            scaleDepositsForMovedArea(source, deposit)
+            val depositedAt = coordinates[deposit]
+            moved.longitude[deposit] = depositedAt.longitudeRadians
+            moved.latitude[deposit] = depositedAt.latitudeRadians
+            movedSource[deposit] = source
+            // Continental crust stays buoyant when it is accreted. Collision uplift and
+            // subsequent erosion shape this material; raster overlap must not drown it.
             moved.deformation[deposit] = 0f
         }
         // Diverging footprints leave room for new basalt. The previous owner keeps the ridge
         // beside the same plate instead of alternating ownership along a staircase.
-        for (tile in 0 until size) if (moved.owner[tile] < 0) {
-            val formerOwner = crust.owner[tile]
-            val plate = plates[formerOwner]!!
-            // A sinking fragment has no ridge of its own. New crust in its wake joins the surrounding plate.
-            var wakeOwner = formerOwner
-            if (plate.sinkingUntil > millionYears) {
-                for (edge in tile * 4 until tile * 4 + 4) {
-                    val neighbor = crust.owner[adjacent[edge]]
-                    val flank = plates[neighbor]!!
-                    if (flank.sinkingUntil > millionYears) continue
-                    if (flank.id == plate.slabParent) {
-                        wakeOwner = neighbor
-                        break
+        var sedimentAfterMove = 0.0
+        for (tile in 0 until size) {
+            if (moved.owner[tile] < 0) {
+                val formerOwner = crust.owner[tile]
+                val plate = plates[formerOwner]!!
+                // A sinking fragment has no ridge of its own. New crust in its wake joins the surrounding plate.
+                var wakeOwner = formerOwner
+                if (plate.sinkingUntil > millionYears) {
+                    for (edge in tile * 4 until tile * 4 + 4) {
+                        val neighbor = crust.owner[adjacent[edge]]
+                        val flank = plates[neighbor]!!
+                        if (flank.sinkingUntil > millionYears) continue
+                        if (flank.id == plate.slabParent) {
+                            wakeOwner = neighbor
+                            break
+                        }
+                        if (wakeOwner == formerOwner) wakeOwner = neighbor
                     }
-                    if (wakeOwner == formerOwner) wakeOwner = neighbor
                 }
+                moved.owner[tile] = wakeOwner
+                moved.birth[tile] = millionYears
+                        val createdAt = coordinates[tile]
+                moved.longitude[tile] = createdAt.longitudeRadians
+                moved.latitude[tile] = createdAt.latitudeRadians
+                movedSource[tile] = tile
+                moved.relief[tile] = roughness(tile)
+                moved.weakness[tile] = 0
+                moved.deformation[tile] = 0f
+                moved.sediment[tile] = 0f
+                moved.lastHotspotYear[tile] = -1
+                moved.sedimentary.thickness[tile] = 0f
+                moved.sedimentary.meanBurialYear[tile] = 0f
+                oceanCreated++
             }
-            moved.owner[tile] = wakeOwner
-            moved.birth[tile] = millionYears
-            moved.relief[tile] = roughness(tile)
-            moved.weakness[tile] = 0
-            moved.deformation[tile] = 0f
-            moved.sediment[tile] = 0f
-            moved.lastHotspotYear[tile] = 0
-            moved.sedimentary.thickness[tile] = 0f
-            moved.sedimentary.meanBurialYear[tile] = 0f
-            oceanCreated++
+            sedimentAfterMove += (moved.sediment[tile] + moved.sedimentary.thickness[tile]) * tileArea[tile]
         }
+        subductedSediment += sedimentBeforeMove - sedimentAfterMove
         val previous = crust
         crust = moved
         moved = previous
     }
 
+    private fun scaleDepositsForMovedArea(source: Int, destination: Int) {
+        val areaScale = (tileArea[source] / tileArea[destination]).toFloat()
+        moved.sediment[destination] *= areaScale
+        moved.sedimentary.thickness[destination] *= areaScale
+    }
+
     private fun shelfDeposit(target: Int, owner: Int): Int {
-        val x = target % width
-        val y = target / width
-        for (radius in 1..max(width, height)) {
+        marked.fill(false)
+        marked[target] = true
+        queue[0] = target
+        var head = 0
+        var end = 1
+        while (head < end) {
+            val ringEnd = end
             var best = -1
             var support = -1
-            for (dy in -radius..radius) for (dx in -radius..radius) {
-                if (max(abs(dx), abs(dy)) != radius) continue
-                val tile = worldIndex(x + dx, y + dy, width, height)
-                if (moved.owner[tile] >= 0 && isContinental(moved.birth[tile])) continue
-                var neighbors = 0
+            while (head < ringEnd) {
+                val tile = queue[head++]
+                if (tile != target && !(moved.owner[tile] >= 0 && isContinental(moved.birth[tile]))) {
+                    var neighbors = 0
+                    for (edge in tile * 4 until tile * 4 + 4) {
+                        val neighbor = adjacent[edge]
+                        if (moved.owner[neighbor] == owner && isContinental(moved.birth[neighbor])) neighbors++
+                    }
+                    if (neighbors > support) {
+                        support = neighbors
+                        best = tile
+                    }
+                }
                 for (edge in tile * 4 until tile * 4 + 4) {
                     val neighbor = adjacent[edge]
-                    if (moved.owner[neighbor] == owner && isContinental(moved.birth[neighbor])) neighbors++
-                }
-                if (neighbors > support) {
-                    support = neighbors
-                    best = tile
+                    if (!marked[neighbor]) {
+                        marked[neighbor] = true
+                        queue[end++] = neighbor
+                    }
                 }
             }
             if (best >= 0) return best
@@ -819,16 +956,16 @@ internal class Tectonics(
     }
 
     private fun countPlates() {
-        oldOcean.fill(0)
-        areas.fill(0)
-        continents.fill(0)
+        oldOcean.fill(0.0)
+        areas.fill(0.0)
+        continents.fill(0.0)
         for (i in 0 until size) {
             val owner = crust.owner[i]
-            areas[owner]++
-            if (isContinental(crust.birth[i])) continents[owner]++
-            else if (millionYears - crust.birth[i] >= OLD_OCEAN_AGE) oldOcean[owner]++
+            areas[owner] += tileArea[i]
+            if (isContinental(crust.birth[i])) continents[owner] += tileArea[i]
+            else if (millionYears - crust.birth[i] >= OLD_OCEAN_AGE) oldOcean[owner] += tileArea[i]
         }
-        for (slot in plates.indices) if (areas[slot] == 0 && plates[slot] != null) {
+        for (slot in plates.indices) if (areas[slot] == 0.0 && plates[slot] != null) {
             plates[slot] = null
             for (other in plates.indices) {
                 val pair = pairIndex(slot, other)
@@ -851,17 +988,16 @@ internal class Tectonics(
             if (normalLength < 0.1) continue
             val east = nx / normalLength
             val south = ny / normalLength
-            val closing = ((first.vx - second.vx) / xScale) * east +
-                ((first.vy - second.vy) / yScale) * south
+            val closing = (first.vx - second.vx) * east + (first.vy - second.vy) * south
             if (closing <= 0.0) continue
 
             // Long-lived jamming increases resistance, but never locks the boundary.
             val resistance = 0.08 + 0.12 * jam[pair] / 60.0
             val correction = closing * resistance * 0.5
-            first.vx -= correction * east * xScale
-            first.vy -= correction * south * yScale
-            second.vx += correction * east * xScale
-            second.vy += correction * south * yScale
+            first.vx -= correction * east
+            first.vy -= correction * south
+            second.vx += correction * east
+            second.vy += correction * south
         }
     }
 
@@ -880,23 +1016,21 @@ internal class Tectonics(
             val a = crust.owner[i]
             val first = plates[a]!!
             val landA = isContinental(crust.birth[i])
-            for (direction in 0..1) {
+            for (direction in 0..3) {
                 val j = adjacent[i * 4 + direction]
+                if (j <= i) continue
                 val b = crust.owner[j]
                 if (a == b) continue
                 val second = plates[b]!!
-                // Read convergence in map coordinates, where the boundary normal is measured.
-                val vx = (first.vx - second.vx) / xScale
-                val vy = (first.vy - second.vy) / yScale
-                // A diagonal margin crosses both kinds of grid face. Estimate its normal
-                // from the same plate pair on either side of the contact.
-                val acrossX = plateBoundaryGradient(crust.owner, adjacent, i, j, 0)
-                val acrossY = plateBoundaryGradient(crust.owner, adjacent, i, j, 1)
-                val gx = (if (direction == 0) max(2, acrossX) else acrossX) * xScale
-                val gy = (if (direction == 1) max(2, acrossY) else acrossY) * yScale
+                // Neighbor displacement is the local spherical boundary normal.
+                val (gx, gy) = sphericalDisplacement(i, j)
                 val length = sqrt(gx * gx + gy * gy)
                 val nx = gx / length
                 val ny = gy / length
+                val (firstEast, firstSouth) = velocityAt(first, i)
+                val (secondEast, secondSouth) = velocityAt(second, i)
+                val vx = firstEast - secondEast
+                val vy = firstSouth - secondSouth
                 val normal = vx * nx + vy * ny
                 val landB = isContinental(crust.birth[j])
                 when {
@@ -970,11 +1104,14 @@ internal class Tectonics(
         if (millionYears % 24 == 0) reconnectPlates()
         for (a in plates.indices) for (b in a + 1 until plates.size) {
             val pair = a * plates.size + b
-            contactDuration[pair] = if (contact[pair] >= max(2, min(width, height) / 50) || jam[pair] >= 12)
+            contactDuration[pair] = if (contact[pair] >= max(2, sqrt(size.toDouble()).roundToInt() / 50) || jam[pair] >= 12)
                 contactDuration[pair] + 6 else max(0, contactDuration[pair] - 6)
         }
         val live = areas.count { it > 0 }
-        val tiny = plates.indices.firstOrNull { areas[it] in 1..max(2, size / 700) && plates[it]!!.sinkingUntil <= millionYears }
+        val tiny = plates.indices.firstOrNull {
+            areas[it] > 0.0 && areas[it] <= max(2, size / 700).toDouble() &&
+                plates[it]!!.sinkingUntil <= millionYears
+        }
         if (tiny != null && live > 2) {
             val neighbors = IntArray(plates.size)
             for (tile in 0 until size) if (crust.owner[tile] == tiny) {
@@ -1027,7 +1164,7 @@ internal class Tectonics(
         var best = 0f
         for (tile in 0 until size) {
             val age = millionYears - crust.birth[tile]
-            if (age < 320 || isContinental(crust.birth[tile]) || crust.relief[tile] >= 2200f ||
+            if (age < OLD_OCEAN_AGE || isContinental(crust.birth[tile]) || crust.relief[tile] >= 2200f ||
                 plates[crust.owner[tile]]!!.sinkingUntil > millionYears) continue
             for (edge in tile * 4 until tile * 4 + 4) {
                 val next = adjacent[edge]
@@ -1045,9 +1182,8 @@ internal class Tectonics(
         if (anchor < 0) return false
 
         val parent = crust.owner[anchor]
-        val dx = periodicDelta((neighbor % width - anchor % width).toDouble(), width.toDouble()) / xScale
-        val dy = periodicDelta((neighbor / width - anchor / width).toDouble(), height.toDouble()) / yScale
-        plates[slot] = newPlate(atan2(dy, dx), oceanic = true).also {
+        val (dx, dy) = sphericalDisplacement(anchor, neighbor)
+        plates[slot] = newPlate(atan2(dy, dx), oceanic = true, anchorTile = anchor).also {
             it.sinkingUntil = millionYears + 66
             it.changeAt = it.sinkingUntil
             it.overridingPlate = plates[crust.owner[neighbor]]!!.id
@@ -1064,7 +1200,7 @@ internal class Tectonics(
             for (edge in tile * 4 until tile * 4 + 4) {
                 val next = adjacent[edge]
                 if (crust.owner[next] != parent || isContinental(crust.birth[next]) ||
-                    millionYears - crust.birth[next] < 250 || crust.relief[next] >= 2200f) continue
+                    millionYears - crust.birth[next] < OLD_OCEAN_AGE || crust.relief[next] >= 2200f) continue
                 crust.owner[next] = slot
                 queue[tail++] = next
                 if (tail == slabSize) break
@@ -1108,10 +1244,8 @@ internal class Tectonics(
         var tail = 0
         for (tile in 0 until size) {
             if (crust.owner[tile] != remove || !isContinental(crust.birth[tile])) continue
-            val x = tile % width
-            val y = tile / width
-            contact@ for (dy in -1..1) for (dx in -1..1) {
-                val neighbor = worldIndex(x + dx, y + dy, width, height)
+            contact@ for (direction in SurfaceDirection.entries) {
+                val neighbor = surface.neighbor(tile, direction)
                 if (crust.owner[neighbor] != keep || !isContinental(crust.birth[neighbor])) continue
                 crust.weakness[tile] = 1
                 crust.weakness[neighbor] = 1
@@ -1187,7 +1321,7 @@ internal class Tectonics(
             val slot = plates.indexOfFirst { it == null }
             if (slot < 0) break
             val old = plates[region.original]!!
-            plates[slot] = newPlate(old.angle + random.nextDouble(-0.9, 0.9))
+            plates[slot] = newPlate(old.angle + random.nextDouble(-0.9, 0.9), anchorTile = region.start)
             region.owner = slot
             frontier.addLast(region)
             available--
@@ -1210,8 +1344,8 @@ internal class Tectonics(
     }
 
     private fun openOceanRift(parent: Int, child: Int): Boolean {
-        val normalSize = max(6, min(size / 11, areas[parent] / 3))
-        val basinSize = min(areas[parent] / 3, (areas[parent] - continents[parent]) * 2 / 3)
+        val normalSize = max(6.0, min(size / 11.0, areas[parent] / 3)).roundToInt()
+        val basinSize = min(areas[parent] / 3, (areas[parent] - continents[parent]) * 2 / 3).roundToInt()
         repeat(5) { attempt ->
             val wanted = if (areas[parent] > size * 0.46 && attempt < 3) max(normalSize, basinSize) else normalSize
             val start = (0 until 72).map { random.nextInt(size) }
@@ -1220,11 +1354,8 @@ internal class Tectonics(
             val direction = random.nextDouble(2 * PI)
             val u = cos(direction)
             val v = sin(direction)
-            val x = start % width
-            val y = start / width
             fun cost(tile: Int): Double {
-                val dx = periodicDelta((tile % width - x).toDouble(), width.toDouble()) / xScale
-                val dy = periodicDelta((tile / width - y).toDouble(), height.toDouble()) / yScale
+                val (dx, dy) = sphericalDisplacement(start, tile)
                 val along = dx * u + dy * v
                 val across = dy * u - dx * v
                 return (along * along + 2.15 * across * across) * (1.0 + 0.58 * oceanRiftWeakness[tile])
@@ -1255,7 +1386,7 @@ internal class Tectonics(
             val original = plates[parent]!!
             val turn = random.nextDouble(0.95, PI)
             val angle = original.angle + if (random.nextBoolean()) turn else -turn
-            plates[child] = newPlate(angle, oceanic = true)
+            plates[child] = newPlate(angle, oceanic = true, anchorTile = start)
             for (index in 0 until end) crust.owner[queue[index]] = child
             rifts++
             countPlates()
@@ -1269,10 +1400,11 @@ internal class Tectonics(
         val rift = findContinentalRift(parent, fallback = false)
             ?: findContinentalRift(parent, fallback = true)
             ?: return false
-
-        val angle = if (rift.axis == 0) 0.0 else PI / 2
+        val retainedAnchor = riftAnchor(parent, rift, positive = false) ?: return false
+        val childAnchor = riftAnchor(parent, rift, positive = true) ?: return false
         val retained = plates[parent]!!
-        retained.angle = angle + PI
+        retained.anchor = coordinates[retainedAnchor]
+        retained.angle = riftHeading(retainedAnchor, rift, positive = false)
         retained.target = retained.angle
         setHeadingVelocity(retained)
         retained.changeAt = millionYears + CONTINENTAL_RIFT_SPREADING_YEARS
@@ -1280,25 +1412,25 @@ internal class Tectonics(
         retained.spreadingUntil = millionYears + CONTINENTAL_RIFT_SPREADING_YEARS
         retained.assemblyAfter = millionYears + 175
         retained.assemblyAngle = null
-        plates[child] = newPlate(angle).also {
+        plates[child] = newPlate(riftHeading(childAnchor, rift, positive = true), anchorTile = childAnchor).also {
             it.changeAt = millionYears + CONTINENTAL_RIFT_SPREADING_YEARS
             it.riftAfter = millionYears + 720
             it.spreadingUntil = millionYears + CONTINENTAL_RIFT_SPREADING_YEARS
             it.assemblyAfter = millionYears + 175
-            retained.riftPartner = if (rift.wrappedContacts > 0) it.id else -1
-            it.riftPartner = if (rift.wrappedContacts > 0) retained.id else -1
+            retained.riftPartner = it.id
+            it.riftPartner = retained.id
         }
-        val neckWidth = max(2, (8 * min(xScale, yScale)).roundToInt())
+        val neckWidth = max(2, (8 / meanTileSpacing).roundToInt())
         for (tile in 0 until size) if (crust.owner[tile] == parent) {
-            val offset = riftOffset(tile, rift)
-            if (offset >= rift.split) crust.owner[tile] = child
-            val distance = abs(offset + 0.5f - rift.split)
+            val signed = radialPosition[tile].dot(rift.normal)
+            if (signed >= rift.offset) crust.owner[tile] = child
+            val distance = riftDistance(tile, rift)
             if (distance < neckWidth && isContinental(crust.birth[tile])) {
-                val stretch = 1f - distance / neckWidth
-                val thinning = 380f * stretch * stretch
+                val stretch = 1.0 - distance / neckWidth
+                val thinning = (380.0 * stretch * stretch).toFloat()
                 crust.deformation[tile] = max(-520f, crust.deformation[tile] - thinning)
                 crust.relief[tile] -= thinning
-                if (distance < 1f) crust.weakness[tile] = 1
+                if (distance < 1.0) crust.weakness[tile] = 1
             }
         }
         continentalRifts++
@@ -1309,90 +1441,48 @@ internal class Tectonics(
     }
 
     private fun findContinentalRift(parent: Int, fallback: Boolean): Rift? {
-        val candidates = (0..1).flatMap { axis ->
-            (0..2).flatMap { profile -> riftCandidates(parent, axis, profile, fallback) }
-        }.sortedWith(compareBy<Rift> { it.wrappedContacts > 0 }.thenBy { it.cost })
-        return candidates.firstOrNull { splitsTwoLandmasses(parent, it, 92) }
-            ?: candidates.firstOrNull { splitsTwoLandmasses(parent, it, 70) }
-    }
+        val landTiles = (0 until size).filter {
+            crust.owner[it] == parent && isContinental(crust.birth[it])
+        }.toIntArray()
+        if (landTiles.size < 16) return null
+        val quantiles = if (fallback) intArrayOf(24, 32, 40, 50, 60, 68, 76) else intArrayOf(30, 40, 50, 60, 70)
+        val coherentPercent = if (fallback) 70 else 92
+        val candidates = ArrayList<Rift>()
+        repeat(if (fallback) 64 else 36) {
+            val longitude = random.nextDouble(-PI, PI)
+            val z = random.nextDouble(-1.0, 1.0)
+            val planar = sqrt(1 - z * z)
+            val normal = Vector3(planar * cos(longitude), planar * sin(longitude), z)
+            val projection = DoubleArray(landTiles.size) { index -> radialPosition[landTiles[index]].dot(normal) }
+            val sorted = projection.sortedArray()
+            for (percent in quantiles) {
+                val cut = (sorted.size * percent / 100).coerceIn(1, sorted.lastIndex)
+                val offset = (sorted[cut - 1] + sorted[cut]) * 0.5
+                val rift = Rift(normal, offset, 0.0)
+                val sideA = landTiles.count { radialPosition[it].dot(normal) < offset }
+                val sideB = landTiles.size - sideA
+                if (min(sideA, sideB) < landTiles.size * 0.22) continue
+                if (!splitsTwoLandmasses(parent, rift, coherentPercent)) continue
 
-    private fun riftCandidates(parent: Int, axis: Int, profile: Int, fallback: Boolean): List<Rift> {
-        val period = if (axis == 0) width else height
-        val crossPeriod = if (axis == 0) height else width
-        val salt = seed xor (millionYears * 997 + profile * 0x45d9)
-        val phase = (salt and 1023) * (2 * PI / 1024)
-        val lateral = ((salt ushr 10) and 255) / 256.0
-        val warp = IntArray(crossPeriod) {
-            val fraction = it.toDouble() / crossPeriod
-            if (fallback) {
-                val angle = 2 * PI * fraction + (seed % 360) * PI / 180 + millionYears * 0.008 + profile * 2.09
-                (period * (0.11 * sin(angle) + 0.037 * sin(2 * angle + profile) + 0.018 * cos(4 * angle))).roundToInt()
-            } else {
-                val x = (if (axis == 0) lateral else fraction) * REFERENCE_WIDTH
-                val y = (if (axis == 0) fraction else lateral) * REFERENCE_HEIGHT
-                val regional = terrainNoise.periodic(x, y, salt, 2, 54.0)
-                val bays = terrainNoise.periodic(x, y, salt xor 0x1821, 2, 13.0)
-                val bend = sin(2 * PI * fraction + phase)
-                (period * (0.12 * bend + 0.14 * regional + 0.022 * bays)).roundToInt()
-            }
-        }
-        val area = IntArray(period)
-        val land = IntArray(period)
-        val crossings = IntArray(period)
-        val dryCrossings = IntArray(period)
-        val resistance = DoubleArray(period)
-        for (tile in 0 until size) if (crust.owner[tile] == parent) {
-            val across = if (axis == 0) tile / width else tile % width
-            val along = if (axis == 0) tile % width else tile / width
-            val coordinate = along + warp[across]
-            val bin = wrapIndex(coordinate, period)
-            val continental = isContinental(crust.birth[tile])
-            area[bin]++
-            if (continental) land[bin]++
-            for (direction in 0..1) {
-                val neighbor = adjacent[tile * 4 + direction]
-                if (crust.owner[neighbor] != parent) continue
-                val delta = if (direction == axis) 1 else warp[(across + 1) % crossPeriod] - warp[across]
-                val crossesLand = continental && isContinental(crust.birth[neighbor])
-                val weak = crust.weakness[tile] != 0.toByte() || crust.weakness[neighbor] != 0.toByte()
-                for (edge in min(coordinate, coordinate + delta) + 1..max(coordinate, coordinate + delta)) {
-                    val index = wrapIndex(edge, period)
-                    if (crossesLand) {
-                        crossings[index]++
-                        if (min(crust.base[tile], crust.base[neighbor]) >= 220f) dryCrossings[index]++
-                        resistance[index] += if (weak) 2.0 else
-                            7.0 + (max(0f, crust.base[tile]) + max(0f, crust.base[neighbor])) / 250.0
-                    } else resistance[index] += 0.4
+                var boundaryEdges = 0
+                var resistance = 0.0
+                for (tile in landTiles) for (direction in 0..3) {
+                    val neighbor = adjacent[tile * 4 + direction]
+                    if (neighbor <= tile || crust.owner[neighbor] != parent || !isContinental(crust.birth[neighbor])) continue
+                    val firstSide = radialPosition[tile].dot(normal) >= offset
+                    val secondSide = radialPosition[neighbor].dot(normal) >= offset
+                    if (firstSide == secondSide) continue
+                    boundaryEdges++
+                    val weak = crust.weakness[tile] != 0.toByte() || crust.weakness[neighbor] != 0.toByte()
+                    resistance += if (weak) 1.8 else 6.0 +
+                        (max(0f, crust.base[tile]) + max(0f, crust.base[neighbor])) / 260f
                 }
+                if (boundaryEdges < 2) continue
+                val balancePenalty = abs(sideA - sideB) * 0.018
+                candidates += rift.copy(cost = resistance + boundaryEdges * 0.8 + balancePenalty)
             }
         }
-        val bestAtCut = arrayOfNulls<Rift>(period)
-        val minWidth = max(2, min(width, height) / 20)
-        val minArea = max(2, size / 36)
-        val minContinent = continents[parent] / 3
-        // Prefer open water at the wrapped end. A thin underwater shelf can shorten there.
-        for (seam in 0 until period) {
-            if (crossings[seam] > max(4, min(width, height) / 4)) continue
-            val coast = land[seam] + land[wrapIndex(seam - 1, period)]
-            var areaA = 0
-            var landA = 0
-            for (offset in 1 until period) {
-                val edge = (seam + offset) % period
-                val before = wrapIndex(edge - 1, period)
-                areaA += area[before]
-                landA += land[before]
-                if (crossings[edge] < minWidth || min(areaA, areas[parent] - areaA) < minArea ||
-                    min(landA, continents[parent] - landA) < minContinent) continue
-                val cost = resistance[edge] + resistance[seam] + crossings[seam] * 22 + dryCrossings[seam] * 12 + coast * 1.3 +
-                    abs(2 * landA - continents[parent]) * 0.035
-                val best = bestAtCut[edge]
-                if (best == null || (crossings[seam] == 0 && best.wrappedContacts > 0) ||
-                    ((crossings[seam] > 0) == (best.wrappedContacts > 0) && cost < best.cost)) {
-                    bestAtCut[edge] = Rift(axis, warp, seam, offset, crossings[seam], cost)
-                }
-            }
-        }
-        return bestAtCut.filterNotNull().sortedWith(compareBy<Rift> { it.wrappedContacts > 0 }.thenBy { it.cost }).take(4)
+        return candidates.minByOrNull { it.cost }
     }
 
     private fun splitsTwoLandmasses(parent: Int, rift: Rift, coherentPercent: Int): Boolean {
@@ -1401,7 +1491,7 @@ internal class Tectonics(
         val largest = IntArray(3)
         val fragments = IntArray(3)
         for (tile in 0 until size) if (crust.owner[tile] == parent && isContinental(crust.birth[tile])) {
-            val bank = if (riftOffset(tile, rift) < rift.split) 1 else 2
+            val bank = if (radialPosition[tile].dot(rift.normal) < rift.offset) 1 else 2
             side[tile] = bank.toByte()
             totals[bank]++
         }
@@ -1431,9 +1521,24 @@ internal class Tectonics(
         }
     }
 
-    private fun riftOffset(tile: Int, rift: Rift): Int = if (rift.axis == 0)
-        wrapIndex(tile % width + rift.warp[tile / width] - rift.seam, width)
-    else wrapIndex(tile / width + rift.warp[tile % width] - rift.seam, height)
+    private fun riftAnchor(parent: Int, rift: Rift, positive: Boolean): Int? = (0 until size)
+        .filter { crust.owner[it] == parent && isContinental(crust.birth[it]) }
+        .filter { (radialPosition[it].dot(rift.normal) >= rift.offset) == positive }
+        .minByOrNull { riftDistance(it, rift) }
+
+    private fun riftDistance(tile: Int, rift: Rift): Double = abs(
+        asin(radialPosition[tile].dot(rift.normal).coerceIn(-1.0, 1.0)) - asin(rift.offset.coerceIn(-1.0, 1.0))
+    ) * PlanetScale.CIRCUMFERENCE / (2 * PI)
+
+    private fun riftHeading(tile: Int, rift: Rift, positive: Boolean): Double {
+        val radial = radialPosition[tile]
+        val tangent = (rift.normal - radial * rift.normal.dot(radial)).normalized() * if (positive) 1.0 else -1.0
+        val coordinate = coordinates[tile]
+        val east = Vector3(-sin(coordinate.longitudeRadians), cos(coordinate.longitudeRadians), 0.0)
+        val south = Vector3(sin(coordinate.latitudeRadians) * cos(coordinate.longitudeRadians),
+            sin(coordinate.latitudeRadians) * sin(coordinate.longitudeRadians), -cos(coordinate.latitudeRadians))
+        return atan2(tangent.dot(south), tangent.dot(east))
+    }
 
     fun snapshot(): TectonicSnapshot {
         val ids = IntArray(size) { plates[crust.owner[it]]!!.id }
@@ -1445,7 +1550,7 @@ internal class Tectonics(
         val correction = seaLevelFor(surface)
         for (tile in surface.indices) surface[tile] -= correction
         return TectonicSnapshot(millionYears, areas.count { it > 0 }, continentalWelds, waterline + correction,
-            width, height, ids, crust.birth.copyOf(), surface, marineTiles(surface),
+            this.surface, ids, crust.birth.copyOf(), surface, marineTiles(surface),
             crust.sediment.copyOf(), crust.sedimentary.thickness.copyOf(),
             crust.sedimentary.meanBurialYear.copyOf(), boundary.copyOf(), crust.lastHotspotYear.copyOf(),
             plates.filterNotNull().associate { it.id to PlateDrift(it.vx, it.vy) })
@@ -1524,20 +1629,21 @@ internal class Tectonics(
 
     private fun coolingElevation(tile: Int): Float = oceanCoolingDepth[(millionYears - crust.birth[tile]).coerceAtMost(oceanCoolingDepth.lastIndex)]
 
-    /** Raised or subsided basins displace water. Each tile has the same area. */
+    /** Raised or subsided basins displace the same area-weighted ocean volume. */
     private fun seaLevelFor(surface: FloatArray): Float {
         if (oceanVolume == 0.0) return min(0f, surface.min())
         // Start with every tile submerged. The volume is piecewise linear with a slope
-        // given by the number of submerged tiles, so each step approaches from above.
+        // given by the submerged area, so each step approaches from above.
         var level = surface.max().toDouble() + max(0.001, oceanVolume / size)
         repeat(30) {
             var volume = 0.0
-            var submerged = 0
-            for (elevation in surface) if (elevation < level) {
-                volume += level - elevation
-                submerged++
+            var submergedArea = 0.0
+            for (tile in surface.indices) if (surface[tile] < level) {
+                val area = tileArea[tile]
+                volume += (level - surface[tile]) * area
+                submergedArea += area
             }
-            val correction = (volume - oceanVolume) / submerged
+            val correction = (volume - oceanVolume) / submergedArea
             level -= correction
             if (abs(correction) < 0.001) return level.toFloat()
         }
@@ -1655,12 +1761,69 @@ internal class Tectonics(
         }
     }
 
-    private fun distanceSquared(a: Int, b: Int): Int {
-        val dx = abs(a % width - b % width)
-        val dy = abs(a / width - b / width)
-        val x = min(dx, width - dx)
-        val y = min(dy, height - dy)
-        return x * x + y * y
+    private fun distanceSquared(a: Int, b: Int): Double {
+        val referenceTiles = surface.distanceRadians(a, b) * PlanetScale.CIRCUMFERENCE / (2 * PI)
+        return referenceTiles * referenceTiles
+    }
+
+    /** Shortest displacement from one cell to another in local east/south reference-tile units. */
+    private fun sphericalDisplacement(from: Int, to: Int): Pair<Double, Double> {
+        val a = coordinates[from]
+        val b = coordinates[to]
+        val longitudeA = a.longitudeRadians
+        val latitudeA = a.latitudeRadians
+        val longitudeB = b.longitudeRadians
+        val latitudeB = b.latitudeRadians
+        val cosA = cos(latitudeA)
+        val cosB = cos(latitudeB)
+        val ax = cosA * cos(longitudeA)
+        val ay = cosA * sin(longitudeA)
+        val az = sin(latitudeA)
+        val bx = cosB * cos(longitudeB)
+        val by = cosB * sin(longitudeB)
+        val bz = sin(latitudeB)
+        val dot = (ax * bx + ay * by + az * bz).coerceIn(-1.0, 1.0)
+        val angle = acos(dot)
+        val tangentLength = sqrt(max(0.0, 1.0 - dot * dot))
+        if (tangentLength < 1e-12) return 0.0 to 0.0
+        val tx = (bx - dot * ax) / tangentLength
+        val ty = (by - dot * ay) / tangentLength
+        val tz = (bz - dot * az) / tangentLength
+        val east = -sin(longitudeA) * tx + cos(longitudeA) * ty
+        val south = sin(latitudeA) * cos(longitudeA) * tx +
+            sin(latitudeA) * sin(longitudeA) * ty - cos(latitudeA) * tz
+        val scale = angle * PlanetScale.RADIUS
+        return east * scale to south * scale
+    }
+
+    /** Rigid-rotation velocity at a tile, expressed in its local east/south tangent basis. */
+    private fun velocityAt(plate: Plate, tile: Int) = velocityAt(plate, tile, plate.vx, plate.vy)
+
+    private fun stepVelocityAt(plate: Plate, tile: Int) = velocityAt(plate, tile, plate.dx, plate.dy)
+
+    private fun velocityAt(plate: Plate, tile: Int, eastward: Double, southward: Double): Pair<Double, Double> {
+        val anchor = plate.anchor
+        val anchorLongitude = anchor.longitudeRadians
+        val anchorLatitude = anchor.latitudeRadians
+        val anchorCos = cos(anchorLatitude)
+        val radial = Vector3(anchorCos * cos(anchorLongitude), anchorCos * sin(anchorLongitude), sin(anchorLatitude))
+        val east = Vector3(-sin(anchorLongitude), cos(anchorLongitude), 0.0)
+        val south = Vector3(sin(anchorLatitude) * cos(anchorLongitude),
+            sin(anchorLatitude) * sin(anchorLongitude), -anchorCos)
+        val eastRate = eastward / planetRadius
+        val southRate = southward / planetRadius
+        val omega = radial.cross(east * eastRate + south * southRate)
+
+        val coordinate = coordinates[tile]
+        val longitude = coordinate.longitudeRadians
+        val latitude = coordinate.latitudeRadians
+        val latitudeCos = cos(latitude)
+        val position = Vector3(latitudeCos * cos(longitude), latitudeCos * sin(longitude), sin(latitude))
+        val velocity = omega.cross(position)
+        val localEast = Vector3(-sin(longitude), cos(longitude), 0.0)
+        val localSouth = Vector3(sin(latitude) * cos(longitude), sin(latitude) * sin(longitude), -latitudeCos)
+        val scale = PlanetScale.RADIUS
+        return velocity.dot(localEast) * scale to velocity.dot(localSouth) * scale
     }
 
     private fun roughness(tile: Int): Float {
@@ -1669,22 +1832,4 @@ internal class Tectonics(
     }
 
     private fun isContinental(birth: Int) = birth < -CONTINENT_EPOCH
-}
-
-/** Sobel derivative of the two contacting owners, summed on both sides of a raster face. */
-internal fun plateBoundaryGradient(owners: IntArray, adjacent: IntArray, first: Int, second: Int, axis: Int): Int {
-    val a = owners[first]
-    val b = owners[second]
-    val tangent = 1 - axis
-    fun side(tile: Int) = when (owners[tile]) {
-        a -> -1
-        b -> 1
-        else -> 0
-    }
-    fun strip(tile: Int): Int {
-        val start = tile * 4
-        return 2 * side(tile) + side(adjacent[start + tangent]) + side(adjacent[start + tangent + 2])
-    }
-    return strip(adjacent[first * 4 + axis]) - strip(adjacent[first * 4 + axis + 2]) +
-        strip(adjacent[second * 4 + axis]) - strip(adjacent[second * 4 + axis + 2])
 }

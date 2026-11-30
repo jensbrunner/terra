@@ -1,10 +1,17 @@
 package terra.simulation
 
 import terra.climate.YEAR_SECONDS
+import kotlin.math.exp
+import kotlin.math.ln
 
 data class SimulationSpeed(val simulatedSecondsPerRealSecond: Double) {
+    init { require(simulatedSecondsPerRealSecond.isFinite() && simulatedSecondsPerRealSecond > 0.0) }
+
     val isMax get() = simulatedSecondsPerRealSecond == MAX.simulatedSecondsPerRealSecond
     val usesTectonicSteps get() = simulatedSecondsPerRealSecond >= 1_000 * YEAR_SECONDS
+    val sliderPosition: Double get() = if (isMax) SLIDER_STEPS else
+        (ln(simulatedSecondsPerRealSecond) / ln(MAX.simulatedSecondsPerRealSecond) * SLIDER_STEPS)
+            .coerceIn(0.0, SLIDER_STEPS)
 
     val label: String get() {
         val rate = simulatedSecondsPerRealSecond
@@ -26,6 +33,14 @@ data class SimulationSpeed(val simulatedSecondsPerRealSecond: Double) {
     }
 
     companion object {
+        const val SLIDER_STEPS = 1000.0
+
+        fun fromSliderPosition(position: Double): SimulationSpeed {
+            val normalized = position.coerceIn(0.0, SLIDER_STEPS) / SLIDER_STEPS
+            return if (normalized == 1.0) MAX else
+                SimulationSpeed(exp(ln(MAX.simulatedSecondsPerRealSecond) * normalized))
+        }
+
         const val MAX_MILLION_YEARS_PER_SECOND = 100.0
         val REALTIME = SimulationSpeed(1.0)
         val ONE_MINUTE = SimulationSpeed(60.0)

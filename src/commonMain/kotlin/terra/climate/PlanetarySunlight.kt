@@ -6,16 +6,19 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
+import terra.world.EquirectangularProjection
+import terra.world.SphericalSurface
 
 /** Shared by physics and tile presentation. Geometry is cached; updating the clock allocates nothing. */
 class PlanetarySunlight(
     width: Int,
-    height: Int
+    height: Int,
+    private val surface: SphericalSurface
 ) {
-    private val sinLatitude = DoubleArray(height) { 1.0 - 2.0 * (it + 0.5) / height }
-    private val cosLatitude = DoubleArray(height) { sqrt(1 - sinLatitude[it] * sinLatitude[it]) }
-    private val sinLongitude = DoubleArray(width) { sin(2 * PI * ((it + 0.5) / width - 0.5)) }
-    private val cosLongitude = DoubleArray(width) { cos(2 * PI * ((it + 0.5) / width - 0.5)) }
+    private val mapProjection = EquirectangularProjection(surface, width, height)
+    private val unitX = DoubleArray(surface.tileCount)
+    private val unitY = DoubleArray(surface.tileCount)
+    private val unitZ = DoubleArray(surface.tileCount)
     private val tiltSin = sin(23.44 * PI / 180.0)
     private var sinDeclination = 0.0
     private var cosDeclination = 1.0
@@ -25,13 +28,20 @@ class PlanetarySunlight(
 
     init {
         require(width > 0 && height > 0)
+        for (tile in 0 until surface.tileCount) {
+            val coordinate = surface.coordinate(tile)
+            val latitudeCos = cos(coordinate.latitudeRadians)
+            unitX[tile] = latitudeCos * cos(coordinate.longitudeRadians)
+            unitY[tile] = latitudeCos * sin(coordinate.longitudeRadians)
+            unitZ[tile] = sin(coordinate.latitudeRadians)
+        }
         update(0.0)
     }
 
     fun update(seconds: Double) {
         require(seconds.isFinite() && seconds >= 0)
         if (seconds == lastSeconds) return
-        sinDeclination = tiltSin * sin(2 * PI * ((seconds / YEAR_SECONDS) % 1.0))
+        sinDeclination = tiltSin * solarSeason(seconds)
         cosDeclination = sqrt(max(0.0, 1 - sinDeclination * sinDeclination))
         val rotation = 2 * PI * ((seconds / DAY_SECONDS) % 1.0)
         sinRotation = sin(rotation)
@@ -39,15 +49,21 @@ class PlanetarySunlight(
         lastSeconds = seconds
     }
 
-    fun cosineZenith(x: Int, y: Int): Double = sinLatitude[y] * sinDeclination +
-        cosLatitude[y] * cosDeclination * (cosLongitude[x] * cosRotation - sinLongitude[x] * sinRotation)
+    fun cosineZenith(x: Int, y: Int): Double {
+        val tile = mapProjection.tileAtPixel(x, y)
+        return cosineZenithAtSurfaceTile(tile)
+    }
+
+    internal fun cosineZenithAtSurfaceTile(tile: Int): Double = unitZ[tile] * sinDeclination +
+        cosDeclination * (unitX[tile] * cosRotation - unitY[tile] * sinRotation)
 
     fun inputFactor(x: Int, y: Int): Double = max(0.0, cosineZenith(x, y))
 
     /** Diurnal mean of the same cosine-zenith geometry; independent of longitude/rotation. */
     fun dailyMeanInputFactor(y: Int): Double {
-        val a = sinLatitude[y] * sinDeclination
-        val b = cosLatitude[y] * cosDeclination
+        val latitude = PI / 2 - PI * (y + 0.5) / mapProjection.height
+        val a = sin(latitude) * sinDeclination
+        val b = cos(latitude) * cosDeclination
         if (b <= 1e-15) return max(0.0, a)
         val sunset = acos((-a / b).coerceIn(-1.0, 1.0))
         return max(0.0, (sunset * a + b * sin(sunset)) / PI)
@@ -55,7 +71,11 @@ class PlanetarySunlight(
 
     /** Smooth visual twilight around the horizon, independent of shortwave intensity. */
     fun nightOpacity(x: Int, y: Int): Double {
-        val daylight = ((cosineZenith(x, y) + 0.1) / 0.2).coerceIn(0.0, 1.0)
+        return nightOpacityAtSurfaceTile(mapProjection.tileAtPixel(x, y))
+    }
+
+    internal fun nightOpacityAtSurfaceTile(tile: Int): Double {
+        val daylight = ((cosineZenithAtSurfaceTile(tile) + 0.1) / 0.2).coerceIn(0.0, 1.0)
         return 0.65 * (1 - daylight * daylight * (3 - 2 * daylight))
     }
 

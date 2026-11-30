@@ -3,14 +3,8 @@ package terra.render
 import korlibs.image.color.Colors
 import korlibs.image.color.RGBA
 import korlibs.image.vector.ShapeBuilder
-import korlibs.korge.view.Graphics
-import korlibs.korge.view.CachedContainer
-import korlibs.korge.view.addTo
-import korlibs.korge.view.getVisibleLocalArea
-import korlibs.korge.view.GraphicsRenderer
 import korlibs.math.geom.Point
 import korlibs.math.geom.vector.LineCap
-import terra.climate.EnvironmentSnapshot
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -60,25 +54,6 @@ internal object WindGlyph {
             val ink = color(speed)
             stroke(ink, thickness, lineCap = LineCap.ROUND) { moveTo(Point(tailX, tailY)); lineTo(Point(neckX, neckY)) }
             fill(ink) { moveTo(left); lineTo(Point(tipX, tipY)); lineTo(right); close() }
-        }
-    }
-}
-
-/** No tile-sized raster: GPU antialiasing keeps arrows smooth when the camera zooms. */
-internal class WindOverlay {
-    // Cache only the visible viewport, keeping the vector render crisp at any zoom while
-    // clipping to the map and avoiding hundreds of path draw calls on unchanged frames.
-    val view = object : CachedContainer() {
-        override fun getLocalBoundsInternal() = getVisibleLocalArea()
-    }
-    private val arrows = Graphics(renderer = GraphicsRenderer.GPU).addTo(view)
-    fun viewportChanged() { view.invalidateRender() }
-    fun update(weather: EnvironmentSnapshot) {
-        arrows.updateShape {
-            for (y in 6 until weather.height step 12) for (x in 8 until weather.width step 16) {
-                WindGlyph.draw(this, x + 0.5, y + 0.5, weather.windEastMetersPerSecond(x, y),
-                    weather.windSouthMetersPerSecond(x, y), weather.windSpeedMetersPerSecond(x, y))
-            }
         }
     }
 }

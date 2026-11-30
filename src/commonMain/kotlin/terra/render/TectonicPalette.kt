@@ -1,6 +1,5 @@
 package terra.render
 
-import korlibs.image.bitmap.Bitmap32
 import korlibs.image.color.Colors
 import korlibs.image.color.RGBA
 import terra.world.PlateBoundary
@@ -12,10 +11,11 @@ internal enum class TectonicLayer(val label: String) { ELEVATION("Elevation"), P
 private val boundaryColors = listOf("#000000", "#55e6e0", "#ff9476", "#ffe8a0", "#bbcef7", "#ed8ce2").map { Colors[it] }
 internal fun plateBoundaryColor(boundary: PlateBoundary): RGBA = boundaryColors[boundary.ordinal]
 
-internal class TectonicMap(width: Int, height: Int) {
-    val bitmap = Bitmap32(width, height)
+/** Tile-indexed tectonic colors shared directly with the globe renderer. */
+internal class TectonicPalette {
     private var lastSnapshot: TectonicSnapshot? = null
     private var lastLayer = TectonicLayer.ELEVATION
+    private var tileColors = emptyArray<RGBA>()
     private val plates = listOf("#459489", "#bd884f", "#6e86c2", "#a66b9d", "#7f9c56", "#c26f64",
         "#688aa0", "#ad9a61", "#806dab", "#448ba2", "#ae785c", "#8ca271",
         "#9693bd", "#9d765c", "#559d87", "#bc739c", "#9eac6b", "#8277bc")
@@ -26,52 +26,35 @@ internal class TectonicMap(width: Int, height: Int) {
     private val young = Colors["#fbe7a1"]
     private val aged = Colors["#2a426f"]
     private val continental = Colors["#53415b"]
-    private val width = width
-    private val height = height
 
-    fun show(snapshot: TectonicSnapshot, layer: TectonicLayer) {
+    fun colorAtSurfaceTile(tile: Int) = tileColors[tile]
+
+    fun update(snapshot: TectonicSnapshot, layer: TectonicLayer) {
         if (snapshot === lastSnapshot && layer == lastLayer) return
         lastSnapshot = snapshot
         lastLayer = layer
         if (layer == TectonicLayer.PLATES) assignPlateColors(snapshot)
-        bitmap.lock {
-            for (i in 0 until width * height) {
-                val z = snapshot.elevationAt(i)
-                val color = when (layer) {
-                    TectonicLayer.ELEVATION -> ElevationPalette.color(z)
-                    TectonicLayer.PLATES -> {
-                        val color = plates[plateColors.getValue(snapshot.plateAt(i))]
-                        val edge = snapshot.boundaryAt(i)
-                        when {
-                            edge != PlateBoundary.INTERIOR -> mix(color, plateBoundaryColor(edge), 0.85f)
-                            snapshot.oceanAt(i) -> mix(ocean, color, 0.86f)
-                            else -> color
-                        }
+        tileColors = Array(snapshot.tileCount) { tile ->
+            when (layer) {
+                TectonicLayer.ELEVATION -> ElevationPalette.color(snapshot.elevationAt(tile))
+                TectonicLayer.PLATES -> {
+                    val color = plates[plateColors.getValue(snapshot.plateAt(tile))]
+                    val edge = snapshot.boundaryAt(tile)
+                    when {
+                        edge != PlateBoundary.INTERIOR -> mix(color, plateBoundaryColor(edge), 0.85f)
+                        snapshot.oceanAt(tile) -> mix(ocean, color, 0.86f)
+                        else -> color
                     }
-                    TectonicLayer.AGE -> if (snapshot.continentalAt(i))
-                        mix(continental, ancient, (snapshot.crustAgeAt(i) - 700) / 3200f)
-                    else mix(young, aged, snapshot.crustAgeAt(i) / 180f)
                 }
-                bitmap.ints[i] = if (layer == TectonicLayer.ELEVATION) {
-                    val x = i % width
-                    val y = i / width
-                    val west = snapshot.elevationAt(y * width + (x + width - 1) % width)
-                    val east = snapshot.elevationAt(y * width + (x + 1) % width)
-                    val north = snapshot.elevationAt((y + height - 1) % height * width + x)
-                    val south = snapshot.elevationAt((y + 1) % height * width + x)
-                    // Use same-side samples so the coastal height jump never becomes a shadow stripe.
-                    val dx = sameSide(east, z) - sameSide(west, z)
-                    val dy = sameSide(south, z) - sameSide(north, z)
-                    val light = ((dx + dy * 0.8f) / (if (z >= 0f) 2800f else 4800f)).coerceIn(-0.25f, 0.20f)
-                    mix(color, if (light < 0f) ElevationPalette.shadow else ElevationPalette.light,
-                        kotlin.math.abs(light)).value
-                } else color.value
+                TectonicLayer.AGE -> if (snapshot.continentalAt(tile))
+                    mix(continental, ancient, (snapshot.crustAgeAt(tile) - 700) / 3200f)
+                else mix(young, aged, snapshot.crustAgeAt(tile) / 180f)
             }
         }
     }
 
     private fun assignPlateColors(snapshot: TectonicSnapshot) {
-        val active = (0 until width * height).mapTo(mutableSetOf(), snapshot::plateAt)
+        val active = (0 until snapshot.tileCount).mapTo(mutableSetOf(), snapshot::plateAt)
         plateColors.keys.retainAll(active)
         val taken = BooleanArray(plates.size)
         for (index in plateColors.values) taken[index] = true
@@ -82,8 +65,6 @@ internal class TectonicMap(width: Int, height: Int) {
             taken[index] = true
         }
     }
-
-    private fun sameSide(sample: Float, center: Float) = if ((sample < 0f) == (center < 0f)) sample else center
 }
 
 internal object ElevationPalette {

@@ -12,6 +12,7 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import terra.simulation.WorldPresentationSnapshot
+import terra.world.SphericalCoordinate
 
 /** Presents live terrain, climate, and water information for the selected tile. */
 internal class TileInspector(parent: Container, font: SystemFont) {
@@ -27,7 +28,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     private var elevationMode = false
     private var presentation: WorldPresentationSnapshot? = null
     private var requestedGeneration = -1L
-    private var selectedTile: Pair<Int, Int>? = null
+    private var selectedTile: Int? = null
 
     init {
         lateinit var headerText: Text
@@ -62,7 +63,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         climateText = climateLabel
     }
 
-    fun update(snapshot: WorldPresentationSnapshot?, generation: Long, tile: Pair<Int, Int>?, layer: TectonicLayer?) {
+    fun update(snapshot: WorldPresentationSnapshot?, generation: Long, tile: Int?, layer: TectonicLayer?) {
         elevationMode = layer == TectonicLayer.ELEVATION
         val geology = layer == TectonicLayer.PLATES || layer == TectonicLayer.AGE
         if (geologyLayerSelected != geology) {
@@ -87,6 +88,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         val ready = snapshot != null && snapshot.progress.generation == requestedGeneration
         val tile = selectedTile
         val geology = snapshot?.tectonics
+        val worldSnapshot = snapshot?.world
         val selected = if (ready) tile else null
 
         selectionText.textSize = if (!showingGeology && selected != null && detailed) 16.0 else 18.0
@@ -99,19 +101,18 @@ internal class TileInspector(parent: Container, font: SystemFont) {
 
         if (elevationMode) {
             selectionText.visible = false
-            if (selected == null || geology == null) {
+            if (selected == null || geology == null || worldSnapshot == null) {
                 header.text = "Elevation"
                 context.text = "Select a tile to read its elevation."
             } else {
-                val (x, y) = selected
-                val metres = geology.elevationAt(y * geology.width + x).toDouble()
+                val metres = geology.elevationAt(selected).toDouble()
                 header.text = "${formatNumber(abs(metres), 0)} m"
                 val position = when {
                     metres < 0 -> "Below sea level"
                     metres > 0 -> "Above sea level"
                     else -> "At sea level"
                 }
-                context.text = "$position · Tile $x, $y"
+                context.text = "$position · ${location(worldSnapshot.surface.coordinate(selected))}"
             }
             return
         }
@@ -120,16 +121,15 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             rows.forEach { (label, value) -> label.visible = false; value.visible = false }
             climateText.visible = false
             selectionText.visible = true
-            if (selected == null || geology == null) {
+            if (selected == null || geology == null || worldSnapshot == null) {
                 header.text = "Explore the crust"
                 context.text = "Select a tile to inspect its geology."
                 selectionText.text = ""
                 return
             }
-            val (x, y) = selected
-            val index = y * geology.width + x
+            val index = selected
             header.text = if (geology.continentalAt(index)) "Continental crust" else "Oceanic crust"
-            context.text = "Tile $x, $y · Plate ${geology.plateAt(index)}"
+            context.text = "${location(worldSnapshot.surface.coordinate(index))} · Plate ${geology.plateAt(index)}"
             val boundary = geology.boundaryAt(index)
             val drift = geology.driftAt(index)
             val heading = (4 * atan2(drift.east, -drift.south) / PI).roundToInt()
@@ -157,25 +157,25 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             return
         }
 
-        val (x, y) = selected
+        val index = selected
         val world = snapshot.world
         val weather = snapshot.weather
         val drainage = snapshot.drainage
-        val cell = world[x, y]
-        header.text = if (drainage.isLakeTileWet(x, y)) "Lake" else cell.terrain.label
-        context.text = "Tile $x, $y · Climate & weather"
+        val cell = world.cellAtSurfaceTile(index)
+        header.text = if (drainage.isLakeSurfaceTileWet(index)) "Lake" else cell.terrain.label
+        context.text = location(world.surface.coordinate(index))
 
         val rowsForTile = listOf(
-            "Temperature" to "${formatNumber(weather.temperatureC(x, y), 1)} °C",
-            "Snow" to "${formatNumber(weather.snowWaterMm(x, y), 1)} mm",
-            "Humidity" to "${formatNumber(weather.relativeHumidity(x, y) * 100, 0)}%",
-            "Pressure" to "${formatNumber(weather.pressureHpa(x, y), 1)} hPa",
-            "Rain rate" to "${formatNumber(weather.precipitationMmPerHour(x, y), 2)} mm/h",
-            "Soil moisture" to "${formatNumber(weather.soilMoisture(x, y) * 100, 0)}%",
+            "Temperature" to "${formatNumber(weather.temperatureAtSurfaceTile(index), 1)} °C",
+            "Snow water" to "${formatNumber(weather.snowWaterAtSurfaceTile(index), 1)} mm",
+            "Humidity" to "${formatNumber(weather.relativeHumidityAtSurfaceTile(index) * 100, 0)}%",
+            "Pressure" to "${formatNumber(weather.pressureAtSurfaceTile(index), 1)} hPa",
+            "Precipitation rate" to "${formatNumber(weather.precipitationAtSurfaceTile(index), 2)} mm/h",
+            "Soil moisture" to "${formatNumber(weather.soilMoistureAtSurfaceTile(index) * 100, 0)}%",
             "Elevation" to "${formatNumber((cell.elevation - world.seaLevel) * 10_000, 0)} m",
             "Lake" to when {
-                drainage.isLakeTileWet(x, y) -> "Under water"
-                drainage.lakeIdAt(x, y) >= 0 -> "Dry basin"
+                drainage.isLakeSurfaceTileWet(index) -> "Under water"
+                drainage.isLakeSurfaceTileCandidate(index) -> "Dry basin"
                 else -> "None"
             }
         )
@@ -184,29 +184,40 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             rows[index].second.text = value
         }
 
-        val ecology = "Canopy ${formatNumber(world.treeCover(x, y) * 100, 0)}% · " +
-            "grass ${formatNumber(world.grassCover(x, y) * 100, 0)}% · " +
-            "bare ${formatNumber(world.bareCover(x, y) * 100, 0)}%\n" +
-            "Growth limit: ${world.growthLimitation(x, y).name.lowercase()}"
-        climateText.text = "Climate rain · ${formatNumber(weather.recentRainMmPerYear(x, y), 0)} mm/year\n" +
-            "$ecology"
+        val trees = world.treeCoverAtSurfaceTile(index)
+        val grass = world.grassCoverAtSurfaceTile(index)
+        climateText.text =
+            "Annual precipitation · ${formatNumber(weather.normals.annualPrecipitationMm(index), 0)} mm\n" +
+            "Canopy ${formatNumber(trees * 100, 0)}% · grass ${formatNumber(grass * 100, 0)}% · " +
+            "bare ${formatNumber((1 - trees - grass) * 100, 0)}%\n" +
+            "Growth limit · ${world.growthLimitationAtSurfaceTile(index).name.lowercase()}"
 
-        if (detailed) selectionText.text = detailedText(snapshot, x, y)
+        if (detailed) selectionText.text = detailedText(snapshot, index)
     }
 
-    private fun detailedText(snapshot: WorldPresentationSnapshot, x: Int, y: Int): String {
+    private fun detailedText(snapshot: WorldPresentationSnapshot, tile: Int): String {
         val weather = snapshot.weather
         val drainage = snapshot.drainage
-        return "Budget interval ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
-            "Annual rain   ${formatNumber(weather.rainMmThisUpdate(x, y), 3)} mm\n" +
-            "Current rain rate   ${formatNumber(weather.precipitationMmPerHour(x, y), 3)} mm/h\n" +
-            "Wind speed   ${formatNumber(weather.windSpeedMetersPerSecond(x, y), 1)} m/s\n" +
-            "Climate rain   ${formatNumber(weather.recentRainMmPerYear(x, y), 0)} mm/year\n\n" +
-            "Soil water   ${formatNumber(weather.soilWaterMm(x, y), 1)} mm\n" +
-            "Drainage   ${formatNumber(weather.drainageMmThisUpdate(x, y), 2)} mm/year\n" +
-            "Overflow   ${formatNumber(weather.overflowMmThisUpdate(x, y), 2)} mm/year\n\n" +
-            "Upstream land   ${drainage.upstreamLandTileCount(x, y)} tiles\n" +
-            "River flow   ${formatNumber(drainage.dischargeMmTilesPerDay(x, y), 2)} mm·tiles/day\n" +
-            "Snow water   ${formatNumber(weather.snowWaterMm(x, y), 1)} mm"
+        val normals = weather.normals
+        val coldest = formatNumber(normals.coldestSeasonC(tile), 1)
+        val warmest = formatNumber(normals.warmestSeasonC(tile), 1)
+        return "Annual mean   ${formatNumber(normals.annualTemperatureC(tile), 1)} °C\n" +
+            "Seasonal means   $coldest to $warmest °C\n" +
+            "Annual precipitation   ${formatNumber(normals.annualPrecipitationMm(tile), 0)} mm\n" +
+            "Wind speed   ${formatNumber(weather.windSpeedAtSurfaceTile(tile), 1)} m/s\n\n" +
+            "Last water budget · ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
+            "Precipitation   ${formatNumber(weather.precipitationBudgetAtSurfaceTile(tile), 1)} mm\n" +
+            "Drainage   ${formatNumber(weather.drainageAtSurfaceTile(tile), 1)} mm\n" +
+            "Surface runoff   ${formatNumber(weather.overflowAtSurfaceTile(tile), 1)} mm\n" +
+            "Soil water   ${formatNumber(weather.soilWaterAtSurfaceTile(tile), 1)} mm\n\n" +
+            "Upstream land   ${drainage.upstreamLandSurfaceTileCount(tile)} tiles\n" +
+            "River flow   ${formatNumber(drainage.dischargeSurfaceTileMmTilesPerDay(tile), 2)} mm·tiles/day"
+    }
+
+    private fun location(coordinate: SphericalCoordinate): String {
+        val north = if (coordinate.latitudeRadians >= 0) "N" else "S"
+        val east = if (coordinate.longitudeRadians >= 0) "E" else "W"
+        return "${formatNumber(abs(coordinate.latitudeRadians) * 180 / PI, 2)}°$north · " +
+            "${formatNumber(abs(coordinate.longitudeRadians) * 180 / PI, 2)}°$east"
     }
 }
