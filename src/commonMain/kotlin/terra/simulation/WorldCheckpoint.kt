@@ -9,6 +9,6 @@ internal data class WorldCheckpoint(
     val tectonics: TectonicState, val climate: ClimateState
 ) {
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
     }
 }

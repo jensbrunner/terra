@@ -93,7 +93,7 @@ class TerrainSettingsPanel(
 
     private fun elevationSliders() = listOf(
         slider("Base elevation", { it.baseElevation }, 0.0, 0.8, 0.01, 2) { s, v -> s.copy(baseElevation = v) },
-        slider("Sea level", { it.seaLevel }, 0.05, 0.7, 0.005, 3) { s, v -> s.copy(seaLevel = v) },
+        slider("Initial sea level", { it.seaLevel }, 0.05, 0.7, 0.005, 3) { s, v -> s.copy(seaLevel = v) },
         slider("Mountain cutoff", { it.mountainThreshold }, 0.2, 0.8, 0.005, 3) { s, v -> s.copy(mountainThreshold = v) },
         slider("Continent scale", { it.continentScale }, 10.0, 200.0, 1.0, 0) { s, v -> s.copy(continentScale = v) },
         slider("Continent octaves", { it.continentOctaves.toDouble() }, 1.0, 8.0, 1.0, 0) { s, v -> s.copy(continentOctaves = v.toInt()) },
@@ -122,7 +122,7 @@ class TerrainSettingsPanel(
         content.removeChildren()
         refreshPendingChanges()
         val all = elevationSliders()
-        val basic = setOf("Base elevation", "Sea level", "Mountain cutoff", "Continent scale",
+        val basic = setOf("Base elevation", "Initial sea level", "Mountain cutoff", "Continent scale",
             "Continent strength", "Regional strength", "Mountain relief", "Erosion strength")
         val selected = if (tab == 0) all.filter { it.label in basic } else all.filter { it.label !in basic }
         selected.forEachIndexed { index, setting ->

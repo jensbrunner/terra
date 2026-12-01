@@ -8,7 +8,9 @@ class TectonicSnapshot internal constructor(
     private val plate: IntArray, private val boundary: Array<PlateBoundary>,
     private val continental: DoubleArray, private val thickness: DoubleArray,
     private val age: DoubleArray, private val speed: DoubleArray, private val heading: DoubleArray,
-    internal val sampledAreaFraction: Double
+    internal val sampledAreaFraction: Double,
+    /** The starting sea level defines the fixed geological datum. */
+    val seaLevelMetres: Double
 ) {
     fun plateId(tile: Int) = plate[tile]
     fun boundary(tile: Int) = boundary[tile]
@@ -63,14 +65,38 @@ internal data class CrustColumn(
     val fraction get() = (continental / CONTINENTAL_COLUMN).coerceIn(0.0, 1.0)
     val thickness get() = buoyantThickness + (1 - fraction) * 7000.0
     val isContinental get() = continental >= 15_000.0
+    val sedimentUpliftFraction get() = 0.49 - 0.22 * fraction
 
-    fun elevation(myr: Double): Double {
+    fun sedimentElevation(): Double {
+        // Deep sediment piles are compensated by subsidence and support progressively less relief.
+        val buried = sediment - 3500
+        if (buried <= 0.0) return sedimentUpliftFraction * sediment
+        return sedimentUpliftFraction * (sediment - buried + buried / (1 + buried / 4500))
+    }
+
+    fun oceanFloorElevation(myr: Double): Double {
         val cooling = sqrt(1 - exp(-max(0.0, myr - oceanFormed) / 54))
-        val ocean = -2450 - 3110 * cooling
-        val excess = continental - 33_000.0
-        val continent = 580 + 0.19 * if (excess <= 0) excess else excess / (1 + excess / 32_000)
-        val sedimentElevation = (0.49 - 0.22 * fraction) * sediment
-        return ocean * (1 - fraction) + continent * fraction + sedimentElevation + relief + arc
+        return -2450 - 3110 * cooling
+    }
+
+    fun elevation(myr: Double): Double =
+        oceanFloorElevation(myr) * (1 - fraction) + continentalElevation(continental) * fraction +
+            sedimentElevation() + relief + arc
+
+    /** Equilibrium offset from densification of a buried continental root. */
+    fun relaxedRootOffset(): Double {
+        val referenceThickness = 34_000.0
+        val excess = continental - referenceThickness
+        if (excess <= 0.0) return 0.0
+        val denseFraction = -expm1(-excess / 3500)
+        // The densest roots can eventually support less relief than unthickened crust.
+        val supported = referenceThickness + excess * (1 - denseFraction) - 4000 * denseFraction * denseFraction
+        return continentalElevation(supported) - continentalElevation(continental)
+    }
+
+    private fun continentalElevation(thickness: Double): Double {
+        val excess = thickness - 33_000.0
+        return 580 + 0.19 * if (excess <= 0) excess else excess / (1 + excess / 32_000)
     }
 
     companion object {
@@ -86,4 +112,7 @@ internal data class CrustPlate(
     val columns: Array<CrustColumn?>
 )
 
-internal data class TectonicState(val tick: Long, val nextPlateId: Int, val plates: List<CrustPlate>)
+internal data class TectonicState(
+    val tick: Long, val nextPlateId: Int, val plates: List<CrustPlate>,
+    val oceanWaterCubicMetres: Double?
+)

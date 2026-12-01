@@ -295,6 +295,10 @@ class AtlasScene : Scene() {
                     else if (p.deepTime) "Geological playback" else "Running"
                 footerLabel.text = buildList {
                     add(if (p.paused) "Paused" else "Actual ${SimulationDisplayText.rate(p.achievedSecondsPerWallSecond, YEAR_SECONDS)}")
+                    if (p.deepTime || showElevation) snapshot.tectonics?.let {
+                        val level = formatNumber(it.seaLevelMetres, 0)
+                        add("Sea level ${if (it.seaLevelMetres >= 0.5) "+" else ""}$level m")
+                    }
                     if (!p.paused && p.pendingSeconds > p.quantumSeconds) add("Queued ${SimulationDisplayText.duration(p.pendingSeconds, YEAR_SECONDS)}")
                 }.joinToString("   ·   ")
             }

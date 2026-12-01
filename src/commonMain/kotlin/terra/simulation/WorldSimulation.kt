@@ -58,13 +58,13 @@ internal class WorldSimulation(val request: WorldRequest, checkpoint: WorldCheck
     init {
         val state = checkpoint?.tectonics
         val continent = DoubleArray(if (state == null) surface.tileCount else 0)
-        val initial = if ((state?.tick ?: 0L) == 0L) {
+        val initial = if (state == null) {
             val elevation = TerrainGenerator(request.seed, request.terrain, surface)
-                .generate(continent.takeIf { state == null })
+                .generate(continent)
             PhysicalGeography(elevation, request.terrain.seaLevel)
         } else null
         tectonics = Tectonics(surface, stepYears, request.seed, continent, { checkNotNull(initial).heightMetres(it) }, state)
-        val geography = initial ?: PhysicalGeography.fromMetres(tectonics.heights())
+        val geography = PhysicalGeography.fromMetres(tectonics.heights())
         world = World(request.seed, request.width, request.height, request.terrain, surface, geography)
         tectonicView = tectonics.snapshot()
         climate = ClimateSimulation(world, checkpoint?.climate)

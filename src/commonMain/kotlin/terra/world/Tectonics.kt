@@ -26,6 +26,9 @@ internal class Tectonics(
     private val sampleTiles = IntArray(IcosphereSurface.MAX_SAMPLES)
     private val sampleWeights = DoubleArray(IcosphereSurface.MAX_SAMPLES)
     private val dt = stepYears / 1e6
+    private val meanCellArea = PlanetScale.SURFACE_SQUARE_METRES / count
+    // The diffusion time across one cell scales with its area.
+    private val sedimentSpreadMyr = 12.0 * (IcosphereSurface.tileCount(IcosphereSurface.DEFAULT_FREQUENCY).toDouble() / count)
     private val erosionSteps = (2.0 / dt).roundToLong()
     private var tick = state?.tick ?: 0
     private val myr get() = tick * dt
@@ -45,13 +48,19 @@ internal class Tectonics(
     private val vertical = DoubleArray(count)
     private val uplift = DoubleArray(count)
     private lateinit var mechanics: List<PlateMechanics>
+    private val oceanWaterCubicMetres: Double
+    private var seaLevelMetres = 0.0
 
     init {
         project()
         contacts()
+        // Old saves start at their recorded shoreline, which used the zero datum.
+        oceanWaterCubicMetres = state?.oceanWaterCubicMetres ?: solidHeights().let { heights ->
+            heights.indices.sumOf { max(0.0, -heights[it]) * area[it] } * meanCellArea
+        }
     }
 
-    fun checkpoint() = TectonicState(tick, nextPlateId, plates.map(::copyPlate))
+    fun checkpoint() = TectonicState(tick, nextPlateId, plates.map(::copyPlate), oceanWaterCubicMetres)
 
     private fun copyPlate(plate: CrustPlate) =
         plate.copy(columns = Array(count) { plate.columns[it]?.copy() })
@@ -81,7 +90,12 @@ internal class Tectonics(
             val oceanAge = 17 + (105 - 86 * (1 - position[tile].dot(position[nuclei[index]])).coerceAtMost(1.0)) *
                 (0.82 + 0.18 * sin(8 * position[tile].z + 5 * position[tile].x))
             val crust = CrustColumn(thickness, 0.0, -oceanAge, 0.0, -700 - 9 * oceanAge)
-            crust.relief = height - crust.elevation(0.0)
+            val equilibrium = crust.elevation(0.0)
+            // Keep the generated shallow shelf. The offshore slope joins it to cooled seafloor.
+            val offshore = ((-height - 120) / 390).coerceIn(0.0, 1.0)
+            val margin = ((1 - fraction) / 0.3).coerceIn(0.0, 1.0)
+            val basin = offshore * offshore * (3 - 2 * offshore) * margin * margin * (3 - 2 * margin)
+            crust.relief = height - equilibrium + basin * min(0.0, crust.oceanFloorElevation(0.0) - height)
             result[index].columns[tile] = crust
         }
         result.removeAll { plate -> plate.columns.all { it == null } }
@@ -398,12 +412,31 @@ internal class Tectonics(
 
     private fun deform() {
         val floorRelaxation = exp(-dt / 155)
+        val reliefRecovery = -expm1(-dt / 220)
+        val rootSubsidence = -expm1(-dt / 24)
         val arcRelaxation = exp(-dt / 34)
+        val sedimentSpreading = -expm1(-dt / sedimentSpreadMyr) / stride
         for (plate in plates) for (i in 0 until count) {
             val column = plate.columns[i] ?: continue
             if (!column.isContinental) column.relief *= floorRelaxation
+            else {
+                val target = column.relaxedRootOffset()
+                // New shortening can lift the surface before the buried root adjusts.
+                val adjustment = if (target < 0.0 && column.relief > target) rootSubsidence else reliefRecovery
+                column.relief += (target - column.relief) * adjustment
+            }
             column.arc *= arcRelaxation
             if (column.buoyantThickness > 65_000) spreadThickCrust(plate, i, column)
+            if (column.sediment > 3500.0) for (edge in i * stride until (i + 1) * stride) {
+                val j = neighbors[edge]
+                val next = plate.columns[j] ?: continue
+                val excess = column.sediment - max(3500.0, next.sediment)
+                if (excess <= 0.0 || column.elevation(myr) <= next.elevation(myr)) continue
+                // Shortening piles up sediment at contacts. Thick deposits spread downhill.
+                val volume = excess * sedimentSpreading * min(area[i], area[j])
+                column.sediment -= volume / area[i]
+                next.sediment += volume / area[j]
+            }
             // Thick crust spreads down its pressure gradient. Transfer solid volume by cell area.
             if (column.buoyantThickness < 39_000) continue
             for (edge in i * stride until (i + 1) * stride) {
@@ -602,12 +635,42 @@ internal class Tectonics(
         return selected
     }
 
-    fun heights(): DoubleArray = DoubleArray(count) { tile ->
+    private fun solidHeights(): DoubleArray = DoubleArray(count) { tile ->
         val plate = plates[owner[tile]]
         val column = plate.columns[local[tile]]!!
         val height = if (tick == 0L || !covered[tile]) column.elevation(myr)
         else projectedHeight(plate, plate.rotation.inverse(position[tile]), column.elevation(myr))
-        height + vertical[tile]
+        if (tick == 0L) height else height + vertical[tile]
+    }
+
+    /** Publish elevations relative to a single ocean surface across all low basins. */
+    fun heights(): DoubleArray {
+        val heights = solidHeights()
+        seaLevelMetres = waterSurface(heights)
+        for (tile in heights.indices) heights[tile] -= seaLevelMetres
+        return heights
+    }
+
+    private fun waterSurface(heights: DoubleArray): Double {
+        if (oceanWaterCubicMetres == 0.0) return min(0.0, heights.min())
+        val target = oceanWaterCubicMetres / meanCellArea
+        var level = 0.0
+        while (true) {
+            var capacity = 0.0
+            var wetArea = 0.0
+            for (tile in heights.indices) {
+                val depth = level - heights[tile]
+                if (depth <= 0.0) continue
+                capacity += depth * area[tile]
+                wetArea += area[tile]
+            }
+            // The slope of the piecewise-linear capacity is the current submerged area.
+            // After the first correction the estimate is at or above the root.
+            val next = if (wetArea > 0.0) level + (target - capacity) / wetArea
+                else heights.max() + target / count
+            if (abs(next - level) < max(1e-7, abs(level) * 1e-12)) return level
+            level = next
+        }
     }
 
     private fun projectedHeight(plate: CrustPlate, p: Vector3, fallback: Double): Double {
@@ -626,21 +689,27 @@ internal class Tectonics(
         val topology = HydrologyTopology(heights, BooleanArray(count) { heights[it] < 0.0 }, surface)
         val discharge = DoubleArray(count) { runoffMmPerYear[it] * area[it] }
         val sediment = DoubleArray(count)
+        val heightLimit = -expm1(-years / 35e6)
+        val thicknessLimit = -expm1(-years / 330e6)
         for (tile in topology.processingOrder) {
             val next = topology.downstreamIndex[tile]
-            val column = plates[owner[tile]].columns[local[tile]]!!
             if (next >= 0 && heights[tile] > 0) {
                 discharge[next] += discharge[tile]
                 val slope = ((heights[tile] - max(0.0, heights[next])) /
                     (surface.distanceRadians(tile, next) * PlanetScale.RADIUS_METRES)).coerceAtLeast(0.0)
                 // Rerouted annual flow gives a coarse stream-power incision rate.
                 val climate = sqrt(discharge[tile] / max(1e-8, area[tile] * 350)).coerceAtMost(5.0)
-                val removed = min(heights[tile] * 0.030, slope * climate * years * 0.021)
-                    .coerceAtMost(column.buoyantThickness * 0.0015)
-                val soil = min(column.sediment, removed)
-                column.sediment -= soil
-                column.continental -= removed - soil
-                sediment[tile] += removed * area[local[tile]]
+                val plate = plates[owner[tile]]
+                val source = local[tile]
+                if (covered[tile] && tileAt(plate.rotation.forward(position[source])) == tile) {
+                    val column = plate.columns[source]!!
+                    val removed = min(heights[tile] * heightLimit, slope * climate * years * 0.021)
+                        .coerceAtMost(column.buoyantThickness * thicknessLimit)
+                    val soil = min(column.sediment, removed)
+                    column.sediment -= soil
+                    column.continental -= removed - soil
+                    sediment[tile] += removed * area[source]
+                }
                 val capacity = slope * climate * years * 0.18 * area[tile]
                 val routed = min(capacity, sediment[tile])
                 sediment[next] += routed
@@ -649,11 +718,11 @@ internal class Tectonics(
         }
         val deposited = DoubleArray(count)
         for (tile in 0 until count) if (sediment[tile] > 0)
-            depositFan(tile, sediment[tile], heights, deposited)
+            depositFan(tile, sediment[tile], heights, deposited, 75.0 * years / 2e6)
     }
 
     /** Deposition fans share sediment among nearby lowlands and shelves. */
-    private fun depositFan(source: Int, volume: Double, heights: DoubleArray, deposited: DoubleArray) {
+    private fun depositFan(source: Int, volume: Double, heights: DoubleArray, deposited: DoubleArray, eventLimit: Double) {
         var remaining = volume
         val stamp = nextVisit()
         var head = 0
@@ -668,7 +737,7 @@ internal class Tectonics(
             val column = plate.columns[index]!!
             if (covered[tile] && heights[tile] <= grade) {
                 val limit = if (heights[tile] < 0) 3500.0 else 2000.0
-                val room = min(75.0 - deposited[tile], limit - column.sediment).coerceAtLeast(0.0)
+                val room = min(eventLimit - deposited[tile], limit - column.sediment).coerceAtLeast(0.0)
                 val amount = min(remaining, room * area[index])
                 val depth = amount / area[index]
                 deposited[tile] += depth
@@ -715,6 +784,7 @@ internal class Tectonics(
                 else Vector3(0.0, 1.0, 0.0)
             heading[tile] = (atan2(velocity.dot(east), velocity.dot(p.cross(east))) * 180 / PI + 360) % 360
         }
-        return TectonicSnapshot(ids, boundary.copyOf(), continental, thickness, age, speed, heading, coverage / count)
+        return TectonicSnapshot(ids, boundary.copyOf(), continental, thickness, age, speed, heading, coverage / count,
+            seaLevelMetres)
     }
 }

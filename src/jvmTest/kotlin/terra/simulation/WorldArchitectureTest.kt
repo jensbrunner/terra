@@ -87,39 +87,56 @@ class WorldArchitectureTest {
         }
     }
 
-    @Test fun priorIcosphereSaveLoadsWithoutOverwritingItsFile() {
+    @Test fun priorIcosphereSavesKeepTheirShorelineAndFiles() {
         val directory = Files.createTempDirectory("terra-prior-save")
         try {
-            val current = directory.resolve("world-v5.terra")
-            val previous = directory.resolve("world-v4.terra")
-            val slot = WorldSaveFile(current, previous)
+            val current = directory.resolve("world-v6.terra")
+            val previous = directory.resolve("world-v5.terra")
+            val oldest = directory.resolve("world-v4.terra")
+            val slot = WorldSaveFile(current, previous, oldest)
             val live = WorldSimulation(request)
             live.advance(5e6 * YEAR_SECONDS)
             slot.write(live.checkpoint())
             val currentBytes = Files.readAllBytes(current)
             Files.delete(current)
 
-            // Version 4 added a grid ID to the header and an epoch after the geological tick.
+            // Version 5 has no ocean volume. Its geography uses the solid elevation datum.
             val gridOffset = 5 * Int.SIZE_BYTES
             val terrainBytes = 13 * Double.SIZE_BYTES + 3 * Int.SIZE_BYTES
             val epochOffset = 6 * Int.SIZE_BYTES + terrainBytes + 3 * Long.SIZE_BYTES
-            val old = ByteBuffer.allocate(currentBytes.size + Int.SIZE_BYTES + Long.SIZE_BYTES)
-            old.put(currentBytes, 0, gridOffset)
+            val v5 = ByteBuffer.allocate(currentBytes.size - Double.SIZE_BYTES)
+            v5.put(currentBytes, 0, epochOffset)
+            v5.putInt(Int.SIZE_BYTES, 5)
+            val afterVolume = epochOffset + Double.SIZE_BYTES
+            v5.put(currentBytes, afterVolume, currentBytes.size - afterVolume)
+            Files.write(previous, v5.array())
+            val restoredV5 = snapshot(WorldSimulation.restore(slot.read(4)))
+            val present = snapshot(live)
+            val seaLevel = assertNotNull(present.tectonics).seaLevelMetres
+            assertEquals(0.0, assertNotNull(restoredV5.tectonics).seaLevelMetres)
+            for (tile in 0 until present.world.surface.tileCount) {
+                assertEquals(present.world.heightMetres(tile) + seaLevel, restoredV5.world.heightMetres(tile), 1e-8)
+            }
+            // Version 4 also had a grid ID and a geological epoch.
+            val v4Slot = WorldSaveFile(current, oldest)
+            val old = ByteBuffer.allocate(v5.capacity() + Int.SIZE_BYTES + Long.SIZE_BYTES)
+            old.put(v5.array(), 0, gridOffset)
             old.putInt(Int.SIZE_BYTES, 4)
             old.putInt(1)
-            old.put(currentBytes, gridOffset, epochOffset - gridOffset)
+            old.put(v5.array(), gridOffset, epochOffset - gridOffset)
             old.putLong(0L)
-            old.put(currentBytes, epochOffset, currentBytes.size - epochOffset)
-            Files.write(previous, old.array())
+            old.put(v5.array(), epochOffset, v5.capacity() - epochOffset)
+            Files.write(oldest, old.array())
 
-            val restored = WorldSimulation.restore(slot.read(4))
-            assertEquivalent(snapshot(live), snapshot(restored))
+            val restored = WorldSimulation.restore(v4Slot.read(4))
+            assertEquivalent(restoredV5, snapshot(restored))
             old.putInt(gridOffset, 0)
-            Files.write(previous, old.array())
-            assertFailsWith<IllegalArgumentException> { slot.read(4) }
+            Files.write(oldest, old.array())
+            assertFailsWith<IllegalArgumentException> { v4Slot.read(4) }
 
             slot.write(restored.checkpoint())
             assertTrue(Files.exists(previous))
+            assertTrue(Files.exists(oldest))
             assertEquivalent(snapshot(restored), snapshot(WorldSimulation.restore(slot.read(5))))
         } finally {
             directory.toFile().deleteRecursively()

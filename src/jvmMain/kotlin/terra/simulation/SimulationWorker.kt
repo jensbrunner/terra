@@ -9,6 +9,7 @@ import terra.climate.YEAR_SECONDS
 actual class SimulationWorker internal constructor(request: WorldRequest, private val saveSlot: WorldSaveFile) {
     actual constructor(request: WorldRequest) :
         this(request, WorldSaveFile(
+            Path.of(System.getProperty("user.home"), ".terra", "world-v6.terra"),
             Path.of(System.getProperty("user.home"), ".terra", "world-v5.terra"),
             Path.of(System.getProperty("user.home"), ".terra", "world-v4.terra")
         ))

@@ -24,7 +24,7 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /** On-disk world format. A completed write replaces the slot only after its stream is closed. */
-internal class WorldSaveFile(private val path: Path, private val previousSave: Path? = null) {
+internal class WorldSaveFile(private val path: Path, private vararg val previousSaves: Path) {
     fun write(checkpoint: WorldCheckpoint) {
         val destination = path.toAbsolutePath()
         Files.createDirectories(destination.parent)
@@ -55,18 +55,18 @@ internal class WorldSaveFile(private val path: Path, private val previousSave: P
     }
 
     fun read(generation: Long): WorldCheckpoint {
-        val source = if (Files.exists(path)) path else previousSave?.takeIf { Files.exists(it) }
+        val source = if (Files.exists(path)) path else previousSaves.firstOrNull { Files.exists(it) }
         requireNotNull(source) { "No saved world yet." }
         return DataInputStream(Files.newInputStream(source).buffered()).use { input ->
             require(input.readInt() == MAGIC) { "Invalid world save." }
             val version = input.readInt()
-            require(version == PREVIOUS_VERSION || version == WorldCheckpoint.VERSION) {
+            require(version in LEGACY_GRID_VERSION..WorldCheckpoint.VERSION) {
                 "Unsupported world save version."
             }
             val seed = input.readInt()
             val width = input.readInt()
             val height = input.readInt()
-            if (version == PREVIOUS_VERSION) require(input.readInt() == ICOSPHERE_GRID_ID) {
+            if (version == LEGACY_GRID_VERSION) require(input.readInt() == ICOSPHERE_GRID_ID) {
                 "This save uses an unsupported planet grid."
             }
             val frequency = input.readInt()
@@ -88,6 +88,7 @@ internal class WorldSaveFile(private val path: Path, private val previousSave: P
 
     private fun DataOutputStream.writeGeology(state: TectonicState) {
         writeLong(state.tick)
+        writeDouble(checkNotNull(state.oceanWaterCubicMetres))
         writeInt(state.nextPlateId)
         writeInt(state.plates.size)
         for (plate in state.plates) {
@@ -118,7 +119,8 @@ internal class WorldSaveFile(private val path: Path, private val previousSave: P
 
     private fun DataInputStream.readGeology(count: Int, version: Int): TectonicState {
         val tick = readLong()
-        if (version == PREVIOUS_VERSION) require(readLong() == 0L) { "Invalid geological epoch." }
+        if (version == LEGACY_GRID_VERSION) require(readLong() == 0L) { "Invalid geological epoch." }
+        val oceanWaterCubicMetres = if (version >= OCEAN_RESERVOIR_VERSION) nonNegative() else null
         val nextId = readInt()
         val plateCount = readInt()
         require(plateCount in 1..min(count, 128)) { "Invalid plate count." }
@@ -138,11 +140,16 @@ internal class WorldSaveFile(private val path: Path, private val previousSave: P
             repeat(size) {
                 val tile = readInt()
                 require(tile in columns.indices && columns[tile] == null) { "Invalid crust address." }
-                columns[tile] = CrustColumn(nonNegative(), nonNegative(), finite(), finite(), finite(), nonNegative(), nonNegative())
+                val column = CrustColumn(nonNegative(), nonNegative(), finite(), finite(), finite(), nonNegative(), nonNegative())
+                if (version < OCEAN_RESERVOIR_VERSION) {
+                    // Retain the former elevation as inherited relief when opening older geology.
+                    column.relief += column.sediment * column.sedimentUpliftFraction - column.sedimentElevation()
+                }
+                columns[tile] = column
             }
             CrustPlate(id, rotation, omega, born, columns)
         }
-        return TectonicState(tick, nextId, plates)
+        return TectonicState(tick, nextId, plates, oceanWaterCubicMetres)
     }
 
     private fun DataOutputStream.writeClimate(state: ClimateState) {
@@ -244,7 +251,8 @@ internal class WorldSaveFile(private val path: Path, private val previousSave: P
 
     private companion object {
         const val MAGIC = 0x54455241
-        const val PREVIOUS_VERSION = 4
+        const val LEGACY_GRID_VERSION = 4
+        const val OCEAN_RESERVOIR_VERSION = 6
         const val ICOSPHERE_GRID_ID = 1
     }
 }
