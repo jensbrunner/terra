@@ -5,7 +5,7 @@ import kotlin.math.floor
 
 /** Rectangular map-view sampling for a spherical surface; simulation data stays on the sphere. */
 class EquirectangularProjection(
-    private val surface: SphericalSurface,
+    private val surface: IcosphereSurface,
     val width: Int,
     val height: Int
 ) {

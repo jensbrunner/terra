@@ -1,7 +1,6 @@
 package terra.ui
 
 import korlibs.image.bitmap.Bitmap32
-import korlibs.image.color.RGBA
 import korlibs.image.font.SystemFont
 import korlibs.korge.view.Container
 import korlibs.korge.view.Text
@@ -9,14 +8,14 @@ import korlibs.korge.view.container
 import korlibs.korge.view.image
 import korlibs.korge.view.xy
 import terra.climate.YEAR_SECONDS
-import terra.render.ElevationPalette
+import terra.render.GlobeProjection
+import terra.render.GlobeRaster
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sqrt
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.SphericalCoordinate
-import terra.world.CubedSphereSurface
-import terra.world.RegionalTerrain
-import terra.world.WorldSnapshot
+import terra.world.PlanetScale
 
 /** Presents live terrain, climate, and water information for the selected tile. */
 internal class TileInspector(parent: Container, font: SystemFont) {
@@ -27,7 +26,9 @@ internal class TileInspector(parent: Container, font: SystemFont) {
     private val climateText: Text
     private val regionHost: Container
     private val regionCaption: Text
-    private val regionBitmap = Bitmap32(64, 64, premultiplied = true)
+    private val regionBitmap = Bitmap32(288, 288, premultiplied = true)
+    private var regionRaster: GlobeRaster? = null
+    private var regionGeography = -1L
     private var regionGeneration = -1L
     private var regionTile = -1
     private val rows = mutableListOf<Pair<Text, Text>>()
@@ -49,8 +50,8 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         panel = parent.container {
             headerText = atlasText(font, "Explore the map", 20.0, 12.0, 28.0)
             contextText = atlasText(font, "Select a tile to see its conditions.", 20.0, 56.0, 17.0, muted = true)
-            listOf("Overview", "Details", "Region").forEachIndexed { index, name ->
-                tabs += AtlasButton(this, font, name, 20 + index * 124.0, 96.0, 112.0, 44.0) {
+            listOf("Overview", "Details", "Region", "Geology").forEachIndexed { index, name ->
+                tabs += AtlasButton(this, font, name, 20 + index * 92.0, 96.0, 84.0, 44.0) {
                     tab = index
                     refresh()
                 }
@@ -66,7 +67,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             climateLabel = atlasText(font, "", 20.0, 402.0, 16.0, muted = true)
             mapHost = container {
                 visible = false
-                image(regionBitmap) { width = 288.0; height = 288.0; smoothing = true }.xy(56.0, 150.0)
+                image(regionBitmap) { width = 288.0; height = 288.0; smoothing = false }.xy(56.0, 150.0)
                 mapCaption = atlasText(font, "", 56.0, 446.0, 14.0, muted = true)
             }
             tabs.first().selected = true
@@ -93,7 +94,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             button.view.visible = !elevationMode
             button.selected = index == tab
         }
-        val detailed = tab == 1 || tab == 2
+        val detailed = tab != 0
         val snapshot = presentation
         val ready = snapshot != null && snapshot.progress.generation == requestedGeneration
         val tile = selectedTile
@@ -134,12 +135,32 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             return
         }
 
-        if (tab == 2 && snapshot.world.surface is CubedSphereSurface) {
+        if (tab == 2) {
             header.text = "Regional elevation"
             context.text = location(snapshot.world.surface.coordinate(selected))
             selectionText.visible = false
             regionHost.visible = true
-            renderRegion(snapshot.world, selected)
+            renderRegion(snapshot, selected)
+            return
+        }
+
+        if (tab == 3) {
+            val geology = snapshot.tectonics
+            header.text = if (geology == null) "Geology" else "Plate ${geology.plateId(selected) + 1}"
+            context.text = location(snapshot.world.surface.coordinate(selected))
+            selectionText.text = if (geology == null) "" else buildString {
+                val material = geology.continentalFraction(selected)
+                val contact = geology.boundary(selected).name.lowercase().replaceFirstChar { it.uppercase() }
+                appendLine(contact)
+                appendLine()
+                appendLine("Continental material   ${formatNumber(material * 100, 0)}%")
+                appendLine("Crust thickness   ${formatNumber(geology.thicknessKilometres(selected), 1)} km")
+                appendLine("Crust age   ${formatNumber(geology.crustAgeMyr(selected), 1)} Myr")
+                val bearing = ((geology.headingDegrees(selected) + 22.5) / 45).toInt() % 8
+                val direction = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[bearing]
+                appendLine("Plate motion   ${formatNumber(geology.speedCmPerYear(selected), 1)} cm/yr $direction")
+                append("Elevation   ${formatNumber(snapshot.world.heightMetres(selected), 0)} m")
+            }
             return
         }
 
@@ -207,23 +228,24 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             "${formatNumber(abs(coordinate.longitudeRadians) * 180 / PI, 2)}°$east"
     }
 
-    private fun renderRegion(world: WorldSnapshot, tile: Int) {
-        if (regionGeneration == world.generation && regionTile == tile) return
-        val region = RegionalTerrain(world, tile)
+    private fun renderRegion(snapshot: WorldPresentationSnapshot, tile: Int) {
+        val world = snapshot.world
+        if (regionGeneration == world.generation && regionTile == tile && regionGeography == world.geographyRevision)
+            return
+        val surface = world.surface
+        if (regionGeneration != world.generation) regionRaster = GlobeRaster(surface)
+        val size = regionBitmap.width
+        val raster = checkNotNull(regionRaster)
+        val angularWidth = sqrt(4 * PI * surface.areaFraction(tile))
+        raster.resize(size, size, size / (6 * angularWidth))
+        val center = surface.coordinate(tile)
+        raster.draw(GlobeProjection(center.longitudeRadians, center.latitudeRadians), snapshot,
+            showElevation = true, overlays = emptySet(), selectedTile = tile, tileGrid = true)
+        regionBitmap.lock { raster.bitmap.ints.copyInto(regionBitmap.ints) }
         regionGeneration = world.generation
+        regionGeography = world.geographyRevision
         regionTile = tile
-        regionBitmap.lock {
-            for (y in 0 until region.size) for (x in 0 until region.size) {
-                val height = region.heightMetres(x, y)
-                val up = region.heightMetres(x, (y - 1).coerceAtLeast(0))
-                val left = region.heightMetres((x - 1).coerceAtLeast(0), y)
-                val light = ((height - (up + left) / 2) * 1.3f).toInt().coerceIn(-42, 42)
-                val color = ElevationPalette.color(height)
-                regionBitmap.ints[y * region.size + x] = RGBA(
-                    (color.r + light).coerceIn(0, 255), (color.g + light).coerceIn(0, 255),
-                    (color.b + light).coerceIn(0, 255), 255).value
-            }
-        }
-        regionCaption.text = "Approx. ${formatNumber(region.meanSpacingMetres / 1000, 1)} km per cell"
+        val spacing = angularWidth * PlanetScale.RADIUS_METRES / 1000
+        regionCaption.text = "Selected tile · ${formatNumber(spacing, 0)} km mean width"
     }
 }

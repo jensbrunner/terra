@@ -1,19 +1,20 @@
 package terra.simulation
 
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlin.test.assertNotNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
 import terra.climate.DAY_SECONDS
 import terra.climate.SEASON_SECONDS
-import terra.world.CubedSphereSurface
-import terra.world.RegionalTerrain
+import terra.climate.YEAR_SECONDS
+import terra.world.IcosphereSurface
 import terra.world.TerrainGenerationSettings
 
 class WorldArchitectureTest {
-    private val request = WorldRequest(width = 48, height = 36, faceSize = 8,
+    private val request = WorldRequest(width = 48, height = 36, frequency = 5,
         terrain = TerrainGenerationSettings(seaLevel = 0.34, continentOctaves = 5))
 
     @Test fun publicationDoesNotChangeSimulationAndTerrainStaysFixed() {
@@ -55,22 +56,11 @@ class WorldArchitectureTest {
         }
     }
 
-    @Test fun regionalAddressesAndTerrainDoNotDependOnMapDimensions() {
+    @Test fun surfaceAddressesAndTerrainDoNotDependOnMapDimensions() {
         val first = snapshot(WorldSimulation(request))
         val second = snapshot(WorldSimulation(request.copy(width = 144, height = 72)))
         assertEquivalent(first, second)
-        val sphere = first.world.surface as CubedSphereSurface
-        val tile = sphere.tileAt(0.54, 0.18)
-        val id = sphere.idAt(tile)
-        val children = List(4) { id.child(it % 2, it / 2) }
-        assertTrue(children.all { it.parent() == id && sphere.baseIndex(it) == tile })
-        assertEquals(sphere.cellAreaSquareMetres(id),
-            children.sumOf(sphere::cellAreaSquareMetres), 0.01)
-        val region = RegionalTerrain(first.world, tile)
-        val otherRegion = RegionalTerrain(second.world, tile)
-        assertEquals(region.cellAt(63, 63), otherRegion.cellAt(63, 63))
-        assertEquals(region.heightMetres(63, 63), otherRegion.heightMetres(63, 63))
-        assertNotEquals(region.heightMetres(0, 0), region.heightMetres(63, 63))
+        assertEquals(first.world.surface.tileAt(0.54, 0.18), second.world.surface.tileAt(0.54, 0.18))
     }
 
     @Test fun desktopWorkerLoadsTheSavedGenerationPaused() {
@@ -91,6 +81,72 @@ class WorldArchitectureTest {
             val restored = assertNotNull(worker.latestSnapshot())
             assertTrue(restored.progress.paused)
             assertEquivalent(saved, restored)
+        } finally {
+            worker.close()
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun priorIcosphereSaveLoadsWithoutOverwritingItsFile() {
+        val directory = Files.createTempDirectory("terra-prior-save")
+        try {
+            val current = directory.resolve("world-v5.terra")
+            val previous = directory.resolve("world-v4.terra")
+            val slot = WorldSaveFile(current, previous)
+            val live = WorldSimulation(request)
+            live.advance(5e6 * YEAR_SECONDS)
+            slot.write(live.checkpoint())
+            val currentBytes = Files.readAllBytes(current)
+            Files.delete(current)
+
+            // Version 4 added a grid ID to the header and an epoch after the geological tick.
+            val gridOffset = 5 * Int.SIZE_BYTES
+            val terrainBytes = 13 * Double.SIZE_BYTES + 3 * Int.SIZE_BYTES
+            val epochOffset = 6 * Int.SIZE_BYTES + terrainBytes + 3 * Long.SIZE_BYTES
+            val old = ByteBuffer.allocate(currentBytes.size + Int.SIZE_BYTES + Long.SIZE_BYTES)
+            old.put(currentBytes, 0, gridOffset)
+            old.putInt(Int.SIZE_BYTES, 4)
+            old.putInt(1)
+            old.put(currentBytes, gridOffset, epochOffset - gridOffset)
+            old.putLong(0L)
+            old.put(currentBytes, epochOffset, currentBytes.size - epochOffset)
+            Files.write(previous, old.array())
+
+            val restored = WorldSimulation.restore(slot.read(4))
+            assertEquivalent(snapshot(live), snapshot(restored))
+            old.putInt(gridOffset, 0)
+            Files.write(previous, old.array())
+            assertFailsWith<IllegalArgumentException> { slot.read(4) }
+
+            slot.write(restored.checkpoint())
+            assertTrue(Files.exists(previous))
+            assertEquivalent(snapshot(restored), snapshot(WorldSimulation.restore(slot.read(5))))
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun maxSpeedRunsGeologicalStepsAndHandlesSaveAndPause() {
+        val directory = Files.createTempDirectory("terra-max-speed")
+        val slot = WorldSaveFile(directory.resolve("world.terra"))
+        val worker = SimulationWorker(request, slot)
+        try {
+            worker.updateControls(SimulationSpeed.MAX, false)
+            await { (worker.latestSnapshot()?.progress?.time?.years ?: 0L) >= 2_000_000L }
+            val progress = assertNotNull(worker.latestSnapshot()).progress
+            assertTrue(progress.deepTime && !progress.rateLimited)
+            assertEquals(0.0, progress.pendingSeconds)
+            assertEquals(IcosphereSurface.stepYears(request.frequency) * YEAR_SECONDS, progress.quantumSeconds)
+
+            worker.saveWorld()
+            await { worker.worldFileStatus?.message == "Saved world" }
+            val savedTime = slot.read(request.generation).time
+            assertTrue(savedTime.years >= progress.time.years)
+            worker.updateControls(SimulationSpeed.MAX, true)
+            await { worker.latestSnapshot()?.progress?.paused == true }
+            val paused = assertNotNull(worker.latestSnapshot()).progress
+            assertTrue(paused.time.years >= savedTime.years)
+            assertEquals(0.0, paused.achievedSecondsPerWallSecond)
         } finally {
             worker.close()
             directory.toFile().deleteRecursively()

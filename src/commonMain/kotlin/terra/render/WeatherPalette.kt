@@ -11,6 +11,8 @@ private val precipitationPalette = listOf("#3155b7", "#238fd0", "#24c4c0", "#62d
 private val temperaturePalette = listOf("#536eeb", "#299bc4", "#a8d4c0", "#f0dfa0", "#f29a45", "#d84a3c", "#a93359")
 private val pressurePalette = listOf("#3155b7", "#56a9d8", "#d4e5df", "#e9d17c", "#d84a3c")
 private val annualPrecipitationPalette = listOf("#bf7c49", "#e6cc91", "#a6cfa6", "#41b7ad", "#3061bb")
+private val cloudPalette = listOf("#22303b", "#8496a5", "#eef3fa")
+private val lightPalette = listOf("#071321", "#6f6888", "#f5d68d")
 private const val MAX_ANNUAL_PRECIPITATION_MM = 3000.0
 
 internal data class WeatherLegend(val title: String, val colors: List<String>, val low: String, val middle: String, val high: String) {
@@ -30,12 +32,14 @@ internal fun weatherLegend(layer: ClimateLayer): WeatherLegend? = when (layer) {
         "Annual precipitation · mm", annualPrecipitationPalette, "0", "1,500", "3,000+"
     )
     ClimateLayer.ANNUAL_TEMPERATURE -> WeatherLegend("Annual mean temperature · °C", temperaturePalette, "−20", "7.5", "35+")
-    else -> null
+    ClimateLayer.CLOUDS -> WeatherLegend("Cloud cover · %", cloudPalette, "0", "50", "100")
+    ClimateLayer.DAY_NIGHT -> WeatherLegend("Day and night", lightPalette, "Night", "Twilight", "Day")
+    ClimateLayer.WIND -> null
 }
 
 internal fun tileColorAtSurfaceTile(layer: ClimateLayer, weather: EnvironmentSnapshot, tile: Int) =
     when (layer) {
-        ClimateLayer.CLOUDS -> Colors["#eef3fa"]
+        ClimateLayer.CLOUDS -> interpolatePalette(weather.cloudCoverAtSurfaceTile(tile), cloudPalette)
         ClimateLayer.HUMIDITY -> interpolatePalette(weather.relativeHumidityAtSurfaceTile(tile), humidityPalette)
         ClimateLayer.PRECIPITATION -> precipitationColor(
             weather.precipitationAtSurfaceTile(tile), weather.snowFractionAtSurfaceTile(tile))
@@ -47,11 +51,11 @@ internal fun tileColorAtSurfaceTile(layer: ClimateLayer, weather: EnvironmentSna
         ClimateLayer.ANNUAL_TEMPERATURE -> interpolatePalette(
             (weather.normals.annualTemperatureC(tile) + 20.0) / 55.0, temperaturePalette
         )
-        ClimateLayer.DAY_NIGHT -> Colors["#071321"]
+        ClimateLayer.DAY_NIGHT -> interpolatePalette((weather.solarZenithCosineAtSurfaceTile(tile) + 0.1) / 0.2, lightPalette)
         ClimateLayer.WIND -> Colors["#f3f1d4"]
     }
 
-private fun interpolatePalette(value: Double, colors: List<String>): RGBA {
+internal fun interpolatePalette(value: Double, colors: List<String>): RGBA {
     val position = value.coerceIn(0.0, 1.0) * (colors.size - 1)
     val index = position.toInt().coerceAtMost(colors.size - 2)
     val fraction = position - index
@@ -63,17 +67,9 @@ private fun interpolatePalette(value: Double, colors: List<String>): RGBA {
 /** Display-only mapping: sqrt makes light rain visible while retaining room for heavy rates. */
 internal fun precipitationColor(rainMmPerHour: Double, snowFraction: Double = 0.0): RGBA {
     val rain = interpolatePalette(sqrt((rainMmPerHour / MAX_RAIN_DISPLAY_MM_PER_HOUR).coerceIn(0.0, 1.0)), precipitationPalette)
-    val snow = snowFraction.coerceIn(0.0, 1.0)
+    val snow = if (rainMmPerHour > 0) snowFraction.coerceIn(0.0, 1.0) else 0.0
     return RGBA((rain.r + (222 - rain.r) * snow).roundToInt(),
         (rain.g + (239 - rain.g) * snow).roundToInt(), (rain.b + (255 - rain.b) * snow).roundToInt(), 255)
-}
-
-internal fun precipitationOpacity(rainMmPerHour: Double): Double =
-    smoothstep(0.0, 0.03, rainMmPerHour) * (0.62 + 0.32 * smoothstep(0.05, 3.0, rainMmPerHour))
-
-private fun smoothstep(edge0: Double, edge1: Double, value: Double): Double {
-    val t = ((value - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
 }
 
 private const val MAX_RAIN_DISPLAY_MM_PER_HOUR = 12.0

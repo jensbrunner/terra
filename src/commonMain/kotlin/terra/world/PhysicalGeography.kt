@@ -1,9 +1,15 @@
 package terra.world
 
 /** Read-only physical fields indexed by the planetary mesh. */
-internal class PhysicalGeography(elevation: DoubleArray, seaLevel: Double) {
-    private val heights = DoubleArray(elevation.size) { (elevation[it] - seaLevel) * PlanetScale.METRES_PER_TERRAIN_UNIT }
-    private val ocean = BooleanArray(elevation.size) { elevation[it] < seaLevel }
+internal class PhysicalGeography private constructor(private val heights: DoubleArray) {
+    constructor(elevation: DoubleArray, seaLevel: Double) :
+        this(DoubleArray(elevation.size) { (elevation[it] - seaLevel) * PlanetScale.METRES_PER_TERRAIN_UNIT })
+
+    private val ocean = BooleanArray(heights.size) { heights[it] < 0.0 }
+
+    companion object {
+        fun fromMetres(heights: DoubleArray) = PhysicalGeography(heights.copyOf())
+    }
 
     fun heightMetres(tile: Int) = heights[tile]
     fun isOcean(tile: Int) = ocean[tile]

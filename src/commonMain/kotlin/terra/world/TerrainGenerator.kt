@@ -6,7 +6,7 @@ import terra.hydrology.HydrologyTopology
 
 /** Seeded continents, shelves and inherited mountain belts on the spherical tile surface. */
 internal class TerrainGenerator(
-    seed: Int, private val settings: TerrainGenerationSettings, private val surface: SphericalSurface
+    seed: Int, private val settings: TerrainGenerationSettings, private val surface: IcosphereSurface
 ) {
     private data class Footprint(
         val center: Vector3, val major: Vector3, val minor: Vector3,
@@ -72,8 +72,10 @@ internal class TerrainGenerator(
         }
     }
 
-    fun generate(): DoubleArray {
-        val elevation = DoubleArray(surface.tileCount) { tile -> sample(surface.coordinate(tile)) }
+    fun generate(continentalFraction: DoubleArray? = null): DoubleArray {
+        val elevation = DoubleArray(surface.tileCount) { tile ->
+            sample(surface.coordinate(tile), continentalFraction, tile)
+        }
         if (settings.erosionStrength > 0) erode(elevation)
         return elevation
     }
@@ -81,7 +83,7 @@ internal class TerrainGenerator(
     private fun offset(center: Vector3, major: Vector3, minor: Vector3, along: Double, across: Double): Vector3 =
         (center + major * (along / PLANET_RADIUS) + minor * (across / PLANET_RADIUS)).normalized()
 
-    private fun sample(coordinate: SphericalCoordinate): Double {
+    private fun sample(coordinate: SphericalCoordinate, continentalFraction: DoubleArray?, tile: Int): Double {
         val longitude = coordinate.longitudeRadians
         val latitude = coordinate.latitudeRadians
         val latCos = cos(latitude)
@@ -101,6 +103,7 @@ internal class TerrainGenerator(
             coast = max(coast, (1 - sqrt(along * along + across * across)) * min(1.0, shape.breadth / (scale * 0.24)))
         }
         coast += 0.27 * broad + 0.10 * regional
+        continentalFraction?.set(tile, ((coast + 0.34) / 0.28).coerceIn(0.0, 1.0))
         // Shelf and coastal plain share a gentle gradient, with a steeper drop into the basin.
         val platform = coast.coerceIn(-0.55, 0.60)
         val abyss = ((-coast - 0.13) / 0.60).coerceIn(0.0, 1.0)
@@ -128,15 +131,16 @@ internal class TerrainGenerator(
                 if (elevation[i] <= settings.seaLevel) continue
                 var destination = -1
                 var excess = 0.0
-                for (direction in SurfaceDirection.entries) {
-                    val next = surface.neighbor(i, direction)
+                val neighbors = surface.neighborCount(i)
+                for (index in 0 until neighbors) {
+                    val next = surface.neighbor(i, index)
                     val distance = surface.distanceRadians(i, next) * radius
                     val drop = elevation[i] - elevation[next] - 0.035 * distance
                     if (drop > excess) { excess = drop; destination = next }
                 }
                 if (destination >= 0) {
-                    // At most eight incoming transfers; <=0.1 keeps this a bounded convex update.
-                    val volume = excess * 0.1 * strength * surface.areaFraction(i)
+                    // Limit the transfer according to the size of the vertex neighborhood.
+                    val volume = excess * min(0.1, 0.8 / neighbors) * strength * surface.areaFraction(i)
                     delta[i] -= volume / surface.areaFraction(i)
                     delta[destination] += volume / surface.areaFraction(destination)
                 }

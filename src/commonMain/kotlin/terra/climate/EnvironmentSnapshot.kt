@@ -1,13 +1,13 @@
 package terra.climate
 
 import terra.world.EquirectangularProjection
-import terra.world.SphericalSurface
+import terra.world.IcosphereSurface
 import kotlin.math.hypot
 
 /** Current weather, climate normals, and the most recent committed water budget. */
 class EnvironmentSnapshot internal constructor(
     val width: Int, val height: Int,
-    private val surface: SphericalSurface,
+    private val surface: IcosphereSurface,
     val elapsedSeconds: Double, val updateSeconds: Double,
     private val humidity: DoubleArray, private val clouds: DoubleArray, private val rainRate: DoubleArray,
     private val temperature: DoubleArray, private val east: DoubleArray, private val south: DoubleArray,
@@ -28,7 +28,7 @@ class EnvironmentSnapshot internal constructor(
     internal fun windEastAtSurfaceTile(tile: Int) = east[tile]
     internal fun windSouthAtSurfaceTile(tile: Int) = south[tile]
     internal fun windSpeedAtSurfaceTile(tile: Int) = hypot(east[tile], south[tile])
-    internal fun nightOpacityAtSurfaceTile(tile: Int) = sunlight.nightOpacityAtSurfaceTile(tile)
+    internal fun solarZenithCosineAtSurfaceTile(tile: Int) = sunlight.cosineZenithAtSurfaceTile(tile)
     internal fun precipitationBudgetAtSurfaceTile(tile: Int) = precipitation[tile]
     internal fun drainageAtSurfaceTile(tile: Int) = drainage[tile]
     internal fun overflowAtSurfaceTile(tile: Int) = overflow[tile]

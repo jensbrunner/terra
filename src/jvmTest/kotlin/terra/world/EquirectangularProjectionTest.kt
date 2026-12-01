@@ -5,7 +5,7 @@ import kotlin.test.assertEquals
 
 class EquirectangularProjectionTest {
     @Test fun inverseProjectionContainsEveryPixelUnderItsSampledTile() {
-        val surface = CubedSphereSurface(4)
+        val surface = IcosphereSurface(4)
         val projection = EquirectangularProjection(surface, 48, 32)
         val seen = BooleanArray(projection.width * projection.height)
 
@@ -19,7 +19,7 @@ class EquirectangularProjectionTest {
     }
 
     @Test fun mapNeighborsWrapAcrossTheSeamAndReflectAcrossThePoles() {
-        val projection = EquirectangularProjection(CubedSphereSurface(8), 96, 48)
+        val projection = EquirectangularProjection(IcosphereSurface(8), 96, 48)
         for (y in 0 until projection.height) {
             assertEquals(projection.tileAtPixel(projection.width - 1, y), projection.tileAtPixel(-1, y))
         }
@@ -31,7 +31,7 @@ class EquirectangularProjectionTest {
     }
 
     @Test fun polarReflectionHandlesExtremeRowsInConstantTime() {
-        val projection = EquirectangularProjection(CubedSphereSurface(8), 96, 48)
+        val projection = EquirectangularProjection(IcosphereSurface(8), 96, 48)
         for (y in listOf(Int.MIN_VALUE, Int.MAX_VALUE)) {
             val band = kotlin.math.floor(y.toDouble() / projection.height).toLong()
             val offset = (y.toLong() - band * projection.height).toInt()

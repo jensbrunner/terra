@@ -2,7 +2,6 @@ package terra.climate
 
 import kotlin.math.*
 import terra.world.PlanetScale
-import terra.world.SurfaceDirection
 import terra.world.TerrainGenerationSettings
 import terra.world.TerrainNoise
 import terra.world.World
@@ -42,7 +41,9 @@ internal class Atmosphere(private val world: World) {
     private val eastRain = DoubleArray(count)
     private val oceanExposure = DoubleArray(count)
     private val slopeRain = DoubleArray(count)
-    private val cellSpacing = PlanetScale.RADIUS * sqrt(4 * PI / count)
+    private val cellSpacing = PlanetScale.RADIUS * (westward.indices.sumOf {
+        world.surface.distanceRadians(it, westward[it]) + world.surface.distanceRadians(it, eastward[it])
+    } / (2 * count))
     private val mixingRadius = max(1, (4 / cellSpacing).roundToInt())
     private val traceSteps = max(mixingRadius, (2 * 68 / cellSpacing).roundToInt())
     private val windPath = IntArray(traceSteps + 1)
@@ -63,7 +64,8 @@ internal class Atmosphere(private val world: World) {
 
     init { refreshGeography() }
 
-    private fun refreshGeography() {
+    fun refreshGeography() {
+        cachedWeather = null
         for (tile in 0 until count) {
             land[tile] = world.isLandTile(tile)
             elevation[tile] = if (land[tile]) world.heightMetres(tile) else 0.0
@@ -185,17 +187,18 @@ internal class Atmosphere(private val world: World) {
         val tx = -eastSign * sin(lon) - northSign * sin(lat) * cos(lon)
         val ty = eastSign * cos(lon) - northSign * sin(lat) * sin(lon)
         val tz = northSign * cos(lat)
-        var best = world.surface.neighbor(tile, SurfaceDirection.NORTH)
+        var best = world.surface.neighbor(tile, 0)
         var bestScore = Double.NEGATIVE_INFINITY
-        for (direction in SurfaceDirection.entries) {
-            val neighbor = world.surface.neighbor(tile, direction)
+        for (index in 0 until world.surface.neighborCount(tile)) {
+            val neighbor = world.surface.neighbor(tile, index)
             val neighborLongitude = longitude[neighbor]
             val neighborLatitude = latitude[neighbor]
             val qx = cos(neighborLatitude) * cos(neighborLongitude)
             val qy = cos(neighborLatitude) * sin(neighborLongitude)
             val qz = sin(neighborLatitude)
             val projection = px * qx + py * qy + pz * qz
-            val score = (qx - projection * px) * tx + (qy - projection * py) * ty + (qz - projection * pz) * tz
+            val displacement = (qx - projection * px) * tx + (qy - projection * py) * ty + (qz - projection * pz) * tz
+            val score = displacement / sqrt(max(1e-15, 1 - projection * projection))
             if (score > bestScore) {
                 bestScore = score
                 best = neighbor
@@ -207,11 +210,12 @@ internal class Atmosphere(private val world: World) {
     fun weatherAt(index: Long): WeatherEpisode {
         cachedWeather?.let { if (it.index == index) return it }
         val episode = WeatherEpisode(index, count)
-        val seconds = (index + 0.5) * WEATHER_STEP_SECONDS
-        val phase = thermalSeason(seconds)
+        val phase = thermalSeason((index % WEATHER_STEPS_PER_YEAR + 0.5) * WEATHER_STEP_SECONDS)
         val season = seasons[index.mod(WEATHER_STEPS_PER_YEAR.toLong()).toInt() / WEATHER_STEPS_PER_SEASON]
-        val drift = (seconds % (300 * DAY_SECONDS)) / (300 * DAY_SECONDS) * 2 * PI
-        val detailDrift = (seconds % (90 * DAY_SECONDS)) / (90 * DAY_SECONDS) * 2 * PI
+        // Exactly 73/12 days per weather interval. Reduce before multiplying by a period.
+        fun drift(days: Int) = ((index % (days * 12L) + 0.5) * 73 / (days * 12)) * 2 * PI
+        val drift = drift(300)
+        val detailDrift = drift(90)
         val cosine = cos(drift)
         val sine = sin(drift)
         val detailCosine = cos(detailDrift)
@@ -242,9 +246,12 @@ internal class Atmosphere(private val world: World) {
         return episode
     }
 
-    fun snapshot(seconds: Double, updateSeconds: Double, surface: terra.hydrology.LandscapeWater, totalSeconds: Double): EnvironmentSnapshot {
-        val episode = weatherAt(floor(seconds / WEATHER_STEP_SECONDS).toLong())
-        val offset = seconds - episode.index * WEATHER_STEP_SECONDS
+    fun snapshot(time: terra.simulation.PlanetTime, updateSeconds: Double,
+                 surface: terra.hydrology.LandscapeWater, totalSeconds: Double = time.totalSeconds): EnvironmentSnapshot {
+        val seconds = time.secondsOfYear
+        val interval = floor(seconds / WEATHER_STEP_SECONDS).toLong()
+        val episode = weatherAt(time.years * WEATHER_STEPS_PER_YEAR + interval)
+        val offset = seconds - interval * WEATHER_STEP_SECONDS
         return EnvironmentSnapshot(width, height, world.surface, totalSeconds, updateSeconds, episode.humidity, episode.clouds,
             DoubleArray(count) { episode.precipitationRate(it, offset) }, DoubleArray(count) { episode.temperatureC[it] + 273.15 },
             episode.east, episode.south, episode.pressure, normals, surface.soil.copyOf(), surface.soilCapacityMm.copyOf(),

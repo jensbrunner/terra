@@ -1,13 +1,12 @@
 package terra.hydrology
 
 import terra.IntHeap
-import terra.world.SphericalSurface
-import terra.world.SurfaceDirection
+import terra.world.IcosphereSurface
 import kotlin.math.max
 
 /** Finds a drainage outlet over the spherical neighbor graph, including through depressions. */
 internal class DrainageFlood(
-    private val surface: SphericalSurface
+    private val surface: IcosphereSurface
 ) {
     private val count = surface.tileCount
     val downstream = IntArray(count)
@@ -34,8 +33,8 @@ internal class DrainageFlood(
         while (frontier.isNotEmpty()) {
             val tile = frontier.removeMin()
             downstreamFirst[end++] = tile
-            for (direction in SurfaceDirection.entries) {
-                val neighbor = surface.neighbor(tile, direction)
+            for (index in 0 until surface.neighborCount(tile)) {
+                val neighbor = surface.neighbor(tile, index)
                 if (visited[neighbor]) continue
                 visited[neighbor] = true
                 filledElevation[neighbor] = max(elevationAt(neighbor), filledElevation[tile])
@@ -54,8 +53,8 @@ internal class DrainageFlood(
             val elevation = filledElevation[tile]
             var steepest = 0.0
             var outlet = downstream[tile]
-            for (direction in SurfaceDirection.entries) {
-                val neighbor = surface.neighbor(tile, direction)
+            for (index in 0 until surface.neighborCount(tile)) {
+                val neighbor = surface.neighbor(tile, index)
                 val drop = elevation - filledElevation[neighbor]
                 val slope = drop / surface.distanceRadians(tile, neighbor)
                 if (slope > steepest) {
@@ -69,6 +68,6 @@ internal class DrainageFlood(
     }
 
     private fun onCoast(tile: Int, ocean: BooleanArray): Boolean {
-        return SurfaceDirection.entries.any { !ocean[surface.neighbor(tile, it)] }
+        return (0 until surface.neighborCount(tile)).any { !ocean[surface.neighbor(tile, it)] }
     }
 }

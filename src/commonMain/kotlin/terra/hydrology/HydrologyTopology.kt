@@ -2,21 +2,20 @@ package terra.hydrology
 
 import terra.world.Terrain
 import terra.world.World
-import terra.world.SphericalSurface
-import terra.world.SurfaceDirection
+import terra.world.IcosphereSurface
 import kotlin.math.max
 
-/** Immutable D8 drainage geography on the cubed-sphere tile graph. */
+/** Immutable drainage geography on the icosphere tile graph. */
 internal class HydrologyTopology(
     elevation: DoubleArray,
     ocean: BooleanArray,
-    private val surface: SphericalSurface
+    private val surface: IcosphereSurface
 ) {
     constructor(world: World) : this(
         DoubleArray(world.surface.tileCount, world::heightMetres),
         BooleanArray(world.surface.tileCount) { !world.isLandTile(it) }, world.surface)
     private val count = surface.tileCount
-    /** Original immutable terrain elevation in cubed-sphere tile order. */
+    /** Original immutable terrain elevation indexed by simulation tile. */
     val terrainElevation = elevation.copyOf()
 
     /** Downstream tile index, or -1 for ocean or the explicit closed-world terminal basin. */
@@ -122,8 +121,8 @@ internal class HydrologyTopology(
             while (head < tail) {
                 val current = queue[head++]
                 maximumDepth = max(maximumDepth, spillLevel - elevation[current])
-                for (direction in SurfaceDirection.entries) {
-                    val next = surface.neighbor(current, direction)
+                for (index in 0 until surface.neighborCount(current)) {
+                    val next = surface.neighbor(current, index)
                     if (grouped[next] >= 0 || filledElevation[next] != spillLevel ||
                         filledElevation[next] <= elevation[next]
                     ) continue
@@ -139,8 +138,8 @@ internal class HydrologyTopology(
                 var exitDownstream = -1
                 var exitSaddle = Double.POSITIVE_INFINITY
                 for (tile in basinTiles) {
-                    for (direction in SurfaceDirection.entries) {
-                        val next = surface.neighbor(tile, direction)
+                    for (index in 0 until surface.neighborCount(tile)) {
+                        val next = surface.neighbor(tile, index)
                         if (grouped[next] == group) continue
                         if (drainsBackInto(next, group)) continue
                         val saddle = max(elevation[tile], elevation[next])
@@ -263,8 +262,8 @@ internal class HydrologyTopology(
     }
 
     private inline fun neighbors(tile: Int, visit: (Int) -> Unit) {
-        for (direction in SurfaceDirection.entries) {
-            val next = surface.neighbor(tile, direction)
+        for (index in 0 until surface.neighborCount(tile)) {
+            val next = surface.neighbor(tile, index)
             if (next != tile) visit(next)
         }
     }

@@ -8,7 +8,10 @@ import terra.climate.YEAR_SECONDS
 
 actual class SimulationWorker internal constructor(request: WorldRequest, private val saveSlot: WorldSaveFile) {
     actual constructor(request: WorldRequest) :
-        this(request, WorldSaveFile(Path.of(System.getProperty("user.home"), ".terra", "world-v2.terra")))
+        this(request, WorldSaveFile(
+            Path.of(System.getProperty("user.home"), ".terra", "world-v5.terra"),
+            Path.of(System.getProperty("user.home"), ".terra", "world-v4.terra")
+        ))
 
     private data class Controls(val speed: SimulationSpeed, val paused: Boolean)
     private enum class FileRequest { SAVE, LOAD }
@@ -49,10 +52,11 @@ actual class SimulationWorker internal constructor(request: WorldRequest, privat
         var previousWall = System.nanoTime()
         var publishedAt = 0L
         var rateStarted = previousWall
-        var rateStartSeconds = 0.0
+        var rateStartTime = PlanetTime()
         var achieved = 0.0
         var failedGeneration = -1L
         while (running.get()) {
+            var advancedAtMax = false
             var requested = desiredWorld.get()
             var restored = false
             when (fileRequest.getAndSet(null)) {
@@ -60,7 +64,7 @@ actual class SimulationWorker internal constructor(request: WorldRequest, privat
                     val world = requireNotNull(owner?.takeIf { it.request == requested }) { "World is still loading." }
                     require(world.request.generation != failedGeneration) { "Cannot save a stopped simulation." }
                     saveSlot.write(world.checkpoint())
-                    fileResult.set(WorldFileStatus("Saved world to ~/.terra/world-v2.terra"))
+                    fileResult.set(WorldFileStatus("Saved world"))
                 } catch (failure: Exception) {
                     fileResult.set(WorldFileStatus(failure.message ?: "Could not save world."))
                 }
@@ -88,44 +92,52 @@ actual class SimulationWorker internal constructor(request: WorldRequest, privat
                     if (rebuilding || restored) {
                         if (rebuilding) owner = WorldSimulation(requested)
                         pending = 0.0; achieved = 0.0
-                        rateStartSeconds = requireNotNull(owner).completedSeconds
+                        rateStartTime = requireNotNull(owner).time
                         previousWall = System.nanoTime(); rateStarted = previousWall
                         changed = true
                     }
                     val simulation = requireNotNull(owner)
                     val now = System.nanoTime()
                     val command = controls.get()
-                    val quantum = (command.speed.simulatedSecondsPerRealSecond * 0.05).coerceIn(1.0, YEAR_SECONDS)
-                    val elapsed = (now - previousWall) / 1e9
+                    val deepTime = command.speed.isDeepTime
+                    val rate = command.speed.simulatedSecondsPerRealSecond
+                    val quantum = if (rate == null) simulation.geologicalQuantumSeconds
+                    else (rate * 0.05).coerceIn(1.0, if (deepTime) simulation.geologicalQuantumSeconds else YEAR_SECONDS)
+                    val elapsed = if (command == active) (now - previousWall) / 1e9 else 0.0
                     previousWall = now
                     if (command != active) {
                         pending = 0.0; achieved = 0.0
-                        rateStarted = now; rateStartSeconds = simulation.completedSeconds
+                        rateStarted = now; rateStartTime = simulation.time
                         active = command
                         changed = true
                     }
                     if (!active.paused) {
-                        pending = minOf(quantum * 20,
-                            pending + elapsed * command.speed.simulatedSecondsPerRealSecond)
-                        if (pending >= quantum) {
-                            simulation.advance(quantum)
-                            pending -= quantum
+                        if (rate == null) {
+                            // Check controls and file requests between every geological step.
+                            simulation.advance(quantum, deepTime)
+                            advancedAtMax = true
+                        } else {
+                            pending = minOf(quantum * 20, pending + elapsed * rate)
+                            if (pending >= quantum) {
+                                simulation.advance(quantum, deepTime)
+                                pending -= quantum
+                            }
                         }
                     }
                     val finished = System.nanoTime()
                     if (finished - rateStarted >= 1_000_000_000L) {
-                        val elapsedSim = simulation.completedSeconds - rateStartSeconds
+                        val elapsedSim = simulation.time.secondsSince(rateStartTime)
                         achieved = elapsedSim / ((finished - rateStarted) / 1e9)
-                        rateStarted = finished; rateStartSeconds = simulation.completedSeconds
+                        rateStarted = finished; rateStartTime = simulation.time
                     }
                     if ((changed || finished - publishedAt >= 200_000_000L) && desiredWorld.get() == requested && running.get()) {
                         val progress = SimulationProgress(requested.generation, simulation.completedSeconds,
                             if (active.paused) 0.0 else achieved, pending, active.paused, quantum,
-                            !active.paused && achieved > 0 &&
-                                achieved < active.speed.simulatedSecondsPerRealSecond * 0.9)
+                            rate != null && !active.paused && achieved > 0 && achieved < rate * 0.9,
+                            simulation.time, deepTime)
                         val previous = mailbox.get()
                         mailbox.set(if (!rebuilding && previous?.progress?.generation == requested.generation &&
-                            previous.progress.completedSeconds == progress.completedSeconds)
+                            previous.progress.time == progress.time)
                             previous.copy(progress = progress) else simulation.snapshot(progress))
                         publishedAt = finished
                     }
@@ -134,7 +146,7 @@ actual class SimulationWorker internal constructor(request: WorldRequest, privat
                 if (desiredWorld.get() == requested) error.set(failure.message ?: failure.toString())
                 failedGeneration = requested.generation
             }
-            synchronized(wake) { if (running.get()) wake.wait(5) }
+            if (!advancedAtMax) synchronized(wake) { if (running.get()) wake.wait(5) }
         }
     }
 }

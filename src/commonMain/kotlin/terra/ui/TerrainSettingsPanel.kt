@@ -41,7 +41,7 @@ class TerrainSettingsPanel(
         panel = overlay.container { }.xy(300.0, 120.0)
         panel.atlasCard(960.0, 744.0)
         panel.atlasText(font, "World settings", 28.0, 24.0, 30.0)
-        panel.atlasText(font, "Landform edits rebuild the world.", 28.0, 68.0, 17.0, muted = true)
+        panel.atlasText(font, "Applying changes rebuilds the world.", 28.0, 68.0, 17.0, muted = true)
         AtlasButton(panel, font, "Close", 836.0, 24.0, 96.0) { closeMenus() }
         listOf("Landforms", "Advanced").forEachIndexed { index, name ->
             tabs += AtlasButton(panel, font, name, 28 + index * 188.0, 112.0, 176.0) { tab = index; renderTab() }
@@ -55,7 +55,8 @@ class TerrainSettingsPanel(
             renderTab()
         }
         discard = AtlasButton(panel, font, "Discard edits", 220.0, 680.0, 164.0) {
-            settings = applied; renderTab(); refreshPendingChanges()
+            settings = applied
+            renderTab()
         }
         apply = AtlasButton(panel, font, "Apply & rebuild world", 676.0, 676.0, 256.0, 48.0) {
             applied = settings

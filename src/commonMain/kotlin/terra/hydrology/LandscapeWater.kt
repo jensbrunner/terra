@@ -2,7 +2,7 @@ package terra.hydrology
 
 import terra.hydrology.SoilWaterBalance.Companion.DRAINAGE_SECONDS
 import terra.world.World
-import terra.world.SurfaceDirection
+import terra.world.Vector3
 import terra.world.TerrainGenerationSettings
 import terra.world.TerrainNoise
 import terra.world.PlanetScale
@@ -21,18 +21,31 @@ internal class LandscapeWater(world: World) {
     private val substrateNoise = TerrainNoise(TerrainGenerationSettings())
     private val mapRadius = PlanetScale.RADIUS_METRES
     private val infiltrationScale = DoubleArray(count) { tile ->
-        val east = surface.neighbor(tile, SurfaceDirection.EAST)
-        val west = surface.neighbor(tile, SurfaceDirection.WEST)
-        val south = surface.neighbor(tile, SurfaceDirection.SOUTH)
-        val north = surface.neighbor(tile, SurfaceDirection.NORTH)
-        val eastDistance = surface.distanceRadians(tile, east) * mapRadius
-        val westDistance = surface.distanceRadians(tile, west) * mapRadius
-        val southDistance = surface.distanceRadians(tile, south) * mapRadius
-        val northDistance = surface.distanceRadians(tile, north) * mapRadius
-        val slope = abs(world.heightMetres(east) - world.heightMetres(west)) /
-            max(1e-6, eastDistance + westDistance) +
-            abs(world.heightMetres(south) - world.heightMetres(north)) /
-            max(1e-6, southDistance + northDistance)
+        val center = surface.unitPosition(tile)
+        val elevation = world.heightMetres(tile)
+        val horizontal = hypot(center.x, center.y)
+        val east = if (horizontal > 1e-9) Vector3(-center.y / horizontal, center.x / horizontal, 0.0)
+            else Vector3(0.0, 1.0, 0.0)
+        val north = center.cross(east)
+        var uu = 0.0
+        var uv = 0.0
+        var vv = 0.0
+        var uh = 0.0
+        var vh = 0.0
+        for (edge in 0 until surface.edgeNeighborCount) {
+            val neighbor = surface.neighbor(tile, edge)
+            val offset = (surface.unitPosition(neighbor) - center) * mapRadius
+            val u = offset.dot(east)
+            val v = offset.dot(north)
+            val height = world.heightMetres(neighbor) - elevation
+            uu += u * u
+            uv += u * v
+            vv += v * v
+            uh += u * height
+            vh += v * height
+        }
+        val determinant = uu * vv - uv * uv
+        val slope = hypot(vv * uh - uv * vh, uu * vh - uv * uh) / determinant
         (1 - 0.65 * (slope / 0.0035).coerceIn(0.0, 1.0)).coerceIn(0.25, 1.0)
     }
     /** Fixed substrate/rooting depth: spatial soil texture and slope, independent of cover. */
@@ -94,4 +107,23 @@ internal class LandscapeWater(world: World) {
     }
 
     fun snowWaterMm(tile: Int) = snow[tile]
+
+    fun checkpoint() = LandscapeWaterState(
+        soil.copyOf(), snow.copyOf(), precipitation.copyOf(), drainage.copyOf(), overflow.copyOf(),
+        surfaceWater.checkpoint()
+    )
+
+    fun restore(state: LandscapeWaterState) {
+        state.soil.copyInto(soil)
+        state.snow.copyInto(snow)
+        state.precipitation.copyInto(precipitation)
+        state.drainage.copyInto(drainage)
+        state.overflow.copyInto(overflow)
+        surfaceWater.restore(state.surfaceWater)
+    }
 }
+
+internal data class LandscapeWaterState(
+    val soil: DoubleArray, val snow: DoubleArray, val precipitation: DoubleArray, val drainage: DoubleArray,
+    val overflow: DoubleArray, val surfaceWater: DrainageState
+)

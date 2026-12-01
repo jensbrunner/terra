@@ -4,7 +4,6 @@ import korlibs.image.color.RGBA
 import terra.simulation.SimulationProgress
 import terra.simulation.WorldRequest
 import terra.simulation.WorldSimulation
-import terra.world.CubedSphereSurface
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -13,6 +12,50 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class GlobeRasterTest {
+    @Test fun zoomRasterCropsToTheViewportAndKeepsPickingAligned() {
+        val camera = GlobeProjection(0.72, 0.25)
+        val viewport = GlobeViewport.fit(960.0, 640.0, 4.0, 1.0, preview = false)
+        assertEquals(960, viewport.pixelWidth)
+        assertEquals(640, viewport.pixelHeight)
+        assertTrue(viewport.radiusPixels > viewport.pixelWidth)
+        val column = 702
+        val row = 484
+        val point = assertNotNull(viewport.pointAt(camera,
+            viewport.left + (column + 0.5) / viewport.scale, viewport.top + (row + 0.5) / viewport.scale))
+        val projected = camera.project(point)
+        assertEquals(column - (viewport.pixelWidth - 1) / 2.0, projected.x * viewport.radiusPixels, 1e-10)
+        assertEquals(row - (viewport.pixelHeight - 1) / 2.0, projected.y * viewport.radiusPixels, 1e-10)
+    }
+
+    @Test fun terrainAndWeatherPixelsUseOnlyThePickedSimulationTile() {
+        val simulation = WorldSimulation(WorldRequest(width = 72, height = 54, frequency = 12))
+        val snapshot = simulation.snapshot(SimulationProgress(0, 0.0, 0.0, 0.0, true, 0.0, false))
+        val surface = snapshot.world.surface
+        val camera = GlobeProjection(0.78, 0.31)
+        val width = 133
+        val height = 111
+        val radius = 52.0
+        val raster = GlobeRaster(surface).apply { resize(width, height, radius) }
+        val weatherLayer = ClimateLayer.ANNUAL_TEMPERATURE
+        for (mode in 0..2) {
+            val showElevation = mode == 1
+            val overlays = if (mode == 2) setOf(weatherLayer) else emptySet()
+            raster.draw(camera, snapshot, showElevation, overlays, selectedTile = null, tileGrid = false)
+            for (y in 0 until height) for (x in 0 until width) {
+                val point = camera.pointAt((x - (width - 1) / 2.0) / radius, (y - (height - 1) / 2.0) / radius)
+                val expected = if (point == null) 0 else {
+                    val tile = surface.tileAtVector(point.x, point.y, point.z)
+                    when (mode) {
+                        0 -> landscapeColor(snapshot.world, snapshot.drainage, tile).value
+                        1 -> ElevationPalette.color(snapshot.world.heightMetres(tile).toFloat()).value
+                        else -> tileColorAtSurfaceTile(weatherLayer, snapshot.weather, tile).value
+                    }
+                }
+                assertEquals(expected, raster.bitmap.ints[y * width + x], "Mode $mode at pixel $x,$y")
+            }
+        }
+    }
+
     @Test fun drawingAndPickingShareTheOrthographicCamera() {
         for ((longitude, latitude) in listOf(0.0 to 0.0, 2.9 to -0.45, -1.0 to 1.57)) {
             val camera = GlobeProjection(longitude, latitude)
@@ -24,40 +67,27 @@ class GlobeRasterTest {
         }
     }
 
-    @Test fun smoothingSamplesBothSidesOfACubeFaceEdge() {
-        val size = 24
-        val surface = CubedSphereSurface(size)
-        val tiles = IntArray(4)
-        val fractions = ByteArray(2)
-        for (y in listOf(0.9999999, 1.0000001)) {
-            val primary = surface.rasterSample(1.0, y, 0.085, tiles, fractions, 0)
-            assertEquals(surface.tileAtVector(1.0, y, 0.085), primary)
-            assertEquals(setOf(0, 2), tiles.map { it / (size * size) }.toSet())
-            assertTrue((fractions[0].toInt() and 255) in 126..129)
-        }
-    }
-
     @Test fun mapLayersDoNotLeavePixelsBehindWhenCleared() {
-        val simulation = WorldSimulation(WorldRequest(width = 72, height = 54, faceSize = 12))
+        val simulation = WorldSimulation(WorldRequest(width = 72, height = 54, frequency = 12))
         val snapshot = simulation.snapshot(SimulationProgress(0, 0.0, 0.0, 0.0, true, 0.0, false))
         val surface = snapshot.world.surface
         val camera = GlobeProjection(0.0, 0.18)
         val raster = GlobeRaster(surface).apply { resize(260) }
-        raster.draw(camera, snapshot, false, emptySet(), null, false, 1.0)
+        raster.draw(camera, snapshot, false, emptySet(), null, false)
         val terrain = raster.bitmap.ints.copyOf()
         assertEquals(0, RGBA(terrain[0]).a)
         assertEquals(255, RGBA(terrain[130 * 260 + 130]).a)
-        assertTrue(RGBA(terrain[130 * 260 + 4]).a in 1..254)
+        assertEquals(0, RGBA(terrain[130 * 260 + 4]).a)
 
-        raster.draw(camera, snapshot, true, emptySet(), null, false, 1.0)
+        raster.draw(camera, snapshot, true, emptySet(), null, false)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, setOf(ClimateLayer.ANNUAL_TEMPERATURE, ClimateLayer.CLOUDS), null, true, 1.0)
+        raster.draw(camera, snapshot, false, setOf(ClimateLayer.ANNUAL_TEMPERATURE), null, true)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, setOf(ClimateLayer.WIND), null, false, 1.0)
+        raster.draw(camera, snapshot, false, setOf(ClimateLayer.WIND), null, false)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, emptySet(), surface.tileAt(0.0, 0.18), false, 1.0)
+        raster.draw(camera, snapshot, false, emptySet(), surface.tileAt(0.0, 0.18), false)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, emptySet(), null, false, 1.0)
+        raster.draw(camera, snapshot, false, emptySet(), null, false)
         assertContentEquals(terrain, raster.bitmap.ints)
     }
 }

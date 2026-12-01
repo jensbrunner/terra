@@ -8,16 +8,23 @@ import terra.MAP_WIDTH_TILES
 /** Why a tile cannot support more cover, kept separate from the cover itself. */
 enum class GrowthLimitation { NONE, COLD, WATER, ROCK }
 
-class World(
+class World internal constructor(
     val seed: Int,
-    val width: Int = MAP_WIDTH_TILES,
-    val height: Int = MAP_HEIGHT_TILES,
-    internal val settings: TerrainGenerationSettings = TerrainGenerationSettings(),
-    val surface: SphericalSurface = CubedSphereSurface.forMapDimensions(width, height)
+    val width: Int,
+    val height: Int,
+    internal val settings: TerrainGenerationSettings,
+    val surface: IcosphereSurface,
+    private var geography: PhysicalGeography
 ) {
+    constructor(
+        seed: Int, width: Int = MAP_WIDTH_TILES, height: Int = MAP_HEIGHT_TILES,
+        settings: TerrainGenerationSettings = TerrainGenerationSettings(),
+        surface: IcosphereSurface = IcosphereSurface.forMapDimensions(width, height)
+    ) : this(seed, width, height, settings, surface,
+        PhysicalGeography(TerrainGenerator(seed, settings, surface).generate(), settings.seaLevel))
+
     private val tileCount = surface.tileCount
     internal val mapProjection = EquirectangularProjection(surface, width, height)
-    private val geography = PhysicalGeography(TerrainGenerator(seed, settings, surface).generate(), settings.seaLevel)
     private val cover = Array(tileCount) { Terrain.PLAINS }
     private var hasEvolvedCover = false
     private val trees = DoubleArray(tileCount)
@@ -27,6 +34,19 @@ class World(
     val seaLevel: Double get() = settings.seaLevel
     var biomeRevision: Long = 0
         private set
+    var geographyRevision: Long = 0
+        private set
+
+    internal fun replaceGeography(heightsMetres: DoubleArray) {
+        geography = PhysicalGeography.fromMetres(heightsMetres)
+        geographyRevision++
+        for (tile in cover.indices) if (!isLandTile(tile)) {
+            trees[tile] = 0.0
+            grasses[tile] = 0.0
+            cover[tile] = Terrain.PLAINS
+            limitations[tile] = GrowthLimitation.NONE
+        }
+    }
 
     operator fun get(x: Int, y: Int): Cell = cellAtSurfaceTile(index(x, y))
     internal fun cellAtSurfaceTile(tile: Int) = Cell(
@@ -74,9 +94,22 @@ class World(
         grasses.copyInto(grassCover)
     }
 
+    internal fun vegetationState() = VegetationState(
+        trees.copyOf(), grasses.copyOf(), cover.copyOf(), limitations.copyOf()
+    )
+
+    internal fun restoreVegetation(state: VegetationState) {
+        state.trees.copyInto(trees)
+        state.grasses.copyInto(grasses)
+        state.cover.copyInto(cover)
+        state.limitations.copyInto(limitations)
+        hasEvolvedCover = true
+        biomeRevision++
+    }
+
     fun snapshot(generation: Long): WorldSnapshot {
         return WorldSnapshot(
-            generation, seed, width, height, surface, mapProjection, biomeRevision, seaLevel,
+            generation, seed, width, height, surface, mapProjection, biomeRevision, geographyRevision, seaLevel,
             geography, cover.copyOf(), mountainHeight, landBiomeSummary(),
             trees.copyOf(), grasses.copyOf(), limitations.copyOf()
         )
@@ -126,3 +159,8 @@ class World(
         return t * t * (3 - 2 * t)
     }
 }
+
+internal data class VegetationState(
+    val trees: DoubleArray, val grasses: DoubleArray, val cover: Array<Terrain>,
+    val limitations: Array<GrowthLimitation>
+)

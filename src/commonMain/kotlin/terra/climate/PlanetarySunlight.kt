@@ -7,13 +7,13 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
 import terra.world.EquirectangularProjection
-import terra.world.SphericalSurface
+import terra.world.IcosphereSurface
 
 /** Shared by physics and tile presentation. Geometry is cached; updating the clock allocates nothing. */
 class PlanetarySunlight(
     width: Int,
     height: Int,
-    private val surface: SphericalSurface
+    private val surface: IcosphereSurface
 ) {
     private val mapProjection = EquirectangularProjection(surface, width, height)
     private val unitX = DoubleArray(surface.tileCount)

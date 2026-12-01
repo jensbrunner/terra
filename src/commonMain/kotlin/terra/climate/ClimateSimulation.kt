@@ -1,31 +1,49 @@
 package terra.climate
 
 import terra.hydrology.LandscapeWater
+import terra.hydrology.LandscapeWaterState
+import terra.simulation.PlanetTime
+import terra.world.VegetationState
 import terra.world.World
+import kotlin.math.max
 
 /** Weather intervals drive water; growing-season water availability drives annual succession. */
-internal class ClimateSimulation(private val world: World) {
+internal class ClimateSimulation(private val world: World, state: ClimateState? = null) {
     private val atmosphere = Atmosphere(world)
-    internal val surfaceState = LandscapeWater(world)
+    internal var surfaceState = LandscapeWater(world)
+        private set
     private val rootDemand = DoubleArray(world.surface.tileCount)
     private val rootSupply = DoubleArray(world.surface.tileCount)
     private val waterAvailability = DoubleArray(world.surface.tileCount)
-    private var completedSteps = 0L
-    var elapsedSeconds = 0.0
-        private set
+    private var time = PlanetTime()
+    private var completedSteps = state?.completedSteps ?: 0L
+    private var representative = state?.representative ?: false
+    val elapsedSeconds get() = time.totalSeconds
 
     init {
-        for (step in -WEATHER_STEPS_PER_YEAR.toLong() until 0) applyWeather(step)
-        updateVegetation(34.0)
+        if (state == null) {
+            for (step in -WEATHER_STEPS_PER_YEAR.toLong() until 0) applyWeather(step)
+            updateVegetation(34.0)
+        } else {
+            state.rootDemand.copyInto(rootDemand)
+            state.rootSupply.copyInto(rootSupply)
+            surfaceState.restore(state.water)
+            world.restoreVegetation(state.vegetation)
+        }
     }
 
     private fun applyWeather(index: Long) {
         val weather = atmosphere.weatherAt(index)
-        surfaceState.advance(weather.precipitationMm, weather.evaporationMm, weather.temperatureC,
+        applyWater(weather.precipitationMm, weather.evaporationMm, weather.temperatureC,
             WEATHER_STEP_SECONDS, WeatherEpisode.RAIN_SECONDS)
+    }
+
+    private fun applyWater(rain: DoubleArray, evaporation: DoubleArray, temperature: DoubleArray,
+                           seconds: Double, rainSeconds: Double) {
+        surfaceState.advance(rain, evaporation, temperature, seconds, rainSeconds)
         for (tile in rootDemand.indices) {
-            if (!world.isLandTile(tile) || weather.temperatureC[tile] <= 1.0) continue
-            rootDemand[tile] += weather.evaporationMm[tile]
+            if (!world.isLandTile(tile) || temperature[tile] <= 1.0) continue
+            rootDemand[tile] += evaporation[tile]
             rootSupply[tile] += surfaceState.actualEvaporation[tile]
         }
     }
@@ -41,22 +59,71 @@ internal class ClimateSimulation(private val world: World) {
         rootSupply.fill(0.0)
     }
 
-    fun advance(seconds: Double) {
-        require(seconds.isFinite() && seconds > 0)
-        advanceTo(elapsedSeconds + seconds)
+    private fun PlanetTime.interval() = years * WEATHER_STEPS_PER_YEAR +
+        (millisOfYear / (PlanetTime.MILLIS_PER_YEAR / WEATHER_STEPS_PER_YEAR))
+
+    fun advance(seconds: Double) = advanceTo(time.advance(seconds))
+
+    fun advanceTo(target: PlanetTime, deepTime: Boolean = false) {
+        if (deepTime) {
+            if (!representative) settle()
+        } else {
+            representative = false
+            val end = target.interval()
+            while (completedSteps < end) {
+                applyWeather(completedSteps++)
+                if (completedSteps % WEATHER_STEPS_PER_YEAR == 0L) updateVegetation(1.0)
+            }
+        }
+        if (deepTime) {
+            // Resume on a whole weather interval after the representative climate.
+            val partial = target.millisOfYear % (PlanetTime.MILLIS_PER_YEAR / WEATHER_STEPS_PER_YEAR)
+            completedSteps = target.interval() + if (partial == 0L) 0 else 1
+        }
+        time = target
     }
 
-    fun advanceTo(calendarSeconds: Double) {
-        require(calendarSeconds.isFinite() && calendarSeconds >= elapsedSeconds)
-        elapsedSeconds = calendarSeconds
-        val target = (elapsedSeconds / WEATHER_STEP_SECONDS).toLong()
-        while (completedSteps < target) {
-            applyWeather(completedSteps)
-            completedSteps++
-            if (completedSteps % WEATHER_STEPS_PER_YEAR == 0L) updateVegetation(1.0)
+    fun geographyChanged(time: PlanetTime) {
+        atmosphere.refreshGeography()
+        settle()
+        completedSteps = time.interval()
+        this.time = time
+    }
+
+    private fun settle() {
+        surfaceState = LandscapeWater(world)
+        rootDemand.fill(0.0)
+        rootSupply.fill(0.0)
+        for (season in atmosphere.seasons) {
+            applyWater(season.precipitationMm, season.potentialEvaporationMm, season.temperatureC,
+                SEASON_SECONDS, SEASON_SECONDS * 0.08)
+        }
+        updateVegetation(1000.0)
+        representative = true
+    }
+
+    fun representativeRunoff(): DoubleArray = DoubleArray(world.surface.tileCount) { tile ->
+        atmosphere.seasons.sumOf { season ->
+            val rain = season.precipitationMm[tile]
+            max(0.0, rain - 0.82 * season.potentialEvaporationMm[tile]) + 0.07 * rain
         }
     }
 
-    fun snapshot(totalSeconds: Double = elapsedSeconds, weatherSeconds: Double = elapsedSeconds): EnvironmentSnapshot =
-        atmosphere.snapshot(weatherSeconds, WEATHER_STEP_SECONDS, surfaceState, totalSeconds)
+    fun snapshot(weatherSeconds: Double? = null): EnvironmentSnapshot {
+        val display = weatherSeconds?.let { if (it > 0) PlanetTime().advance(it) else PlanetTime() } ?: time
+        return atmosphere.snapshot(display, if (representative) SEASON_SECONDS else WEATHER_STEP_SECONDS,
+            surfaceState, elapsedSeconds)
+    }
+
+    fun checkpoint() = ClimateState(representative, completedSteps, rootDemand.copyOf(), rootSupply.copyOf(),
+        world.vegetationState(), surfaceState.checkpoint())
+
+    fun restoreTime(time: PlanetTime) {
+        this.time = time
+    }
 }
+
+internal data class ClimateState(
+    val representative: Boolean, val completedSteps: Long, val rootDemand: DoubleArray, val rootSupply: DoubleArray,
+    val vegetation: VegetationState, val water: LandscapeWaterState
+)

@@ -2,7 +2,7 @@ package terra.hydrology
 
 import terra.world.World
 import terra.world.EquirectangularProjection
-import terra.world.SphericalSurface
+import terra.world.IcosphereSurface
 import terra.world.PlanetScale
 import kotlin.math.*
 
@@ -153,6 +153,24 @@ internal class SurfaceWater(
         }
     }
 
+    fun checkpoint() = DrainageState(
+        groundwater.copyOf(), channels.copyOf(), recharge.copyOf(), runoff.copyOf(),
+        discharge.copyOf(), DoubleArray(basins.size) { basins[it].water }, pendingSeconds
+    )
+
+    fun restore(state: DrainageState) {
+        require(state.lakes.size == basins.size) { "Saved drainage does not match the terrain." }
+        state.groundwater.copyInto(groundwater)
+        state.channels.copyInto(channels)
+        state.recharge.copyInto(recharge)
+        state.runoff.copyInto(runoff)
+        state.discharge.copyInto(discharge)
+        for (i in basins.indices) basins[i].water = state.lakes[i]
+        pendingSeconds = state.pendingSeconds
+        refreshLakes()
+        revision++
+    }
+
     fun snapshot(): SurfaceWaterSnapshot {
         if (published == null || revision != publishedRevision) {
             published = SurfaceWaterSnapshot(geography, wet.copyOf(), discharge.copyOf(),
@@ -203,10 +221,15 @@ internal class SurfaceWater(
     private companion object { const val MM_PER_ELEVATION = 1000.0 }
 }
 
+internal data class DrainageState(
+    val groundwater: DoubleArray, val channels: DoubleArray, val recharge: DoubleArray, val runoff: DoubleArray,
+    val discharge: DoubleArray, val lakes: DoubleArray, val pendingSeconds: Double
+)
+
 internal class SurfaceWaterGeography(
     val width: Int, val height: Int, val land: BooleanArray, val downstream: IntArray,
     val upstream: IntArray, val upstreamLandFraction: DoubleArray, val virtualSpill: BooleanArray, val lakeIds: IntArray,
-    val surface: SphericalSurface
+    val surface: IcosphereSurface
 )
 {
     val projection = EquirectangularProjection(surface, width, height)

@@ -6,10 +6,25 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import terra.climate.WEATHER_STEPS_PER_YEAR
+import terra.climate.ClimateState
+import terra.hydrology.DrainageState
+import terra.hydrology.LandscapeWaterState
+import terra.world.CrustColumn
+import terra.world.CrustPlate
+import terra.world.GrowthLimitation
+import terra.world.PlateRotation
+import terra.world.TectonicState
+import terra.world.Terrain
 import terra.world.TerrainGenerationSettings
+import terra.world.Vector3
+import terra.world.VegetationState
+import terra.world.IcosphereSurface
+import kotlin.math.abs
+import kotlin.math.min
 
 /** On-disk world format. A completed write replaces the slot only after its stream is closed. */
-internal class WorldSaveFile(private val path: Path) {
+internal class WorldSaveFile(private val path: Path, private val previousSave: Path? = null) {
     fun write(checkpoint: WorldCheckpoint) {
         val destination = path.toAbsolutePath()
         Files.createDirectories(destination.parent)
@@ -22,9 +37,12 @@ internal class WorldSaveFile(private val path: Path) {
                 output.writeInt(request.seed)
                 output.writeInt(request.width)
                 output.writeInt(request.height)
-                output.writeInt(request.faceSize)
+                output.writeInt(request.frequency)
                 output.writeTerrain(request.terrain)
-                output.writeLong(checkpoint.elapsedMillis)
+                output.writeLong(checkpoint.time.years)
+                output.writeLong(checkpoint.time.millisOfYear)
+                output.writeGeology(checkpoint.tectonics)
+                output.writeClimate(checkpoint.climate)
             }
             try {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
@@ -37,20 +55,163 @@ internal class WorldSaveFile(private val path: Path) {
     }
 
     fun read(generation: Long): WorldCheckpoint {
-        require(Files.exists(path)) { "No saved world yet." }
-        return DataInputStream(Files.newInputStream(path).buffered()).use { input ->
+        val source = if (Files.exists(path)) path else previousSave?.takeIf { Files.exists(it) }
+        requireNotNull(source) { "No saved world yet." }
+        return DataInputStream(Files.newInputStream(source).buffered()).use { input ->
             require(input.readInt() == MAGIC) { "Invalid world save." }
-            require(input.readInt() == WorldCheckpoint.VERSION) { "Unsupported world save version." }
+            val version = input.readInt()
+            require(version == PREVIOUS_VERSION || version == WorldCheckpoint.VERSION) {
+                "Unsupported world save version."
+            }
             val seed = input.readInt()
             val width = input.readInt()
             val height = input.readInt()
-            val faceSize = input.readInt()
-            val request = WorldRequest(generation, seed, width, height, input.readTerrain(), faceSize)
-            val elapsedMillis = input.readLong()
-            require(elapsedMillis >= 0) { "Invalid world date." }
+            if (version == PREVIOUS_VERSION) require(input.readInt() == ICOSPHERE_GRID_ID) {
+                "This save uses an unsupported planet grid."
+            }
+            val frequency = input.readInt()
+            val request = WorldRequest(generation, seed, width, height, input.readTerrain(), frequency)
+            val time = PlanetTime(input.readLong(), input.readLong())
+            val count = IcosphereSurface.tileCount(frequency)
+            val geology = input.readGeology(count, version)
+            val step = IcosphereSurface.stepYears(frequency)
+            require(time.years < Long.MAX_VALUE / WEATHER_STEPS_PER_YEAR - 1 &&
+                geology.tick == time.years / step) { "Invalid geological date." }
+            val climate = input.readClimate(count)
+            val interval = time.years * WEATHER_STEPS_PER_YEAR +
+                time.millisOfYear / (PlanetTime.MILLIS_PER_YEAR / WEATHER_STEPS_PER_YEAR)
+            require(climate.completedSteps in interval..interval + 1) { "Invalid weather date." }
             require(input.read() == -1) { "Unexpected data after the world save." }
-            WorldCheckpoint(request, elapsedMillis)
+            WorldCheckpoint(request, time, geology, climate)
         }
+    }
+
+    private fun DataOutputStream.writeGeology(state: TectonicState) {
+        writeLong(state.tick)
+        writeInt(state.nextPlateId)
+        writeInt(state.plates.size)
+        for (plate in state.plates) {
+            writeInt(plate.id)
+            writeDouble(plate.born)
+            val rotation = plate.rotation
+            writeDouble(rotation.w)
+            writeDouble(rotation.x)
+            writeDouble(rotation.y)
+            writeDouble(rotation.z)
+            writeDouble(plate.omega.x)
+            writeDouble(plate.omega.y)
+            writeDouble(plate.omega.z)
+            writeInt(plate.columns.count { it != null })
+            for ((tile, column) in plate.columns.withIndex()) {
+                if (column == null) continue
+                writeInt(tile)
+                writeDouble(column.continental)
+                writeDouble(column.sediment)
+                writeDouble(column.oceanFormed)
+                writeDouble(column.relief)
+                writeDouble(column.continentFormed)
+                writeDouble(column.arc)
+                writeDouble(column.overlapMyr)
+            }
+        }
+    }
+
+    private fun DataInputStream.readGeology(count: Int, version: Int): TectonicState {
+        val tick = readLong()
+        if (version == PREVIOUS_VERSION) require(readLong() == 0L) { "Invalid geological epoch." }
+        val nextId = readInt()
+        val plateCount = readInt()
+        require(plateCount in 1..min(count, 128)) { "Invalid plate count." }
+        val ids = HashSet<Int>()
+        val plates = List(plateCount) {
+            val id = readInt()
+            require(id in 0 until nextId && ids.add(id)) { "Invalid plate identity." }
+            val born = finite()
+            val rotation = PlateRotation(finite(), finite(), finite(), finite())
+            require(abs(rotation.w * rotation.w + rotation.x * rotation.x +
+                rotation.y * rotation.y + rotation.z * rotation.z - 1) < 1e-6) { "Invalid plate rotation." }
+            val omega = Vector3(finite(), finite(), finite())
+            require(omega.length() < 0.1) { "Invalid plate motion." }
+            val size = readInt()
+            require(size in 1..count) { "Invalid plate footprint." }
+            val columns = arrayOfNulls<CrustColumn>(count)
+            repeat(size) {
+                val tile = readInt()
+                require(tile in columns.indices && columns[tile] == null) { "Invalid crust address." }
+                columns[tile] = CrustColumn(nonNegative(), nonNegative(), finite(), finite(), finite(), nonNegative(), nonNegative())
+            }
+            CrustPlate(id, rotation, omega, born, columns)
+        }
+        return TectonicState(tick, nextId, plates)
+    }
+
+    private fun DataOutputStream.writeClimate(state: ClimateState) {
+        writeBoolean(state.representative)
+        writeLong(state.completedSteps)
+        writeField(state.rootDemand)
+        writeField(state.rootSupply)
+        val plants = state.vegetation
+        writeField(plants.trees)
+        writeField(plants.grasses)
+        for (cover in plants.cover) writeByte(cover.ordinal)
+        for (limit in plants.limitations) writeByte(limit.ordinal)
+        val water = state.water
+        writeField(water.soil)
+        writeField(water.snow)
+        writeField(water.precipitation)
+        writeField(water.drainage)
+        writeField(water.overflow)
+        val drainage = water.surfaceWater
+        writeField(drainage.groundwater)
+        writeField(drainage.channels)
+        writeField(drainage.recharge)
+        writeField(drainage.runoff)
+        writeField(drainage.discharge)
+        writeInt(drainage.lakes.size)
+        writeField(drainage.lakes)
+        writeDouble(drainage.pendingSeconds)
+    }
+
+    private fun DataInputStream.readClimate(count: Int): ClimateState {
+        val representative = readBoolean()
+        val completed = readLong()
+        val demand = readField(count)
+        val supply = readField(count)
+        val trees = readField(count)
+        val grasses = readField(count)
+        val cover = Array(count) { Terrain.entries[readUnsignedByte()] }
+        val limits = Array(count) { GrowthLimitation.entries[readUnsignedByte()] }
+        val soil = readField(count)
+        val snow = readField(count)
+        val precipitation = readField(count)
+        val drainage = readField(count)
+        val overflow = readField(count)
+        val groundwater = readField(count)
+        val channels = readField(count)
+        val recharge = readField(count)
+        val runoff = readField(count)
+        val discharge = readField(count)
+        val lakeCount = readInt()
+        require(lakeCount in 0..count) { "Invalid lake count." }
+        val surface = DrainageState(groundwater, channels, recharge, runoff, discharge,
+            readField(lakeCount), nonNegative())
+        return ClimateState(representative, completed, demand, supply,
+            VegetationState(trees, grasses, cover, limits),
+            LandscapeWaterState(soil, snow, precipitation, drainage, overflow, surface))
+    }
+
+    private fun DataOutputStream.writeField(values: DoubleArray) {
+        for (value in values) writeDouble(value)
+    }
+
+    private fun DataInputStream.readField(size: Int) = DoubleArray(size) { finite() }
+
+    private fun DataInputStream.finite() = readDouble().also {
+        require(it.isFinite()) { "Invalid saved field." }
+    }
+
+    private fun DataInputStream.nonNegative() = finite().also {
+        require(it >= 0.0) { "Invalid saved inventory." }
     }
 
     private fun DataOutputStream.writeTerrain(settings: TerrainGenerationSettings) {
@@ -81,5 +242,9 @@ internal class WorldSaveFile(private val path: Path) {
         erosionStrength = readDouble()
     )
 
-    private companion object { const val MAGIC = 0x54455241 }
+    private companion object {
+        const val MAGIC = 0x54455241
+        const val PREVIOUS_VERSION = 4
+        const val ICOSPHERE_GRID_ID = 1
+    }
 }
