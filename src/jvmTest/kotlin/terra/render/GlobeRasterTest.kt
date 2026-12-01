@@ -1,6 +1,7 @@
 package terra.render
 
 import korlibs.image.color.RGBA
+import korlibs.image.color.Colors
 import terra.simulation.SimulationProgress
 import terra.simulation.WorldRequest
 import terra.simulation.WorldSimulation
@@ -27,7 +28,7 @@ class GlobeRasterTest {
         assertEquals(row - (viewport.pixelHeight - 1) / 2.0, projected.y * viewport.radiusPixels, 1e-10)
     }
 
-    @Test fun terrainAndWeatherPixelsUseOnlyThePickedSimulationTile() {
+    @Test fun diagnosticPixelsUseOnlyThePickedSimulationTile() {
         val simulation = WorldSimulation(WorldRequest(width = 72, height = 54, frequency = 12))
         val snapshot = simulation.snapshot(SimulationProgress(0, 0.0, 0.0, 0.0, true, 0.0, false))
         val surface = snapshot.world.surface
@@ -37,21 +38,25 @@ class GlobeRasterTest {
         val radius = 52.0
         val raster = GlobeRaster(surface).apply { resize(width, height, radius) }
         val weatherLayer = ClimateLayer.ANNUAL_TEMPERATURE
-        for (mode in 0..2) {
-            val showElevation = mode == 1
-            val overlays = if (mode == 2) setOf(weatherLayer) else emptySet()
-            raster.draw(camera, snapshot, showElevation, overlays, selectedTile = null, tileGrid = false)
+        fun picked(x: Int, y: Int): Int? {
+            val point = camera.pointAt((x - (width - 1) / 2.0) / radius, (y - (height - 1) / 2.0) / radius)
+                ?: return null
+            return surface.tileAtVector(point.x, point.y, point.z)
+        }
+        for (showElevation in listOf(false, true)) {
+            val overlays = if (showElevation) emptySet() else setOf(weatherLayer)
+            raster.draw(camera, snapshot, showElevation, overlays, selectedTile = null, tileGrid = !showElevation)
             for (y in 0 until height) for (x in 0 until width) {
-                val point = camera.pointAt((x - (width - 1) / 2.0) / radius, (y - (height - 1) / 2.0) / radius)
-                val expected = if (point == null) 0 else {
-                    val tile = surface.tileAtVector(point.x, point.y, point.z)
-                    when (mode) {
-                        0 -> landscapeColor(snapshot.world, snapshot.drainage, tile).value
-                        1 -> ElevationPalette.color(snapshot.world.heightMetres(tile).toFloat()).value
-                        else -> tileColorAtSurfaceTile(weatherLayer, snapshot.weather, tile).value
-                    }
+                val tile = picked(x, y)
+                val boundary = !showElevation && (picked(x + 1, y)?.let { it != tile } == true ||
+                    picked(x, y + 1)?.let { it != tile } == true)
+                val expected = when {
+                    tile == null -> 0
+                    showElevation -> ElevationPalette.color(snapshot.world.heightMetres(tile).toFloat()).value
+                    boundary -> Colors["#253b46"].value
+                    else -> tileColorAtSurfaceTile(weatherLayer, snapshot.weather, tile).value
                 }
-                assertEquals(expected, raster.bitmap.ints[y * width + x], "Mode $mode at pixel $x,$y")
+                assertEquals(expected, raster.bitmap.ints[y * width + x], "Elevation=$showElevation at pixel $x,$y")
             }
         }
     }

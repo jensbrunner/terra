@@ -13,10 +13,4 @@ internal class PhysicalGeography private constructor(private val heights: Double
 
     fun heightMetres(tile: Int) = heights[tile]
     fun isOcean(tile: Int) = ocean[tile]
-
-    fun terrainLabel(tile: Int, cover: Terrain, mountainHeight: Double) = when {
-        isOcean(tile) -> Terrain.OCEAN
-        heightMetres(tile) > mountainHeight -> Terrain.MOUNTAINS
-        else -> cover
-    }
 }

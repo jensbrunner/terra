@@ -7,15 +7,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import terra.climate.WEATHER_STEPS_PER_YEAR
+import terra.climate.WEATHER_STEPS_PER_SEASON
 import terra.climate.ClimateState
+import terra.climate.ClimateBoundary
+import terra.climate.RepresentativeWater
 import terra.hydrology.DrainageState
 import terra.hydrology.LandscapeWaterState
 import terra.world.CrustColumn
 import terra.world.CrustPlate
-import terra.world.GrowthLimitation
 import terra.world.PlateRotation
 import terra.world.TectonicState
-import terra.world.Terrain
 import terra.world.TerrainGenerationSettings
 import terra.world.Vector3
 import terra.world.VegetationState
@@ -43,6 +44,7 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
                 output.writeLong(checkpoint.time.millisOfYear)
                 output.writeGeology(checkpoint.tectonics)
                 output.writeClimate(checkpoint.climate)
+                output.writeDouble(checkNotNull(checkpoint.totalWaterCubicMetres))
             }
             try {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
@@ -70,19 +72,20 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
                 "This save uses an unsupported planet grid."
             }
             val frequency = input.readInt()
-            val request = WorldRequest(generation, seed, width, height, input.readTerrain(), frequency)
+            val request = WorldRequest(generation, seed, width, height, input.readTerrain(version), frequency)
             val time = PlanetTime(input.readLong(), input.readLong())
             val count = IcosphereSurface.tileCount(frequency)
             val geology = input.readGeology(count, version)
             val step = IcosphereSurface.stepYears(frequency)
             require(time.years < Long.MAX_VALUE / WEATHER_STEPS_PER_YEAR - 1 &&
                 geology.tick == time.years / step) { "Invalid geological date." }
-            val climate = input.readClimate(count)
+            val climate = input.readClimate(count, version)
+            val totalWater = if (version >= COUPLED_CLIMATE_VERSION) input.nonNegative() else null
             val interval = time.years * WEATHER_STEPS_PER_YEAR +
                 time.millisOfYear / (PlanetTime.MILLIS_PER_YEAR / WEATHER_STEPS_PER_YEAR)
             require(climate.completedSteps in interval..interval + 1) { "Invalid weather date." }
             require(input.read() == -1) { "Unexpected data after the world save." }
-            WorldCheckpoint(request, time, geology, climate)
+            WorldCheckpoint(request, time, geology, climate, totalWater)
         }
     }
 
@@ -160,9 +163,34 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
         val plants = state.vegetation
         writeField(plants.trees)
         writeField(plants.grasses)
-        for (cover in plants.cover) writeByte(cover.ordinal)
-        for (limit in plants.limitations) writeByte(limit.ordinal)
-        val water = state.water
+        writeWater(state.water)
+        writeField(checkNotNull(state.vapor))
+        writeField(checkNotNull(state.queuedEvaporation))
+        writeField(checkNotNull(state.ice))
+        writeField(checkNotNull(state.runoff))
+        writeField(checkNotNull(state.iceBalance))
+        writeDouble(state.ordinaryYears)
+        writeDouble(state.carbonPpm)
+        writeDouble(state.equilibriumResidualMm)
+        val boundary = checkNotNull(state.boundary)
+        writeField(boundary.trees)
+        writeField(boundary.grass)
+        writeField(boundary.ice)
+        writeDouble(boundary.carbonPpm)
+        for (season in boundary.seasons) {
+            writeField(season.albedo)
+            writeField(season.landEvaporation)
+            writeField(season.lakeDepth)
+        }
+        val base = state.representativeBase
+        writeBoolean(base != null)
+        if (base != null) {
+            writeLong(base.startSeason)
+            writeWater(base.water)
+        }
+    }
+
+    private fun DataOutputStream.writeWater(water: LandscapeWaterState) {
         writeField(water.soil)
         writeField(water.snow)
         writeField(water.precipitation)
@@ -177,17 +205,51 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
         writeInt(drainage.lakes.size)
         writeField(drainage.lakes)
         writeDouble(drainage.pendingSeconds)
+        writeField(water.actualEvaporation)
     }
 
-    private fun DataInputStream.readClimate(count: Int): ClimateState {
+    private fun DataInputStream.readClimate(count: Int, version: Int): ClimateState {
         val representative = readBoolean()
         val completed = readLong()
         val demand = readField(count)
         val supply = readField(count)
         val trees = readField(count)
         val grasses = readField(count)
-        val cover = Array(count) { Terrain.entries[readUnsignedByte()] }
-        val limits = Array(count) { GrowthLimitation.entries[readUnsignedByte()] }
+        if (version < COUPLED_CLIMATE_VERSION) {
+            repeat(count) { require(readUnsignedByte() < 7) { "Invalid legacy land cover." } }
+            repeat(count) { require(readUnsignedByte() < 4) { "Invalid legacy growth limit." } }
+        }
+        val water = readWater(count, version)
+        val plants = VegetationState(trees, grasses)
+        if (version < COUPLED_CLIMATE_VERSION) return ClimateState(representative, completed, demand, supply, plants, water)
+        val vapor = readInventory(count)
+        val queued = readInventory(count)
+        val ice = readInventory(count)
+        val runoffMm = readInventory(count)
+        val iceBalance = readField(count)
+        val ordinaryYears = nonNegative()
+        val carbon = nonNegative().also { require(it > 0) }
+        val residual = nonNegative()
+        val boundary = ClimateBoundary(count)
+        readInventory(count).copyInto(boundary.trees)
+        readInventory(count).copyInto(boundary.grass)
+        readInventory(count).copyInto(boundary.ice)
+        boundary.carbonPpm = nonNegative().also { require(it > 0) }
+        for (season in boundary.seasons) {
+            for (tile in 0 until count) season.albedo[tile] = finite().also { require(it in 0.0..1.0) }
+            readInventory(count).copyInto(season.landEvaporation)
+            readInventory(count).copyInto(season.lakeDepth)
+        }
+        val base = if (readBoolean()) {
+            val start = readLong()
+            require(representative && start in 0..completed / WEATHER_STEPS_PER_SEASON) { "Invalid seasonal epoch." }
+            RepresentativeWater(start, readWater(count, version))
+        } else null
+        return ClimateState(representative, completed, demand, supply, plants, water, vapor, queued, ice,
+            runoffMm, iceBalance, boundary, ordinaryYears, carbon, residual, base)
+    }
+
+    private fun DataInputStream.readWater(count: Int, version: Int): LandscapeWaterState {
         val soil = readField(count)
         val snow = readField(count)
         val precipitation = readField(count)
@@ -202,9 +264,8 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
         require(lakeCount in 0..count) { "Invalid lake count." }
         val surface = DrainageState(groundwater, channels, recharge, runoff, discharge,
             readField(lakeCount), nonNegative())
-        return ClimateState(representative, completed, demand, supply,
-            VegetationState(trees, grasses, cover, limits),
-            LandscapeWaterState(soil, snow, precipitation, drainage, overflow, surface))
+        val actual = if (version >= COUPLED_CLIMATE_VERSION) readInventory(count) else DoubleArray(count)
+        return LandscapeWaterState(soil, snow, precipitation, drainage, overflow, surface, actual)
     }
 
     private fun DataOutputStream.writeField(values: DoubleArray) {
@@ -212,6 +273,8 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
     }
 
     private fun DataInputStream.readField(size: Int) = DoubleArray(size) { finite() }
+
+    private fun DataInputStream.readInventory(size: Int) = DoubleArray(size) { nonNegative() }
 
     private fun DataInputStream.finite() = readDouble().also {
         require(it.isFinite()) { "Invalid saved field." }
@@ -235,17 +298,20 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
         writeDouble(settings.noisePersistence)
         writeDouble(settings.noiseLacunarity)
         writeDouble(settings.seaLevel)
-        writeDouble(settings.mountainThreshold)
         writeDouble(settings.mountainRelief)
         writeDouble(settings.erosionStrength)
     }
 
-    private fun DataInputStream.readTerrain() = TerrainGenerationSettings(
+    private fun DataInputStream.readTerrain(version: Int) = TerrainGenerationSettings(
         baseElevation = readDouble(), continentScale = readDouble(), continentOctaves = readInt(),
         continentStrength = readDouble(), regionalScale = readDouble(), regionalOctaves = readInt(),
         regionalStrength = readDouble(), detailScale = readDouble(), detailOctaves = readInt(),
         detailStrength = readDouble(), noisePersistence = readDouble(), noiseLacunarity = readDouble(),
-        seaLevel = readDouble(), mountainThreshold = readDouble(), mountainRelief = readDouble(),
+        seaLevel = readDouble(),
+        mountainRelief = if (version < COUPLED_CLIMATE_VERSION) {
+            readDouble() // Former presentation cutoff.
+            readDouble()
+        } else readDouble(),
         erosionStrength = readDouble()
     )
 
@@ -253,6 +319,7 @@ internal class WorldSaveFile(private val path: Path, private vararg val previous
         const val MAGIC = 0x54455241
         const val LEGACY_GRID_VERSION = 4
         const val OCEAN_RESERVOIR_VERSION = 6
+        const val COUPLED_CLIMATE_VERSION = 7
         const val ICOSPHERE_GRID_ID = 1
     }
 }

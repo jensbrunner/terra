@@ -69,7 +69,8 @@ internal class GlobeMapView(parent: Container, private val surface: IcosphereSur
         }
         val landscapeChanged = if (geologyLayer != null) previous?.tectonics !== snapshot.tectonics
         else if (showElevation) previous?.world?.geography !== snapshot.world.geography
-            else previous?.world !== snapshot.world || previous.drainage !== snapshot.drainage
+            else previous?.world !== snapshot.world || previous.drainage !== snapshot.drainage ||
+                previous.weather.landscapeWeatherKey != snapshot.weather.landscapeWeatherKey
         if (this.showElevation == showElevation && this.geologyLayer == geologyLayer && overlays == selectedLayers &&
             !weatherChanged && !landscapeChanged) return
         presentation = snapshot

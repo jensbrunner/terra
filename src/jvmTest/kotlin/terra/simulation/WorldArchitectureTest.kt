@@ -96,8 +96,11 @@ class WorldArchitectureTest {
             val slot = WorldSaveFile(current, previous, oldest)
             val live = WorldSimulation(request)
             live.advance(5e6 * YEAR_SECONDS)
-            slot.write(live.checkpoint())
-            val currentBytes = Files.readAllBytes(current)
+            val checkpoint = live.checkpoint()
+            slot.write(checkpoint)
+            val currentBytes = legacyV6(Files.readAllBytes(current), checkpoint)
+            Files.write(current, currentBytes)
+            assertEquivalent(snapshot(live), snapshot(WorldSimulation.restore(slot.read(4))))
             Files.delete(current)
 
             // Version 5 has no ocean volume. Its geography uses the solid elevation datum.
@@ -168,6 +171,27 @@ class WorldArchitectureTest {
             worker.close()
             directory.toFile().deleteRecursively()
         }
+    }
+
+    private fun legacyV6(current: ByteArray, state: WorldCheckpoint): ByteArray {
+        val terrainEnd = 6 * Int.SIZE_BYTES + 12 * Double.SIZE_BYTES + 3 * Int.SIZE_BYTES
+        val mountainCutoff = terrainEnd - 2 * Double.SIZE_BYTES
+        val geologyBytes = 2 * Long.SIZE_BYTES + 2 * Int.SIZE_BYTES + state.tectonics.plates.sumOf { plate ->
+            2 * Int.SIZE_BYTES + 8 * Double.SIZE_BYTES +
+                plate.columns.count { it != null } * (Int.SIZE_BYTES + 7 * Double.SIZE_BYTES)
+        }
+        val count = IcosphereSurface.tileCount(state.request.frequency)
+        val plantsEnd = terrainEnd + 2 * Long.SIZE_BYTES + geologyBytes + 1 + Long.SIZE_BYTES + 4 * count * Double.SIZE_BYTES
+        val waterEnd = plantsEnd + 10 * count * Double.SIZE_BYTES +
+            Int.SIZE_BYTES + (state.climate.water.surfaceWater.lakes.size + 1) * Double.SIZE_BYTES
+        return ByteBuffer.allocate(waterEnd + Double.SIZE_BYTES + 2 * count)
+            .put(current, 0, mountainCutoff)
+            .putInt(Int.SIZE_BYTES, 6)
+            .putDouble(0.6)
+            .put(current, mountainCutoff, plantsEnd - mountainCutoff)
+            .put(ByteArray(2 * count))
+            .put(current, plantsEnd, waterEnd - plantsEnd)
+            .array()
     }
 
     private fun await(condition: () -> Boolean) {

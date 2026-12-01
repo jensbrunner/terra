@@ -1,20 +1,5 @@
 package terra.world
 
-enum class Terrain(val label: String) {
-    PLAINS("Plains"),
-    MOUNTAINS("Mountains"),
-    WOODS("Woods"),
-    DESERT("Desert"),
-    STEPPE("Steppe"),
-    OCEAN("Ocean"),
-    TUNDRA("Tundra")
-}
-
-data class Cell(
-    val elevation: Double,
-    val terrain: Terrain
-)
-
 data class TerrainGenerationSettings(
     val baseElevation: Double = 0.29,
     val continentScale: Double = 85.0,
@@ -29,7 +14,6 @@ data class TerrainGenerationSettings(
     val noisePersistence: Double = 0.5,
     val noiseLacunarity: Double = 2.0,
     val seaLevel: Double = 0.32,
-    val mountainThreshold: Double = 0.6,
     val mountainRelief: Double = 0.32,
     val erosionStrength: Double = 0.45
 )

@@ -1,6 +1,5 @@
 package terra.hydrology
 
-import terra.world.Terrain
 import terra.world.World
 import terra.world.IcosphereSurface
 import kotlin.math.max

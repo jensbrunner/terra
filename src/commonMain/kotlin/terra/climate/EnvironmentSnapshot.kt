@@ -15,14 +15,23 @@ class EnvironmentSnapshot internal constructor(
     internal val normals: ClimateNormals, private val soil: DoubleArray, private val capacity: DoubleArray,
     private val snow: DoubleArray, private val precipitation: DoubleArray, private val drainage: DoubleArray,
     private val overflow: DoubleArray,
-    localSeconds: Double = elapsedSeconds
+    localSeconds: Double = elapsedSeconds,
+    private val ice: DoubleArray = DoubleArray(surface.tileCount),
+    private val seaIce: DoubleArray = DoubleArray(surface.tileCount),
+    private val annualRunoff: DoubleArray = DoubleArray(surface.tileCount),
+    private val evapotranspiration: DoubleArray = DoubleArray(surface.tileCount),
+    val carbonDioxidePpm: Double = 280.0,
+    val climateResidualMm: Double = 0.0,
+    val netRadiationWattsPerSquareMetre: Double = 0.0
 ) {
+    internal val landscapeWeatherKey = (localSeconds / if (updateSeconds > WEATHER_STEP_SECONDS)
+        SEASON_SECONDS else WEATHER_STEP_SECONDS).toInt()
     private val mapProjection = EquirectangularProjection(surface, width, height)
     private fun i(x: Int, y: Int) = mapProjection.tileAtPixel(x, y)
     internal fun relativeHumidityAtSurfaceTile(tile: Int) = humidity[tile].coerceIn(0.0, 1.0)
     internal fun cloudCoverAtSurfaceTile(tile: Int) = clouds[tile].coerceIn(0.0, 1.0)
     internal fun precipitationAtSurfaceTile(tile: Int) = rainRate[tile]
-    internal fun snowFractionAtSurfaceTile(tile: Int) = ((1.0 - (temperature[tile] - 273.15) / 2.0) / 2.0).coerceIn(0.0, 1.0)
+    internal fun snowFractionAtSurfaceTile(tile: Int) = frozenPrecipitationFraction(temperatureAtSurfaceTile(tile))
     internal fun pressureAtSurfaceTile(tile: Int) = pressure[tile]
     internal fun temperatureAtSurfaceTile(tile: Int) = temperature[tile] - 273.15
     internal fun windEastAtSurfaceTile(tile: Int) = east[tile]
@@ -33,12 +42,17 @@ class EnvironmentSnapshot internal constructor(
     internal fun drainageAtSurfaceTile(tile: Int) = drainage[tile]
     internal fun overflowAtSurfaceTile(tile: Int) = overflow[tile]
     internal fun snowWaterAtSurfaceTile(tile: Int) = snow[tile]
+    internal fun landIceMetresAtSurfaceTile(tile: Int) = ice[tile] / 900
+    internal fun landIceFractionAtSurfaceTile(tile: Int) = groundedIceFraction(ice[tile])
+    internal fun seaIceFractionAtSurfaceTile(tile: Int) = seaIce[tile]
+    internal fun annualRunoffAtSurfaceTile(tile: Int) = annualRunoff[tile]
+    internal fun evapotranspirationAtSurfaceTile(tile: Int) = evapotranspiration[tile]
     internal fun soilWaterAtSurfaceTile(tile: Int) = soil[tile]
     internal fun soilMoistureAtSurfaceTile(tile: Int) = soil[tile] / capacity[tile]
     fun relativeHumidity(x: Int, y: Int) = humidity[i(x, y)].coerceIn(0.0, 1.0)
     fun cloudCover(x: Int, y: Int) = clouds[i(x, y)].coerceIn(0.0, 1.0)
     fun precipitationMmPerHour(x: Int, y: Int) = rainRate[i(x, y)]
-    fun snowFraction(x: Int, y: Int) = ((1.0 - temperatureC(x, y) / 2.0) / 2.0).coerceIn(0.0, 1.0)
+    fun snowFraction(x: Int, y: Int) = snowFractionAtSurfaceTile(i(x, y))
     fun pressureHpa(x: Int, y: Int) = pressure[i(x, y)]
     fun precipitationMmThisUpdate(x: Int, y: Int) = precipitationBudgetAtSurfaceTile(i(x, y))
     fun rainMmThisUpdate(x: Int, y: Int) = precipitationMmThisUpdate(x, y)

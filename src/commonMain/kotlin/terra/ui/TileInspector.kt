@@ -168,8 +168,12 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         val world = snapshot.world
         val weather = snapshot.weather
         val drainage = snapshot.drainage
-        val cell = world.cellAtSurfaceTile(index)
-        header.text = if (drainage.isLakeSurfaceTileWet(index)) "Lake" else cell.terrain.label
+        val land = !world.isOcean(index) && !drainage.isLakeSurfaceTileWet(index)
+        header.text = when {
+            world.isOcean(index) -> "Ocean"
+            drainage.isLakeSurfaceTileWet(index) -> "Lake"
+            else -> "Land"
+        }
         context.text = location(world.surface.coordinate(index))
 
         val rowsForTile = listOf(
@@ -193,11 +197,15 @@ internal class TileInspector(parent: Container, font: SystemFont) {
 
         val trees = world.treeCoverAtSurfaceTile(index)
         val grass = world.grassCoverAtSurfaceTile(index)
+        val cover = if (land) {
+            val ice = weather.landIceFractionAtSurfaceTile(index)
+            "Trees ${formatNumber(trees * 100, 0)}% · grass ${formatNumber(grass * 100, 0)}%\n" +
+                "Land ice ${formatNumber(ice * 100, 0)}% · ${formatNumber(weather.landIceMetresAtSurfaceTile(index), 1)} m"
+        } else if (world.isOcean(index)) {
+            "Sea ice · ${formatNumber(weather.seaIceFractionAtSurfaceTile(index) * 100, 0)}%"
+        } else ""
         climateText.text =
-            "Annual precipitation · ${formatNumber(weather.normals.annualPrecipitationMm(index), 0)} mm\n" +
-            "Canopy ${formatNumber(trees * 100, 0)}% · grass ${formatNumber(grass * 100, 0)}% · " +
-            "bare ${formatNumber((1 - trees - grass) * 100, 0)}%\n" +
-            "Growth limit · ${world.growthLimitationAtSurfaceTile(index).name.lowercase()}"
+            "Annual precipitation · ${formatNumber(weather.normals.annualPrecipitationMm(index), 0)} mm\n" + cover
 
         if (detailed) selectionText.text = detailedText(snapshot, index)
     }
@@ -211,9 +219,14 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         return "Annual mean   ${formatNumber(normals.annualTemperatureC(tile), 1)} °C\n" +
             "Seasonal means   $coldest to $warmest °C\n" +
             "Annual precipitation   ${formatNumber(normals.annualPrecipitationMm(tile), 0)} mm\n" +
+            "Annual runoff   ${formatNumber(weather.annualRunoffAtSurfaceTile(tile), 0)} mm\n" +
+            "Atmospheric CO₂   ${formatNumber(weather.carbonDioxidePpm, 0)} ppm\n" +
+            "Global annual water residual   ${formatNumber(weather.climateResidualMm, 1)} mm\n" +
+            "Global net radiation   ${formatNumber(weather.netRadiationWattsPerSquareMetre, 2)} W/m²\n" +
             "Wind speed   ${formatNumber(weather.windSpeedAtSurfaceTile(tile), 1)} m/s\n\n" +
             "Last water budget · ${SimulationDisplayText.duration(weather.updateSeconds, YEAR_SECONDS)}\n" +
             "Precipitation   ${formatNumber(weather.precipitationBudgetAtSurfaceTile(tile), 1)} mm\n" +
+            "Land evaporation   ${formatNumber(weather.evapotranspirationAtSurfaceTile(tile), 1)} mm\n" +
             "Drainage   ${formatNumber(weather.drainageAtSurfaceTile(tile), 1)} mm\n" +
             "Surface runoff   ${formatNumber(weather.overflowAtSurfaceTile(tile), 1)} mm\n" +
             "Soil water   ${formatNumber(weather.soilWaterAtSurfaceTile(tile), 1)} mm\n\n" +

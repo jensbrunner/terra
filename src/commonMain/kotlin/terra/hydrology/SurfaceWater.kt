@@ -33,6 +33,7 @@ internal class SurfaceWater(
     private var publishedRevision = -1L
     private var published: SurfaceWaterSnapshot? = null
     private val wet = BooleanArray(count)
+    private val lakeLevel = DoubleArray(basins.size)
 
     init {
         for (lake in topology.lakeCandidates) for (tile in lake.tileIndices) lakeIds[tile] = lake.id
@@ -78,6 +79,7 @@ internal class SurfaceWater(
     }
 
     fun isLakeWet(tile: Int) = wet[tile]
+    fun lakeDepthMetres(tile: Int) = if (wet[tile]) lakeLevel[lakeIds[tile]] - topology.terrainElevation[tile] else 0.0
     /** Adds a volume measured in mm over mean-area tiles. */
     fun receiveLakeRain(tile: Int, amount: Double) { basins[lakeIds[tile]].water += amount }
     fun receiveLakeRainDepth(tile: Int, amountMm: Double) {
@@ -149,7 +151,33 @@ internal class SurfaceWater(
     private fun refreshLakes() {
         for (lake in basins) {
             val level = lake.level()
+            lakeLevel[lake.candidate.id] = level
             for (tile in lake.candidate.tileIndices) wet[tile] = topology.terrainElevation[tile] < level
+        }
+    }
+
+    fun remap(previous: SurfaceWater) {
+        for (tile in 0 until count) if (geography.land[tile]) {
+            groundwater[tile] = previous.groundwater[tile]
+            recharge[tile] = previous.recharge[tile]
+            runoff[tile] += previous.runoff[tile]
+            if (lakeIds[tile] < 0) channels[tile] = previous.channels[tile]
+            else runoff[tile] += previous.channels[tile]
+        }
+        // Reinject the old basin's water locally and route it over the new relief.
+        // Flooded footprints exchange their former land water with the ocean.
+        for (lake in previous.basins) {
+            if (lake.water <= 0) continue
+            val level = lake.level()
+            var remaining = lake.water
+            for (tile in lake.candidate.tileIndices) {
+                val volume = min(remaining, max(0.0, level - previous.topology.terrainElevation[tile]) *
+                    tileArea[tile] * MM_PER_ELEVATION)
+                if (geography.land[tile]) runoff[tile] += volume / tileArea[tile]
+                remaining -= volume
+            }
+            val outlet = lake.candidate.exitTileIndex
+            if (geography.land[outlet]) runoff[outlet] += remaining / tileArea[outlet]
         }
     }
 

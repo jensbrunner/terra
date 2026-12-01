@@ -117,7 +117,9 @@ class IcosphereSurface(val frequency: Int) {
     }
 
     internal fun unitPosition(tile: Int) = centers[tile]
-    internal fun edgeVertex(tile: Int, corner: Int) = vertices[corners[tile * 3 + corner]]
+    internal val vertexCount get() = vertices.size
+    internal fun vertexIndex(tile: Int, corner: Int) = corners[tile * 3 + corner]
+    internal fun edgeVertex(tile: Int, corner: Int) = vertices[vertexIndex(tile, corner)]
     fun coordinate(tile: Int) = centers[tile].coordinate()
     fun areaFraction(tile: Int) = areas[tile]
     fun neighborCount(tile: Int) = neighbors[tile].size
@@ -143,7 +145,11 @@ class IcosphereSurface(val frequency: Int) {
     internal fun sample(p: Vector3, tiles: IntArray, weights: DoubleArray): Int =
         locate(p.x, p.y, p.z, tiles, weights)
 
-    private fun locate(x: Double, y: Double, z: Double, tiles: IntArray?, weights: DoubleArray?): Int {
+    internal fun landscapePatch(x: Double, y: Double, z: Double, corners: DoubleArray): Int =
+        locate(x, y, z, null, null, corners)
+
+    private fun locate(x: Double, y: Double, z: Double, tiles: IntArray?, weights: DoubleArray?,
+                       patch: DoubleArray? = null): Int {
         var index = FACE_SEEDS[seedSlot(x, y, z)]
         var face = FACES[index]
         var wa = face.weightA.dot(x, y, z)
@@ -165,11 +171,17 @@ class IcosphereSurface(val frequency: Int) {
         val dv = v - row
         val down = column + row < frequency - 1 && du + dv > 1.0
         val tile = index * cellsPerFace + row * (2 * frequency - row) + 2 * column + if (down) 1 else 0
-        if (tiles == null || weights == null) return tile
+        if (tiles == null && patch == null) return tile
         val first = if (down) du + dv - 1 else 1 - du - dv
         val second = if (down) 1 - du else du
         val third = if (down) 1 - dv else dv
         val center = minOf(first, second, third).coerceAtLeast(0.0)
+        if (patch != null) {
+            patch[0] = (first - center).coerceAtLeast(0.0)
+            patch[1] = (second - center).coerceAtLeast(0.0)
+            patch[2] = (third - center).coerceAtLeast(0.0)
+        }
+        if (tiles == null || weights == null) return tile
         tiles[0] = tile
         weights[0] = 3 * center
         var used = 1

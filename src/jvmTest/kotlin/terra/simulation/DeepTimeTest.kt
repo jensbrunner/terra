@@ -11,7 +11,6 @@ import terra.climate.DAY_SECONDS
 import terra.climate.YEAR_SECONDS
 import terra.world.PlateBoundary
 import terra.world.PlanetScale
-import terra.world.Terrain
 import terra.world.TectonicState
 import terra.world.World
 import terra.world.WorldSnapshot
@@ -33,7 +32,8 @@ class DeepTimeTest {
         val request = WorldRequest(width = 72, height = 36, frequency = 10)
         val live = WorldSimulation(request)
         val initial = snapshot(live)
-        val initialCrust = live.checkpoint().tectonics
+        val initialCheckpoint = live.checkpoint()
+        val initialCrust = initialCheckpoint.tectonics
         val initialMass = mass(initialCrust, initial.world)
         val water = assertNotNull(initialCrust.oceanWaterCubicMetres)
         assertEquals(water, waterVolume(initial.world), water * 1e-10)
@@ -41,10 +41,14 @@ class DeepTimeTest {
         live.advance(1_021_500_000.0 * YEAR_SECONDS)
         live.advance(43 * DAY_SECONDS + 0.125, deepTime = false)
         val aged = snapshot(live)
-        val crust = live.checkpoint().tectonics
+        val agedCheckpoint = live.checkpoint()
+        val crust = agedCheckpoint.tectonics
+        assertEquals(initialCheckpoint.totalWaterCubicMetres, agedCheckpoint.totalWaterCubicMetres)
         val geology = assertNotNull(aged.tectonics)
         assertTrue(abs(geology.seaLevelMetres) > 1.0)
-        assertEquals(water, waterVolume(aged.world), water * 1e-10)
+        val ocean = assertNotNull(crust.oceanWaterCubicMetres)
+        assertEquals(ocean, waterVolume(aged.world), ocean * 1e-10)
+        assertTrue(ocean in water * 0.55..water * 1.01)
         assertEquals(PlanetTime(1_021_500_000L, 3_715_200_125L), aged.progress.time)
         assertEquals(initialMass, mass(crust, aged.world), initialMass * 1e-10)
         assertTrue(crust.nextPlateId > initialCrust.nextPlateId, "No plate lifecycle events")
@@ -56,7 +60,7 @@ class DeepTimeTest {
             if (aged.world.heightMetres(it) in 0.0..1000.0) aged.world.surface.areaFraction(it) else 0.0
         }
         val mountains = tiles.sumOf {
-            if (aged.world.terrainAtSurfaceTile(it) == Terrain.MOUNTAINS) aged.world.surface.areaFraction(it) else 0.0
+            if (aged.world.heightMetres(it) > 2800) aged.world.surface.areaFraction(it) else 0.0
         }
         assertTrue(lowlands > mountains, "Lowlands covered ${lowlands / land} of land and mountains covered ${mountains / land}")
         assertTrue(geology.sampledAreaFraction >= 0.93)
@@ -73,7 +77,7 @@ class DeepTimeTest {
             val file = WorldSaveFile(directory.resolve("world.terra"))
             file.write(live.checkpoint())
             val saved = file.read(1)
-            assertEquals(water, saved.tectonics.oceanWaterCubicMetres)
+            assertEquals(ocean, saved.tectonics.oceanWaterCubicMetres)
             val restored = WorldSimulation.restore(saved)
             assertEquals(request.frequency, restored.request.frequency)
             assertEquivalent(aged, snapshot(restored))

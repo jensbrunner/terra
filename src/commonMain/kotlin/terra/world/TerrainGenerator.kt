@@ -23,7 +23,7 @@ internal class TerrainGenerator(
         require(surface.tileCount > 0)
         require(settings.continentScale > 0 && settings.regionalScale > 0 && settings.detailScale > 0)
         require(settings.continentOctaves > 0 && settings.regionalOctaves > 0 && settings.detailOctaves > 0)
-        require(settings.baseElevation in 0.0..1.0 && settings.seaLevel in 0.0..1.0 && settings.mountainThreshold in 0.0..1.0)
+        require(settings.baseElevation in 0.0..1.0 && settings.seaLevel in 0.0..1.0)
         require(listOf(settings.continentScale, settings.regionalScale, settings.detailScale,
             settings.continentStrength, settings.regionalStrength, settings.detailStrength).all { it.isFinite() && it >= 0 })
         require(settings.noisePersistence in 0.0..1.0 && settings.noiseLacunarity.isFinite() && settings.noiseLacunarity >= 1.0)

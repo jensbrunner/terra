@@ -119,7 +119,7 @@ class AtlasScene : Scene() {
         settingsPanel = TerrainSettingsPanel(this, uiFont, terrainSettings, ::updateTerrainSettings) {
             helpPanel.visible = false
         }
-        settingsPanel.updateBiomeSummary(presentation?.world?.landBiomeSummary() ?: "Generating world…")
+        settingsPanel.updateCoverSummary(presentation?.world?.landCoverSummary() ?: "Generating world…")
         drawFrameTimeCounter()
         drawHelp()
         layoutWindow()
@@ -374,10 +374,10 @@ class AtlasScene : Scene() {
                     legendPanel.atlasText(uiFont, "Physical globe", 0.0, 0.0, 18.0)
                     val swatches = listOf(
                         "Open ocean" to LandscapeColors.deep, "Shelf waters" to LandscapeColors.shelf,
-                        "Plains" to LandscapeColors.grass, "Woodland" to LandscapeColors.forest,
-                        "Steppe" to LandscapeColors.steppe, "Desert" to LandscapeColors.sand,
-                        "Tundra" to LandscapeColors.tundra, "Mountains" to LandscapeColors.stone,
-                        "Lakes" to LandscapeColors.lake, "River tiles" to LandscapeColors.river
+                        "Grass cover" to LandscapeColors.grassland, "Tree cover" to LandscapeColors.forest,
+                        "Bare soil" to LandscapeColors.sand, "Rough ground" to LandscapeColors.stone,
+                        "Snow" to LandscapeColors.snow, "Ice" to LandscapeColors.ice,
+                        "Lakes" to LandscapeColors.lake, "Rivers" to LandscapeColors.river
                     )
                     swatches.forEachIndexed { i, (label, color) ->
                         val x = (i % 2) * 180.0
@@ -467,7 +467,7 @@ class AtlasScene : Scene() {
         simulation.updateControls(simulationSpeed, paused)
         selectedTile = null
         globeView?.selectTile(null)
-        settingsPanel.updateBiomeSummary("Rebuilding world…")
+        settingsPanel.updateCoverSummary("Rebuilding world…")
         updateSelectionInfo()
         updateSimulationStatus()
     }
@@ -490,7 +490,7 @@ class AtlasScene : Scene() {
             globe.showTileGrid(tileGrid)
         }
         globeView?.update(snapshot, showElevation, activeOverlays, geologyLayer)
-        if (changedWorld) settingsPanel.updateBiomeSummary(snapshot.world.landBiomeSummary())
+        if (changedWorld) settingsPanel.updateCoverSummary(snapshot.world.landCoverSummary())
         updateSelectionInfo()
     }
 

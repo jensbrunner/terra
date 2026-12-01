@@ -48,7 +48,8 @@ internal class Tectonics(
     private val vertical = DoubleArray(count)
     private val uplift = DoubleArray(count)
     private lateinit var mechanics: List<PlateMechanics>
-    private val oceanWaterCubicMetres: Double
+    var oceanWaterCubicMetres: Double
+        private set
     private var seaLevelMetres = 0.0
 
     init {
@@ -644,7 +645,8 @@ internal class Tectonics(
     }
 
     /** Publish elevations relative to a single ocean surface across all low basins. */
-    fun heights(): DoubleArray {
+    fun heights(oceanVolume: Double = oceanWaterCubicMetres): DoubleArray {
+        oceanWaterCubicMetres = oceanVolume.coerceAtLeast(0.0)
         val heights = solidHeights()
         seaLevelMetres = waterSurface(heights)
         for (tile in heights.indices) heights[tile] -= seaLevelMetres
@@ -684,8 +686,8 @@ internal class Tectonics(
     }
 
     /** Route continental-derived rock to the first coastal cell or closed sediment trap. */
-    fun erode(runoffMmPerYear: DoubleArray, years: Long) {
-        val heights = heights()
+    fun erode(runoffMmPerYear: DoubleArray, years: Long, oceanVolume: Double) {
+        val heights = heights(oceanVolume)
         val topology = HydrologyTopology(heights, BooleanArray(count) { heights[it] < 0.0 }, surface)
         val discharge = DoubleArray(count) { runoffMmPerYear[it] * area[it] }
         val sediment = DoubleArray(count)

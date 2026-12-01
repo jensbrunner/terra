@@ -49,6 +49,7 @@ internal class WorldSimulation(val request: WorldRequest, checkpoint: WorldCheck
     private val world: World
     private var tectonicView: TectonicSnapshot
     private val climate: ClimateSimulation
+    private val totalWaterCubicMetres: Double
     private var published: WorldSnapshot
     var time = checkpoint?.time ?: PlanetTime()
         private set
@@ -68,6 +69,8 @@ internal class WorldSimulation(val request: WorldRequest, checkpoint: WorldCheck
         world = World(request.seed, request.width, request.height, request.terrain, surface, geography)
         tectonicView = tectonics.snapshot()
         climate = ClimateSimulation(world, checkpoint?.climate)
+        totalWaterCubicMetres = checkpoint?.totalWaterCubicMetres ?:
+            (tectonics.oceanWaterCubicMetres + climate.retainedWaterCubicMetres())
         climate.restoreTime(time)
         published = world.snapshot(request.generation)
     }
@@ -77,15 +80,21 @@ internal class WorldSimulation(val request: WorldRequest, checkpoint: WorldCheck
         require(target.years < Long.MAX_VALUE / WEATHER_STEPS_PER_YEAR - 1)
         while (tectonics.nextStepYear <= target.years) {
             val stepTime = PlanetTime(tectonics.nextStepYear)
-            if (!deepTime) climate.advanceTo(stepTime)
+            climate.advanceTo(stepTime, deepTime)
+            climate.evolveSlowClimate(stepYears.toDouble(), totalWaterCubicMetres)
             val erosionYears = tectonics.step()
+            val oceanWater = totalWaterCubicMetres - climate.retainedWaterCubicMetres()
             if (erosionYears > 0L) {
                 // Route the preceding geography's annual runoff over the newly displaced relief.
-                tectonics.erode(climate.representativeRunoff(), erosionYears)
+                tectonics.erode(climate.representativeRunoff(), erosionYears, oceanWater)
                 tectonics.refreshView()
             }
-            world.replaceGeography(tectonics.heights())
-            climate.geographyChanged(stepTime)
+            var heights = tectonics.heights(oceanWater)
+            while (climate.calveFloodedIce(heights)) {
+                heights = tectonics.heights(totalWaterCubicMetres - climate.retainedWaterCubicMetres())
+            }
+            world.replaceGeography(heights)
+            climate.geographyChanged(stepTime, stepYears.toDouble())
             tectonicView = tectonics.snapshot()
             time = stepTime
         }
@@ -94,13 +103,13 @@ internal class WorldSimulation(val request: WorldRequest, checkpoint: WorldCheck
     }
 
     fun snapshot(progress: SimulationProgress): WorldPresentationSnapshot {
-        if (published.biomeRevision != world.biomeRevision || published.geographyRevision != world.geographyRevision)
+        if (published.coverRevision != world.coverRevision || published.geographyRevision != world.geographyRevision)
             published = world.snapshot(request.generation)
         return WorldPresentationSnapshot(progress.copy(time = time), published, climate.snapshot(),
             climate.surfaceState.surfaceWater.snapshot(), tectonicView)
     }
 
-    fun checkpoint() = WorldCheckpoint(request, time, tectonics.checkpoint(), climate.checkpoint())
+    fun checkpoint() = WorldCheckpoint(request, time, tectonics.checkpoint(), climate.checkpoint(), totalWaterCubicMetres)
 
     companion object {
         fun restore(checkpoint: WorldCheckpoint) = WorldSimulation(checkpoint.request, checkpoint)

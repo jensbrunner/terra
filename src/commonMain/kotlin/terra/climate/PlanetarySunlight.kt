@@ -19,7 +19,6 @@ class PlanetarySunlight(
     private val unitX = DoubleArray(surface.tileCount)
     private val unitY = DoubleArray(surface.tileCount)
     private val unitZ = DoubleArray(surface.tileCount)
-    private val tiltSin = sin(23.44 * PI / 180.0)
     private var sinDeclination = 0.0
     private var cosDeclination = 1.0
     private var sinRotation = 0.0
@@ -41,7 +40,7 @@ class PlanetarySunlight(
     fun update(seconds: Double) {
         require(seconds.isFinite() && seconds >= 0)
         if (seconds == lastSeconds) return
-        sinDeclination = tiltSin * solarSeason(seconds)
+        sinDeclination = solarDeclinationSine(seconds)
         cosDeclination = sqrt(max(0.0, 1 - sinDeclination * sinDeclination))
         val rotation = 2 * PI * ((seconds / DAY_SECONDS) % 1.0)
         sinRotation = sin(rotation)
@@ -62,11 +61,7 @@ class PlanetarySunlight(
     /** Diurnal mean of the same cosine-zenith geometry; independent of longitude/rotation. */
     fun dailyMeanInputFactor(y: Int): Double {
         val latitude = PI / 2 - PI * (y + 0.5) / mapProjection.height
-        val a = sin(latitude) * sinDeclination
-        val b = cos(latitude) * cosDeclination
-        if (b <= 1e-15) return max(0.0, a)
-        val sunset = acos((-a / b).coerceIn(-1.0, 1.0))
-        return max(0.0, (sunset * a + b * sin(sunset)) / PI)
+        return dailyMeanSunlight(sin(latitude), cos(latitude), sinDeclination)
     }
 
     /** Smooth visual twilight around the horizon, independent of shortwave intensity. */
@@ -79,4 +74,15 @@ class PlanetarySunlight(
         return 0.65 * (1 - daylight * daylight * (3 - 2 * daylight))
     }
 
+}
+
+
+internal fun solarDeclinationSine(seconds: Double) = sin(23.44 * PI / 180.0) * solarSeason(seconds)
+
+internal fun dailyMeanSunlight(sinLatitude: Double, cosLatitude: Double, declinationSine: Double): Double {
+    val a = sinLatitude * declinationSine
+    val b = cosLatitude * sqrt(max(0.0, 1 - declinationSine * declinationSine))
+    if (b <= 1e-15) return max(0.0, a)
+    val sunset = acos((-a / b).coerceIn(-1.0, 1.0))
+    return max(0.0, (sunset * a + b * sin(sunset)) / PI)
 }
