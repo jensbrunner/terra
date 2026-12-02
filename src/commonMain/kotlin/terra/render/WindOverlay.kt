@@ -73,18 +73,20 @@ internal class GlobeWindView(private val surface: IcosphereSurface) {
 
     private var lastCamera: GlobeProjection? = null
     private var lastViewport: GlobeViewport? = null
+    private var lastFlight: PlanetCamera? = null
     private var lastWeather: EnvironmentSnapshot? = null
 
-    fun point(camera: GlobeProjection, viewport: GlobeViewport, weather: EnvironmentSnapshot) {
+    fun point(camera: GlobeProjection, viewport: GlobeViewport, weather: EnvironmentSnapshot, flight: PlanetCamera?) {
         val previous = lastViewport
-        if (camera === lastCamera && weather === lastWeather && previous?.radius == viewport.radius &&
+        if (camera === lastCamera && weather === lastWeather && flight === lastFlight && previous?.radius == viewport.radius &&
             previous.viewWidth == viewport.viewWidth && previous.viewHeight == viewport.viewHeight) return
+        lastFlight = flight
         lastCamera = camera
         lastViewport = viewport
         lastWeather = weather
         val centreX = viewport.viewWidth * 0.5
         val centreY = viewport.viewHeight * 0.5
-        val spacing = 35
+        val spacing = if (flight == null) 35 else (77 - 42 * smoothRange(70.0, 450.0, flight.altitude)).toInt()
         val samples = IntArray(IcosphereSurface.MAX_SAMPLES)
         val weights = DoubleArray(IcosphereSurface.MAX_SAMPLES)
         view.updateShape {
@@ -92,8 +94,8 @@ internal class GlobeWindView(private val surface: IcosphereSurface) {
                 for (x in spacing / 2 until viewport.viewWidth.toInt() step spacing) {
                     val sx = (x - centreX) / viewport.radius
                     val sy = (y - centreY) / viewport.radius
-                    if (hypot(sx, sy) > 1 - 10 / viewport.radius) continue
-                    val point = camera.pointAt(sx, sy) ?: continue
+                    val point = (if (flight != null) flight.pointAt(x.toDouble(), y.toDouble())
+                    else if (hypot(sx, sy) < 1 - 10 / viewport.radius) camera.pointAt(sx, sy) else null) ?: continue
                     val count = surface.sample(point, samples, weights)
                     var velocity = Vector3(0.0, 0.0, 0.0)
                     for (i in 0 until count) {
@@ -106,7 +108,7 @@ internal class GlobeWindView(private val surface: IcosphereSurface) {
                             east.cross(p) * weather.windSouthAtSurfaceTile(tile)) * weights[i]
                     }
                     val tangent = velocity - point * velocity.dot(point)
-                    val projected = camera.project(tangent)
+                    val projected = flight?.projectDirection(point, tangent) ?: camera.project(tangent)
                     WindGlyph.draw(this, x.toDouble(), y.toDouble(), projected.x, projected.y, tangent.length(), scale = 1.8)
                 }
             }

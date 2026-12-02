@@ -34,7 +34,7 @@ internal fun landscapeColor(world: WorldSnapshot, water: SurfaceWaterSnapshot, w
     return landMaterial(world.treeCoverAtSurfaceTile(tile).toFloat(), world.grassCoverAtSurfaceTile(tile).toFloat(),
         weather.soilMoistureAtSurfaceTile(tile).coerceIn(0.0, 1.0).toFloat(),
         weather.normals.warmestSeasonC(tile).toFloat(), snowCoverFraction(weather.snowWaterAtSurfaceTile(tile)).toFloat(),
-        weather.landIceFractionAtSurfaceTile(tile).toFloat(), slope = 0f, relief = 0f)
+        weather.landIceFractionAtSurfaceTile(tile).toFloat(), relief = 0f)
 }
 
 private fun blend(from: RGBA, to: RGBA, fraction: Double): RGBA = RGBA(
@@ -43,10 +43,10 @@ private fun blend(from: RGBA, to: RGBA, fraction: Double): RGBA = RGBA(
     (from.b + (to.b - from.b) * fraction).roundToInt(), 255
 )
 
-/** Cover and hillshade are evaluated after reconstruction, so climate transitions stay continuous. */
+/** Cover is evaluated after reconstruction, so climate transitions stay continuous. */
 internal fun landMaterial(
     treeCover: Float, grassCover: Float, moisture: Float, warmSeason: Float,
-    snowCover: Float, groundedIce: Float, slope: Float, relief: Float
+    snowCover: Float, groundedIce: Float, relief: Float
 ): RGBA = with(LandscapeColors) {
     val exposure = (1 - groundedIce).coerceAtLeast(0.0001f)
     val trees = (treeCover / exposure).coerceIn(0f, 1f)
@@ -55,14 +55,13 @@ internal fun landMaterial(
     val wet = (moisture * 1.35f).coerceIn(0f, 1f)
     val rock = (relief * 49f).coerceIn(0f, 1f)
     val warm = ((warmSeason - 4f) / 19f).coerceIn(0f, 1f)
-    val light = (1f + slope * 25f).coerceIn(0.59f, 1.31f)
     val snowAmount = snowCover * (1f - trees * 0.58f)
     fun channel(sand: Int, soil: Int, rockColor: Int, coldGrass: Int, warmGrass: Int, wood: Int, white: Int, glacier: Int): Int {
         val ground = sand + (soil - sand) * wet
         val grassColor = coldGrass + (warmGrass - coldGrass) * warm
         val base = (ground + (rockColor - ground) * rock) * bare + grassColor * grass + wood * trees
         val snowy = base + (white - base) * snowAmount
-        return ((snowy + (glacier - snowy) * groundedIce) * light).roundToInt().coerceIn(0, 255)
+        return (snowy + (glacier - snowy) * groundedIce).roundToInt().coerceIn(0, 255)
     }
     RGBA(channel(sand.r, earth.r, stone.r, tundra.r, grassland.r, forest.r, snow.r, ice.r),
         channel(sand.g, earth.g, stone.g, tundra.g, grassland.g, forest.g, snow.g, ice.g),

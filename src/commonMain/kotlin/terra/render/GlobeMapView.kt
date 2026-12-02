@@ -13,6 +13,8 @@ import kotlinx.coroutines.withContext
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.IcosphereSurface
 import terra.world.PlanetScale
+import terra.world.Vector3
+import terra.world.coordinate
 import kotlin.math.*
 
 private const val HOME_LONGITUDE = 0.72
@@ -23,6 +25,7 @@ internal class GlobeMapView(
     parent: Container, private val surface: IcosphereSurface, private val scope: CoroutineScope,
     private val onFirstFrame: () -> Unit
 ) {
+    private val planet = PlanetSurfaceView(surface).also { parent.addChild(it); it.visible = false }
     private val globe = GlobeSurfaceView(surface).also { parent.addChild(it); it.visible = false }
     private val raster = GlobeRaster(surface)
     private val fields by lazy { GlobeFields(surface) }
@@ -51,10 +54,14 @@ internal class GlobeMapView(
         }
     }
 
-    private data class Atlas(val request: FieldRequest, val bitmap: Bitmap32)
+    private sealed class Atlas(val request: FieldRequest) {
+        class Planet(request: FieldRequest, val fields: PhysicalGlobeFields) : Atlas(request)
+        class Map(request: FieldRequest, val bitmap: Bitmap32) : Atlas(request)
+    }
     private data class Frame(
         val fields: FieldRequest, val camera: GlobeProjection, val viewport: GlobeViewport,
-        val selection: Int?, val grid: Boolean, val wind: Boolean
+        val selection: Int?, val grid: Boolean, val wind: Boolean, val range: Double, val tilt: Double, val heading: Double,
+        val flight: PlanetCamera? = null
     )
 
     private var pending: Frame? = null
@@ -62,9 +69,9 @@ internal class GlobeMapView(
     private var displayed: Frame? = null
     val hasFrame get() = displayed != null
     private var renderJob: Job? = null
-    private var physicalAtlas: Atlas? = null
-    private var analyticalAtlas: Atlas? = null
-    private var onGlobe: Atlas? = null
+    private var physicalAtlas: Atlas.Planet? = null
+    private var analyticalAtlas: Atlas.Map? = null
+    private var onGlobe: Atlas.Map? = null
     private var presentation: WorldPresentationSnapshot? = null
     private var layer: GlobeLayer = GlobeLayer.Physical
     private var wind = false
@@ -77,6 +84,12 @@ internal class GlobeMapView(
     private var pixelsPerUnit = 1.0
     private var interacting = false
     private var zoom = 1.0
+    private var range = PlanetCamera.homeRange
+    private var tilt = 0.0
+    private var heading = 0.0
+    private var desiredRange = range
+    private data class ZoomAnchor(val point: Vector3, val x: Double, val y: Double)
+    private var zoomAnchor: ZoomAnchor? = null
     private var longitude = HOME_LONGITUDE
     private var latitude = HOME_LATITUDE
     private var camera = GlobeProjection(longitude, latitude)
@@ -121,6 +134,9 @@ internal class GlobeMapView(
 
     fun home() {
         zoom = 1.0
+        setRange(PlanetCamera.homeRange)
+        tilt = 0.0
+        heading = 0.0
         longitude = HOME_LONGITUDE
         latitude = HOME_LATITUDE
         updateCamera()
@@ -132,19 +148,60 @@ internal class GlobeMapView(
         longitude = coordinate.longitudeRadians
         latitude = coordinate.latitudeRadians
         zoom = maxOf(zoom, 3.2)
+        setRange(minOf(range, 710.0))
+        tilt = 0.0
+        heading = 0.0
         updateCamera()
+        render()
+    }
+
+    fun lookAround(tiltDegrees: Double, headingDegrees: Double = 0.0) {
+        if (!physicalView) return
+        zoomAnchor = null
+        tilt = (tilt + tiltDegrees * PI / 180).coerceIn(0.0, 78 * PI / 180)
+        heading = (heading + headingDegrees * PI / 180) % (2 * PI)
+        render()
+    }
+
+    fun level() {
+        if (tilt == 0.0 && heading == 0.0) return
+        zoomAnchor = null
+        tilt = 0.0
+        heading = 0.0
         render()
     }
 
     fun rotateBy(dx: Double, dy: Double) {
         if (dx == 0.0 && dy == 0.0) return
-        longitude = (longitude - dx * 0.006 / zoom) % (2 * PI)
-        latitude = (latitude + dy * 0.006 / zoom).coerceIn(-PI / 2, PI / 2)
-        updateCamera()
+        if (physicalView) {
+            zoomAnchor = null
+            val pose = displayed?.flight
+            val correction = if (pose != null) {
+                val from = pose.pointAt(pose.width / 2, pose.height / 2)
+                val to = pose.pointAt(pose.width / 2 - dx, pose.height / 2 - dy)
+                if (from != null && to != null) from.cross(to).cross(camera.forward) else null
+            } else null
+            val scale = minOf(0.008, range / (PlanetCamera.focalLength(viewportWidth, viewportHeight)
+                .coerceAtLeast(1.0) * PLANET_RADIUS_KM))
+            val fallback = camera.right * (-dx * scale) + camera.up * (dy * scale)
+            target((camera.forward + (correction ?: fallback)).normalized())
+        } else {
+            longitude = (longitude - dx * 0.006 / zoom) % (2 * PI)
+            latitude = (latitude + dy * 0.006 / zoom).coerceIn(-PI / 2, PI / 2)
+            updateCamera()
+        }
         render()
     }
 
     fun zoomBy(factor: Double, screenX: Double, screenY: Double) {
+        if (physicalView) {
+            val next = (desiredRange / factor).coerceIn(FLIGHT_CLEARANCE_KM, PlanetCamera.homeRange * 2.8)
+            if (next == desiredRange) return
+            if (zoomAnchor?.let { abs(it.x - screenX) < 2 && abs(it.y - screenY) < 2 } != true)
+                zoomAnchor = displayed?.flight?.pointAt(screenX, screenY)?.let { ZoomAnchor(it, screenX, screenY) }
+            desiredRange = next
+            return
+        }
         val next = (zoom * factor).coerceIn(0.45, 8.0)
         if (next == zoom) return
         val frame = displayed
@@ -172,33 +229,79 @@ internal class GlobeMapView(
         render()
     }
 
+    fun advanceCamera(seconds: Double) {
+        if (!physicalView || range == desiredRange) return
+        val delta = ln(desiredRange / range)
+        range = if (abs(delta) <= 0.002) desiredRange else range * exp(delta * (1 - exp(-17 * seconds)))
+        val anchor = zoomAnchor
+        val atlas = physicalAtlas
+        if (anchor != null && atlas != null) {
+            // Correct the geographic target against the displayed terrain during the descent.
+            for (iteration in 0..1) {
+                val pose = PlanetCamera(camera, viewportWidth, viewportHeight, range, tilt, atlas.fields, heading)
+                val hit = pose.pointAt(anchor.x, anchor.y) ?: break
+                val correction = hit.cross(anchor.point).cross(camera.forward)
+                if (correction.length() < 1e-9) break
+                target((camera.forward + correction).normalized())
+            }
+        }
+        if (range == desiredRange) zoomAnchor = null
+        render()
+    }
+
+    private fun setRange(value: Double) {
+        range = value
+        desiredRange = value
+        zoomAnchor = null
+    }
+
     fun setInteracting(value: Boolean) {
         if (interacting == value) return
         interacting = value
-        if (needsExactRaster) render()
+        if (needsExactRaster || physicalView) render()
     }
 
     fun tileAt(screenX: Double, screenY: Double): Int? {
         val frame = displayed ?: return null
         if (frame.fields.snapshot.progress.generation != presentation?.progress?.generation) return null
-        val point = frame.viewport.pointAt(frame.camera, screenX, screenY) ?: return null
+        val point = (if (frame.flight != null) frame.flight.pointAt(screenX, screenY)
+            else frame.viewport.pointAt(frame.camera, screenX, screenY)) ?: return null
         return surface.tileAtVector(point.x, point.y, point.z)
     }
 
     fun scaleAtCenterKm(screenWidth: Double): Double? {
-        val view = displayed?.viewport ?: return null
+        val frame = displayed ?: return null
+        val flight = frame.flight
+        if (flight != null) {
+            val y = flight.height / 2
+            val a = flight.pointAt((flight.width - screenWidth) / 2, y) ?: return null
+            val b = flight.pointAt((flight.width + screenWidth) / 2, y) ?: return null
+            return atan2(a.cross(b).length(), a.dot(b)) * PLANET_RADIUS_KM
+        }
+        val view = frame.viewport
         return 2 * asin((screenWidth / (2 * view.radius)).coerceAtMost(1.0)) * PlanetScale.RADIUS_METRES / 1000
     }
+
+    val clearanceKm get() = displayed?.flight?.clearance
 
     fun close() {
         pending = null
         renderJob?.cancel()
+        planet.removeFromParent()
         globe.removeFromParent()
         image.removeFromParent()
         windView.view.removeFromParent()
     }
 
+    private val physicalView get() = !tileGrid && layer == GlobeLayer.Physical
     private val needsExactRaster get() = tileGrid || layer is GlobeLayer.Geology
+
+    private fun target(point: Vector3) {
+        val coordinate = point.coordinate()
+        longitude = coordinate.longitudeRadians
+        latitude = coordinate.latitudeRadians
+        updateCamera()
+    }
 
     private fun updateCamera() {
         camera = GlobeProjection(longitude, latitude)
@@ -208,7 +311,7 @@ internal class GlobeMapView(
         val snapshot = presentation ?: return null
         if (viewportWidth <= 0 || viewportHeight <= 0) return null
         val viewport = GlobeViewport.fit(viewportWidth, viewportHeight, zoom, pixelsPerUnit, interacting)
-        return Frame(FieldRequest(layer, snapshot), camera, viewport, selection, tileGrid, wind)
+        return Frame(FieldRequest(layer, snapshot), camera, viewport, selection, tileGrid, wind, range, tilt, heading)
     }
 
     private fun render() {
@@ -221,11 +324,6 @@ internal class GlobeMapView(
                     pending = null
                     return
                 }
-            } else if (globe.visible) {
-                // Keep the last coherent atlas responsive while the requested layer is being prepared.
-                pointGlobe(frame)
-                updateWind(frame)
-                displayed = displayed?.copy(camera = frame.camera, viewport = frame.viewport)
             }
             if (active?.let { !it.grid && it.fields.matches(frame.fields) } == true) {
                 pending = null
@@ -245,13 +343,15 @@ internal class GlobeMapView(
                         presentation?.progress?.generation == request.fields.snapshot.progress.generation)
                         publishExact(source, request)
                 } else {
-                    val bitmap = withContext(Dispatchers.Default) {
+                    val atlas = withContext(Dispatchers.Default) {
                         val field = request.fields
-                        if (field.layer == GlobeLayer.Physical) fields.physical(field.snapshot)
-                        else fields.analytical(field.snapshot, field.layer)
+                        if (field.layer == GlobeLayer.Physical) Atlas.Planet(field, fields.physical(field.snapshot))
+                        else Atlas.Map(field, fields.analytical(field.snapshot, field.layer))
                     }
-                    val atlas = Atlas(request.fields, bitmap)
-                    if (atlas.request.layer == GlobeLayer.Physical) physicalAtlas = atlas else analyticalAtlas = atlas
+                    when (atlas) {
+                        is Atlas.Planet -> physicalAtlas = atlas
+                        is Atlas.Map -> analyticalAtlas = atlas
+                    }
                     if (!needsExactRaster && layer == request.fields.layer &&
                         presentation?.progress?.generation == request.fields.snapshot.progress.generation)
                         currentFrame()?.let { publishAtlas(atlas, it) }
@@ -261,28 +361,35 @@ internal class GlobeMapView(
         }
     }
 
-    private fun pointGlobe(frame: Frame) {
-        val snapshot = frame.fields.snapshot
-        globe.point(frame.camera, frame.viewport, frame.selection,
-            clouds && !snapshot.progress.deepTime,
-            if (solar && !snapshot.progress.deepTime) snapshot.weather.sunDirection() else null)
-    }
-
     private fun publishAtlas(atlas: Atlas, frame: Frame) {
-        if (onGlobe !== atlas) {
-            globe.present(atlas.bitmap, atlas.request.layer == GlobeLayer.Physical)
-            onGlobe = atlas
+        val snapshot = if (atlas.request.matches(frame.fields)) frame.fields.snapshot else atlas.request.snapshot
+        val flight = when (atlas) {
+            is Atlas.Planet -> PlanetCamera(frame.camera, frame.viewport.viewWidth, frame.viewport.viewHeight,
+                frame.range, frame.tilt, atlas.fields, frame.heading).also { pose ->
+                planet.present(atlas.fields, pose, frame.selection, clouds && !snapshot.progress.deepTime,
+                    if (solar && !snapshot.progress.deepTime) snapshot.weather.sunDirection() else null,
+                    pixelsPerUnit, interacting || range != desiredRange)
+            }
+            is Atlas.Map -> {
+                if (onGlobe !== atlas) {
+                    globe.present(atlas.bitmap)
+                    onGlobe = atlas
+                }
+                globe.point(frame.camera, frame.viewport, frame.selection)
+                null
+            }
         }
-        pointGlobe(frame)
-        globe.visible = true
+        planet.visible = flight != null
+        globe.visible = flight == null
         image.visible = false
-        updateWind(frame)
-        showFrame(frame.copy(fields = atlas.request))
+        val published = frame.copy(fields = FieldRequest(atlas.request.layer, snapshot), flight = flight)
+        updateWind(published)
+        showFrame(published)
     }
 
     private fun updateWind(frame: Frame) {
         windView.view.visible = frame.wind
-        if (frame.wind) windView.point(frame.camera, frame.viewport, frame.fields.snapshot.weather)
+        if (frame.wind) windView.point(frame.camera, frame.viewport, frame.fields.snapshot.weather, frame.flight)
     }
 
     private fun drawExact(frame: Frame): Bitmap32 {
@@ -305,6 +412,7 @@ internal class GlobeMapView(
         image.visible = true
         image.invalidateRender()
         globe.visible = false
+        planet.visible = false
         updateWind(frame)
         showFrame(frame)
     }

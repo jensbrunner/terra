@@ -157,6 +157,9 @@ class AtlasScene : Scene() {
             justDown(Key.HOME) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) homeView() }
             justDown(Key.H) { toggleHelp() }
             justDown(Key.ESCAPE) { helpPanel.visible = false; settingsPanel.closeMenus() }
+            justDown(Key.UP) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) globeView?.lookAround(8.0) }
+            justDown(Key.DOWN) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) globeView?.lookAround(-8.0) }
+            justDown(Key.N) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) globeView?.level() }
             justDown(Key.LEFT) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) cycleSpeed(-1) }
             justDown(Key.RIGHT) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) cycleSpeed(1) }
         }
@@ -167,6 +170,7 @@ class AtlasScene : Scene() {
             val realSeconds = (frameTime - previousFrameTime).inWholeNanoseconds / 1e9
             previousFrameTime = frameTime
             updateFrameTimeCounter(realSeconds)
+            globeView?.advanceCamera(realSeconds)
             fileStatusSeconds = (fileStatusSeconds - realSeconds).coerceAtLeast(0.0)
             updateWorldFileStatus()
             val snapshot = simulation.latestSnapshot()
@@ -211,7 +215,11 @@ class AtlasScene : Scene() {
                 globeView?.setInteracting(true)
             }
             if (draggedMap) {
-                globeView?.rotateBy(offset.x - previousDragX, offset.y - previousDragY)
+                val dx = offset.x - previousDragX
+                val dy = offset.y - previousDragY
+                if (baseLayer == GlobeLayer.Physical && !tileGrid && input.keys[Key.SHIFT])
+                    globeView?.lookAround(dy * 0.19, dx * 0.24)
+                else globeView?.rotateBy(dx, dy)
                 previousDragX = offset.x
                 previousDragY = offset.y
                 if (drag.end) globeView?.setInteracting(false)
@@ -297,14 +305,18 @@ class AtlasScene : Scene() {
 
     private fun updateSimulationStatus() {
         val snapshot = presentation
-        globeView?.scaleAtCenterKm(84.0)?.let { kilometres ->
+        val clearance = globeView?.clearanceKm
+        val scale = globeView?.scaleAtCenterKm(84.0)
+        if (clearance != null || scale != null) {
             val lighting = when {
                 baseLayer != GlobeLayer.Physical || tileGrid -> ""
                 snapshot?.progress?.deepTime == true && (cloudOverlay || solarLighting) -> " · Atlas light in deep time"
                 solarLighting && !liveSunlight -> " · Pause or slow down for sunlight"
                 else -> ""
             }
-            mapHint.text = "${formatNumber(kilometres, 0)} km / 84 px at center$lighting"
+            val footprint = scale?.let { "${formatNumber(it, if (it < 10) 1 else 0)} km / 84 px at center" }
+            val altitude = clearance?.let { "${formatNumber(it, if (it < 100) 1 else 0)} km above surface" }
+            mapHint.text = listOfNotNull(footprint, altitude).joinToString(" · ") + lighting
         }
         when {
             simulation.failure != null -> {
@@ -449,11 +461,11 @@ class AtlasScene : Scene() {
                 atlasText(uiFont, "Explore your world", 28.0, 28.0, 30.0)
                 AtlasButton(this, uiFont, "Close", 836.0, 24.0, 96.0) { helpPanel.visible = false }
                 atlasText(uiFont, "NAVIGATE", 28.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Zoom the globe\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Exact simulation cells\nTab                 Expand globe or show panels\nC / L               Clouds / sunlight\nEsc                  Close panels", 28.0, 148.0, 18.0)
+                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Descend / climb\nShift + drag    Change flight direction and tilt\nUp / Down      Tilt the camera\nN                     North-up and straight down\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Exact simulation cells\nTab                 Expand globe or show panels\nC / L               Clouds / sunlight\nEsc                  Close panels", 28.0, 148.0, 18.0)
                 atlasText(uiFont, "CLIMATE & LANDSCAPE", 492.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nUse Zoom to tile for a closer view.", 492.0, 148.0, 18.0)
-                solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 492.0)
-                atlasText(uiFont, "Landform edits rebuild the world.", 28.0, 520.0, 18.0, muted = true)
+                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nUse Zoom to tile for a closer view.\n\nAerial terrain adds inferred detail. Tile details\nshow the simulated values.", 492.0, 148.0, 18.0)
+                solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 548.0)
+                atlasText(uiFont, "Landform edits rebuild the world.", 28.0, 569.0, 18.0, muted = true)
                 lateinit var diagnostics: AtlasButton
                 diagnostics = AtlasButton(this, uiFont, "Frame time", 692.0, 648.0, 240.0, 44.0) {
                     frameTimeLabel.visible = !frameTimeLabel.visible

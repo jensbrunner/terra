@@ -201,8 +201,7 @@ internal class SurfaceWater(
 
     fun snapshot(): SurfaceWaterSnapshot {
         if (published == null || revision != publishedRevision) {
-            published = SurfaceWaterSnapshot(geography, wet.copyOf(), discharge.copyOf(),
-                revision)
+            published = SurfaceWaterSnapshot(geography, wet.copyOf(), discharge.copyOf(), lakeLevel.copyOf(), revision)
             publishedRevision = revision
         }
         return published!!
@@ -265,7 +264,7 @@ internal class SurfaceWaterGeography(
 
 class SurfaceWaterSnapshot internal constructor(
     private val geography: SurfaceWaterGeography, private val wet: BooleanArray,
-    private val discharge: DoubleArray, val revision: Long
+    private val discharge: DoubleArray, private val lakeLevels: DoubleArray, val revision: Long
 ) {
     val width get() = geography.width
     val height get() = geography.height
@@ -277,6 +276,7 @@ class SurfaceWaterSnapshot internal constructor(
     internal fun isLakeSurfaceTileWet(tile: Int) = wet[tile]
     internal fun isLakeSurfaceTileCandidate(tile: Int) = geography.lakeIds[tile] >= 0
     internal fun lakeIdAtSurfaceTile(tile: Int) = geography.lakeIds[tile]
+    internal fun lakeLevelMetresAtSurfaceTile(tile: Int) = lakeLevels.getOrNull(geography.lakeIds[tile])
     internal fun upstreamLandSurfaceTileCount(tile: Int) = geography.upstream[tile]
     internal fun dischargeSurfaceTileMmTilesPerDay(tile: Int) = discharge[tile] * 86400.0
     fun contributingAreaSquareKilometres(tile: Int) =

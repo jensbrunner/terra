@@ -17,7 +17,7 @@ class GlobeFieldsTest {
         val snapshot = simulation.snapshot(SimulationProgress(0, 0.0, 0.0, 0.0, true, 0.0, false))
         val surface = snapshot.world.surface
         val fields = GlobeFields(surface)
-        val atlas = fields.physical(snapshot)
+        val atlas = fields.physical(snapshot).terrain
 
         for (row in 0 until atlas.height) {
             val offset = row * atlas.width
@@ -34,7 +34,7 @@ class GlobeFieldsTest {
                 )
                 val count = surface.sample(coordinate.unitVector(), tiles, weights)
                 val metres = (0 until count).sumOf { snapshot.world.heightMetres(tiles[it]) * weights[it] }
-                val texel = RGBA(atlas.ints[(fields.rows + row) * atlas.width + column + 1])
+                val texel = RGBA(atlas.ints[row * atlas.width + column + 1])
                 val decodedMetres = ((texel.r shl 8) + texel.g - 32768) / 2.0
                 assertEquals(metres, decodedMetres, 22.0)
             }
