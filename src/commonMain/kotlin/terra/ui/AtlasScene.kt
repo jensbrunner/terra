@@ -154,6 +154,11 @@ class AtlasScene : Scene() {
             justDown(Key.TAB) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleViewingMode() }
             justDown(Key.M) { showHelp() }
             justDown(Key.SPACE) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) togglePause() }
+            justDown(Key.F) {
+                if (!helpPanel.visible && !settingsPanel.hasOpenMenu())
+                    scenicView(coast = views.input.keys[Key.SHIFT])
+            }
+            justDown(Key.V) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) scenicView(satellite = true) }
             justDown(Key.HOME) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) homeView() }
             justDown(Key.H) { toggleHelp() }
             justDown(Key.ESCAPE) { helpPanel.visible = false; settingsPanel.closeMenus() }
@@ -240,7 +245,7 @@ class AtlasScene : Scene() {
         val top = 96.0
         val bodyHeight = (height - top - 58).coerceAtLeast(360.0)
         headerBackground.width = width - 40
-        headerActions.xy(width - 661, 24.0)
+        headerActions.xy(width - 754, 24.0)
         layerPanel.xy(width - 420, top)
         sidebarBackground.height = bodyHeight
         legendPanel.xy(width - 400, top + 480)
@@ -461,11 +466,11 @@ class AtlasScene : Scene() {
                 atlasText(uiFont, "Explore your world", 28.0, 28.0, 30.0)
                 AtlasButton(this, uiFont, "Close", 836.0, 24.0, 96.0) { helpPanel.visible = false }
                 atlasText(uiFont, "NAVIGATE", 28.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Descend / climb\nShift + drag    Change flight direction and tilt\nUp / Down      Tilt the camera\nN                     North-up and straight down\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Exact simulation cells\nTab                 Expand globe or show panels\nC / L               Clouds / sunlight\nEsc                  Close panels", 28.0, 148.0, 18.0)
+                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Descend / climb\nShift + drag    Change flight direction and tilt\nUp / Down      Tilt the camera\nN                     North-up and straight down\nF / Shift + F    Mountain / coastal flyover\nV                     Satellite view\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Exact simulation cells\nTab                 Expand globe or show panels\nC / L               Clouds / sunlight\nEsc                  Close panels", 28.0, 148.0, 18.0)
                 atlasText(uiFont, "CLIMATE & LANDSCAPE", 492.0, 106.0, 17.0, muted = true)
                 atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nUse Zoom to tile for a closer view.\n\nAerial terrain adds inferred detail. Tile details\nshow the simulated values.", 492.0, 148.0, 18.0)
-                solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 548.0)
-                atlasText(uiFont, "Landform edits rebuild the world.", 28.0, 569.0, 18.0, muted = true)
+                solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 598.0)
+                atlasText(uiFont, "Landform edits rebuild the world.", 28.0, 616.0, 18.0, muted = true)
                 lateinit var diagnostics: AtlasButton
                 diagnostics = AtlasButton(this, uiFont, "Frame time", 692.0, 648.0, 240.0, 44.0) {
                     frameTimeLabel.visible = !frameTimeLabel.visible
@@ -543,6 +548,13 @@ class AtlasScene : Scene() {
         showSidebar(true)
         globeView?.selectTile(tile)
         updateSelectionInfo()
+    }
+
+    private fun scenicView(coast: Boolean = false, satellite: Boolean = false) {
+        val globe = globeView ?: return
+        if (!(if (coast) globe.coastalFlyover() else globe.mountainFlyover(satellite))) return
+        if (tileGrid) toggleTileGrid()
+        if (baseLayer != GlobeLayer.Physical) selectLayer(GlobeLayer.Physical)
     }
 
     private fun homeView() {
@@ -627,7 +639,8 @@ class AtlasScene : Scene() {
             AtlasButton(this, uiFont, "Home", 304.0, 5.0, 64.0, 36.0) { homeView() }
             AtlasButton(this, uiFont, "Settings", 374.0, 5.0, 82.0, 36.0) { settingsPanel.toggle() }
             AtlasButton(this, uiFont, "Help", 462.0, 5.0, 55.0, 36.0) { toggleHelp() }
-            viewButton = AtlasButton(this, uiFont, "Expand globe", 523.0, 5.0, 110.0, 36.0) { toggleViewingMode() }
+            AtlasButton(this, uiFont, "Flyover", 523.0, 5.0, 86.0, 36.0) { scenicView() }
+            viewButton = AtlasButton(this, uiFont, "Expand globe", 616.0, 5.0, 110.0, 36.0) { toggleViewingMode() }
         }
         layerPanel = container {
             sidebarBackground = atlasCard(400.0, 768.0)

@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.IcosphereSurface
 import terra.world.PlanetScale
+import terra.world.PhysicalGeography
 import terra.world.Vector3
 import terra.world.coordinate
 import kotlin.math.*
@@ -60,7 +61,7 @@ internal class GlobeMapView(
     }
     private data class Frame(
         val fields: FieldRequest, val camera: GlobeProjection, val viewport: GlobeViewport,
-        val selection: Int?, val grid: Boolean, val wind: Boolean, val range: Double, val tilt: Double, val heading: Double,
+        val selection: Int?, val grid: Boolean, val wind: Boolean, val range: Double, val tilt: Double, val heading: Double, val lens: Double,
         val flight: PlanetCamera? = null
     )
 
@@ -87,9 +88,11 @@ internal class GlobeMapView(
     private var range = PlanetCamera.homeRange
     private var tilt = 0.0
     private var heading = 0.0
+    private var lens = 1.0
     private var desiredRange = range
     private data class ZoomAnchor(val point: Vector3, val x: Double, val y: Double)
     private var zoomAnchor: ZoomAnchor? = null
+    private var mountainSite: Pair<PhysicalGeography, MountainFlyover>? = null
     private var longitude = HOME_LONGITUDE
     private var latitude = HOME_LATITUDE
     private var camera = GlobeProjection(longitude, latitude)
@@ -137,8 +140,39 @@ internal class GlobeMapView(
         setRange(PlanetCamera.homeRange)
         tilt = 0.0
         heading = 0.0
+        lens = 1.0
         longitude = HOME_LONGITUDE
         latitude = HOME_LATITUDE
+        updateCamera()
+        render()
+    }
+
+    fun coastalFlyover(): Boolean {
+        val snapshot = presentation ?: return false
+        val view = CoastalFlyover.find(snapshot.world) ?: return false
+        showScenicView(ScenicView(view.projection, CoastalFlyover.ALTITUDE, CoastalFlyover.TILT, view.heading))
+        return true
+    }
+
+    fun mountainFlyover(satellite: Boolean): Boolean {
+        val snapshot = presentation ?: return false
+        val geography = snapshot.world.geography
+        val geometry = physicalAtlas?.takeIf { it.request.snapshot.world.geography === geography }?.fields
+        val view = mountainSite?.takeIf { it.first === geography }?.second
+            ?: MountainFlyover.find(snapshot, geometry) ?: return false
+        if (geometry != null) mountainSite = geography to view
+        showScenicView(if (satellite) view.satellite() else view.aircraft())
+        return true
+    }
+
+    private fun showScenicView(view: ScenicView) {
+        val coordinate = view.projection.forward.coordinate()
+        longitude = coordinate.longitudeRadians
+        latitude = coordinate.latitudeRadians
+        setRange(view.range)
+        tilt = view.tilt
+        heading = view.heading
+        lens = view.lens
         updateCamera()
         render()
     }
@@ -151,6 +185,7 @@ internal class GlobeMapView(
         setRange(minOf(range, 710.0))
         tilt = 0.0
         heading = 0.0
+        lens = 1.0
         updateCamera()
         render()
     }
@@ -158,7 +193,7 @@ internal class GlobeMapView(
     fun lookAround(tiltDegrees: Double, headingDegrees: Double = 0.0) {
         if (!physicalView) return
         zoomAnchor = null
-        tilt = (tilt + tiltDegrees * PI / 180).coerceIn(0.0, 78 * PI / 180)
+        tilt = (tilt + tiltDegrees * PI / 180).coerceIn(0.0, 85 * PI / 180)
         heading = (heading + headingDegrees * PI / 180) % (2 * PI)
         render()
     }
@@ -238,7 +273,7 @@ internal class GlobeMapView(
         if (anchor != null && atlas != null) {
             // Correct the geographic target against the displayed terrain during the descent.
             for (iteration in 0..1) {
-                val pose = PlanetCamera(camera, viewportWidth, viewportHeight, range, tilt, atlas.fields, heading)
+                val pose = PlanetCamera(camera, viewportWidth, viewportHeight, range, tilt, atlas.fields, heading, lens)
                 val hit = pose.pointAt(anchor.x, anchor.y) ?: break
                 val correction = hit.cross(anchor.point).cross(camera.forward)
                 if (correction.length() < 1e-9) break
@@ -311,7 +346,7 @@ internal class GlobeMapView(
         val snapshot = presentation ?: return null
         if (viewportWidth <= 0 || viewportHeight <= 0) return null
         val viewport = GlobeViewport.fit(viewportWidth, viewportHeight, zoom, pixelsPerUnit, interacting)
-        return Frame(FieldRequest(layer, snapshot), camera, viewport, selection, tileGrid, wind, range, tilt, heading)
+        return Frame(FieldRequest(layer, snapshot), camera, viewport, selection, tileGrid, wind, range, tilt, heading, lens)
     }
 
     private fun render() {
@@ -365,7 +400,7 @@ internal class GlobeMapView(
         val snapshot = if (atlas.request.matches(frame.fields)) frame.fields.snapshot else atlas.request.snapshot
         val flight = when (atlas) {
             is Atlas.Planet -> PlanetCamera(frame.camera, frame.viewport.viewWidth, frame.viewport.viewHeight,
-                frame.range, frame.tilt, atlas.fields, frame.heading).also { pose ->
+                frame.range, frame.tilt, atlas.fields, frame.heading, frame.lens).also { pose ->
                 planet.present(atlas.fields, pose, frame.selection, clouds && !snapshot.progress.deepTime,
                     if (solar && !snapshot.progress.deepTime) snapshot.weather.sunDirection() else null,
                     pixelsPerUnit, interacting || range != desiredRange)

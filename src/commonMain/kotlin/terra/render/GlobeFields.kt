@@ -35,6 +35,8 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
     private val warmth = Field()
     private val snow = Field()
     private val ice = Field()
+    private val temperature = Field()
+    private val snowfallSupply = Field()
     private val lakes = Field()
     private val lakeLevels = Field()
     private val clouds = Field()
@@ -99,19 +101,26 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
         warmth.update(weather.normals::warmestSeasonC)
         snow.update { snowCoverFraction(weather.snowWaterAtSurfaceTile(it)) }
         ice.update(weather::landIceFractionAtSurfaceTile)
+        temperature.update { tile ->
+            val current = weather.temperatureAtSurfaceTile(tile)
+            val coldest = weather.normals.coldestSeasonC(tile)
+            // An instantaneous warm afternoon should not erase the seasonal snowline.
+            ((current * 0.66 + coldest * 0.34 + 65) / 110).coerceIn(0.0, 1.0)
+        }
+        snowfallSupply.update { smoothRange(25.0, 900.0, weather.normals.annualPrecipitationMm(it)) }
         lakes.update { if (water.isLakeSurfaceTileWet(it)) 1.0 else 0.0 }
         lakeLevels.update { if (water.isLakeSurfaceTileWet(it)) water.lakeLevelMetresAtSurfaceTile(it) ?: 0.0 else 0.0 }
         clouds.update(weather::cloudCoverAtSurfaceTile)
         seaIce.update(weather::seaIceFractionAtSurfaceTile)
         val channels = updateChannels(snapshot)
         val band = stride * rows
-        val appearance = Bitmap32(stride, rows * 3, premultiplied = true).apply {
+        val appearance = Bitmap32(stride, rows * 5, premultiplied = true).apply {
             for (index in tiles.indices) {
                 val tile = tiles[index]
                 val patch = weights[index]
                 val pixel = index + (index / columns) * 2 + 1
                 ints[pixel] = landMaterial(trees.sample(tile, patch), grasses.sample(tile, patch), moisture.sample(tile, patch),
-                    warmth.sample(tile, patch), snow.sample(tile, patch), ice.sample(tile, patch),
+                    warmth.sample(tile, patch), 0f, ice.sample(tile, patch),
                     relief.sample(tile, patch)).value
                 // Store a coverage-weighted water level. Dividing by coverage after interpolation
                 // retains the common basin level as the samples approach its dry perimeter.
@@ -119,6 +128,10 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
                 ints[band + pixel] = RGBA(level ushr 8, level and 255, channel(lakes.sample(tile, patch)), 255).value
                 ints[2 * band + pixel] = RGBA(channel(clouds.sample(tile, patch)), rivers[index].toInt() and 255,
                     channel(seaIce.sample(tile, patch)), 255).value
+                ints[3 * band + pixel] = RGBA(channel(trees.sample(tile, patch)), channel(moisture.sample(tile, patch)),
+                    channel(snow.sample(tile, patch)), 255).value
+                ints[4 * band + pixel] = RGBA(channel(temperature.sample(tile, patch)),
+                    channel(snowfallSupply.sample(tile, patch)), channel(ice.sample(tile, patch)), 255).value
             }
             wrapLongitude(this)
         }
@@ -203,6 +216,18 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
             val eastSlope = (yy * xh - xy * yh) / determinant.coerceAtLeast(1e-16)
             val northSlope = (xx * yh - xy * xh) / determinant.coerceAtLeast(1e-16)
             relief.centres[tile] = hypot(eastSlope, northSlope).toFloat()
+        }
+        // A mountain belt should taper into connected foothills. Spread the
+        // measured roughness through its land neighbours before interpolation.
+        repeat(2) {
+            val current = relief.centres.copyOf()
+            for (tile in current.indices) {
+                if (heights.centres[tile] <= 0f) continue
+                for (edge in 0 until surface.neighborCount(tile)) {
+                    val neighbor = surface.neighbor(tile, edge)
+                    relief.centres[tile] = maxOf(relief.centres[tile], current[neighbor] * 0.58f)
+                }
+            }
         }
         relief.averageCorners()
     }

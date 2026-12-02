@@ -53,4 +53,24 @@ class PlanetCameraTest {
             assertTrue((reach.pointAt(1.0) - reach.end).length() < 1e-10)
         }
     }
+
+    @Test fun mountainPresetsShowSkyAtCruiseAndKeepTheSatelliteLensAtAltitude() {
+        val mountain = assertNotNull(MountainFlyover.find(snapshot, fields))
+        val aircraft = mountain.aircraft()
+        val flight = PlanetCamera(aircraft.projection, 1200.0, 800.0, aircraft.range, aircraft.tilt, fields, aircraft.heading)
+        assertEquals(10.0, flight.clearance, 0.005)
+        assertNull(flight.pointAt(600.0, 160.0))
+        assertNotNull(flight.pointAt(600.0, 660.0))
+
+        val satellite = mountain.satellite()
+        val telephoto = PlanetCamera(satellite.projection, 1200.0, 800.0, satellite.range, satellite.tilt, fields,
+            satellite.heading, satellite.lens)
+        assertEquals(814.5, telephoto.altitude, 0.001)
+        assertTrue(telephoto.focal > 2 * flight.focal)
+        val centre = assertNotNull(telephoto.pointAt(600.0, 400.0))
+        assertTrue(centre.dot(satellite.projection.forward) > 0.999999)
+        val descended = PlanetCamera(satellite.projection, 1200.0, 800.0, 85.0, 0.0, fields, lens = satellite.lens)
+        assertEquals(flight.focal, descended.focal)
+    }
+
 }

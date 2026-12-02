@@ -3,22 +3,32 @@ package terra.render
 import terra.world.Vector3
 import kotlin.math.*
 
+internal data class ScenicView(
+    val projection: GlobeProjection, val range: Double, val tilt: Double = 0.0,
+    val heading: Double = 0.0, val lens: Double = 1.0
+)
+
 /** A north-up perspective camera with a stable east axis at both poles. Distances are in km. */
 internal class PlanetCamera(
     val projection: GlobeProjection, val width: Double, val height: Double,
-    range: Double, requestedTilt: Double, private val fields: PhysicalGlobeFields, heading: Double = 0.0
+    range: Double, requestedTilt: Double, private val fields: PhysicalGlobeFields, heading: Double = 0.0, lens: Double = 1.0
 ) {
     val zenith = projection.forward
     private val headingNorth = projection.up * cos(heading) + projection.right * sin(heading)
     val right = projection.right * cos(heading) - projection.up * sin(heading)
-    val focal = focalLength(width, height)
+    val focal = focalLength(width, height) *
+        (1 + (lens - 1) * smoothRange(110.0, 650.0, range) * (1 - smoothRange(1700.0, 4400.0, range)))
     val altitude = range + fields.height(zenith, range) * (1 - smoothRange(50.0, 500.0, range))
     val tilt = requestedTilt * (1 - smoothRange(190.0, 1400.0, range))
     val look = zenith * -cos(tilt) + headingNorth * sin(tilt)
     val up = headingNorth * cos(tilt) + zenith * sin(tilt)
     private val eyeRadius = PLANET_RADIUS_KM + altitude
     val eye = zenith * eyeRadius
-    val clearance get() = altitude - fields.height(zenith, altitude)
+    val clearance: Double by lazy {
+        var aboveGround = range
+        repeat(3) { aboveGround = altitude - fields.height(zenith, aboveGround) }
+        aboveGround
+    }
 
     fun ray(x: Double, y: Double) =
         (look + right * ((x - width * 0.5) / focal) + up * ((height * 0.5 - y) / focal)).normalized()
@@ -70,7 +80,8 @@ internal class PlanetCamera(
             last = distance
             lastGap = gap
             val descent = maxOf(0.0, -(b + distance) / PLANET_RADIUS_KM)
-            distance = minOf(stop, distance + maxOf(0.013, gap / (0.27 + descent)))
+            val slopeAllowance = 0.50 - 0.22 * smoothRange(135.0, 1000.0, distance)
+            distance = minOf(stop, distance + maxOf(0.013, gap / (slopeAllowance + descent)))
         }
         return if (seaDistance >= 0) (eye + ray * seaDistance).normalized() else null
     }

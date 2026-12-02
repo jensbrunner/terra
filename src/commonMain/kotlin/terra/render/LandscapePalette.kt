@@ -9,14 +9,14 @@ import terra.world.WorldSnapshot
 import kotlin.math.*
 
 internal object LandscapeColors {
-    val forest = Colors["#2a583d"]
-    val grassland = Colors["#9faa67"]
+    val forest = Colors["#335b40"]
+    val grassland = Colors["#819a64"]
     val tundra = Colors["#8a9a81"]
     val earth = Colors["#9c805d"]
-    val sand = Colors["#d9b578"]
+    val sand = Colors["#cbb28b"]
     val stone = Colors["#958d85"]
-    val deep = Colors["#102739"]
-    val shelf = Colors["#3d878a"]
+    val deep = Colors["#122a3e"]
+    val shelf = Colors["#3c8589"]
     val lake = Colors["#31687e"]
     val river = Colors["#518f9b"]
     val snow = Colors["#e1e9e9"]

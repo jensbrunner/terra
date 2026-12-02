@@ -24,6 +24,7 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
     private var selection: Int? = null
     private var pixelScale = 1.0
     private var preview = false
+    private var magnification = 1.0
     private val savedTextures = AGTextureUnits()
 
     fun present(
@@ -35,7 +36,11 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
         this.clouds = clouds
         pixelScale = pixelsPerUnit
         preview = interacting
-        this.sun = sun ?: (camera.zenith * 0.71 + camera.projection.up * 0.62 - camera.right * 0.42).normalized()
+        magnification = camera.focal / PlanetCamera.focalLength(camera.width, camera.height)
+        val landformLight = maxOf(smoothRange(0.30, 0.86, camera.tilt), smoothRange(1.12, 2.30, magnification))
+        val ahead = camera.zenith.cross(camera.right)
+        this.sun = sun ?: (camera.zenith * (0.71 - 0.36 * landformLight) +
+            ahead * 0.43 - camera.right * (0.54 + 0.23 * landformLight)).normalized()
         if (selectedTile != selection) {
             selection = selectedTile
             edges = selectedTile?.let(surface::selectionEdges).orEmpty()
@@ -46,8 +51,10 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
 
     override fun renderInternal(ctx: RenderContext) {
         if (!visible || !::camera.isInitialized) return
-        val near = 1 - smoothRange(140.0, 1100.0, camera.altitude)
-        val budget = if (preview) 560_000.0 - 215_000.0 * near else 1_250_000.0 - 755_000.0 * near
+        val near = 1 - smoothRange(60.0, 210.0, camera.altitude)
+        val zoomedOrbit = smoothRange(1.12, 2.30, magnification)
+        val budget = if (preview) 560_000.0 - 215_000.0 * near
+            else 1_250_000.0 - 585_000.0 * near - 340_000.0 * zoomedOrbit
         val resolution = sqrt(budget / (camera.width * camera.height))
         if (resolution >= pixelScale * 0.98) {
             drawPlanet(ctx, pixelScale)

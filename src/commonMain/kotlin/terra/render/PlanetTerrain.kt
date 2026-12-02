@@ -29,25 +29,44 @@ internal data class ReliefBand(
     val frequency: Double, val amplitude: Double, val fadesFrom: Double, val fadesBy: Double
 ) {
     fun sample(metric: Vector3, warp: Vector3, phase: Vector3, range: Double): Double {
-        val basis = Vector3(metric.x + 0.38 * metric.y, metric.y * 0.72 - 0.25 * metric.z, metric.z * 1.29)
-        val noise = PlanetNoise.sample(basis * frequency + phase + warp * 1.7)
-        // Concentrate ravines in the lower parts of this band. The third
-        // channel breaks up contours that would otherwise close into rings.
-        val trough = 1 - smoothRange(0.0, 0.57, abs(noise.y + 0.27))
-        val ravine = trough * trough * smoothRange(-0.12, 0.62, noise.z - noise.x * 0.5)
-        return (0.91 * noise.x + 0.23 * noise.y - 0.58 * ravine + 0.08) * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
+        val basis = Vector3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22)
+        val noise = PlanetNoise.sample((basis + warp * 24.0) * frequency + phase)
+        val highest = maxOf(noise.x, noise.y, noise.z)
+        val runnerUp = maxOf(minOf(noise.x, noise.y), minOf(maxOf(noise.x, noise.y), noise.z))
+        // Smooth uplift carries the mass of the range, localized crests define
+        // its summits, and junctions in the fields add branching valley cuts.
+        val crest = 1 - abs(noise.y * 0.86 + noise.z * 0.14)
+        val ridge = crest * crest * crest * (0.30 + 0.70 * smoothRange(-0.28, 0.7, noise.x))
+        val valley = 1 - smoothRange(0.0, 0.46, highest - runnerUp)
+        val profile = 0.76 * noise.x + 0.36 * noise.z + 0.86 * (ridge - 0.20) - valley * valley * 0.18
+        return profile * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
     }
 }
 
 internal val terrainBands = listOf(
-    ReliefBand(0.047, 2.35, 215.0, 2700.0),
-    ReliefBand(0.17, 1.7, 86.0, 680.0),
-    ReliefBand(0.68, 0.54, 35.0, 210.0),
-    ReliefBand(2.9, 0.069, 13.0, 65.0)
+    ReliefBand(0.019, 2.55, 820.0, 5700.0),
+    ReliefBand(0.061, 1.92, 620.0, 2600.0),
+    ReliefBand(0.21, 1.02, 255.0, 1560.0),
+    ReliefBand(0.76, 0.25, 62.0, 1020.0),
+    ReliefBand(2.6, 0.062, 14.0, 76.0),
+    ReliefBand(6.4, 0.022, 11.0, 31.0)
 )
 
 internal fun reliefStrength(base: Double, ruggedness: Double) =
-    smoothRange(0.04, 0.73, base) * (0.018 + 0.73 * ruggedness + 0.54 * smoothRange(0.33, 1.85, base))
+    smoothRange(0.06, 0.59, base) *
+        (0.038 + 1.38 * smoothRange(0.03, 0.37, ruggedness) + 0.64 * smoothRange(0.32, 1.29, base))
+
+/** Preserve the simulation's large-scale elevation. Compress procedural relief
+ * progressively at high amplitudes so nearby ranges keep plausible heights. */
+private fun visualBed(elevation: Double, ruggedness: Double, detail: Double): Double {
+    val limit = if (detail >= 0) {
+        0.54 + 1.85 * smoothRange(0.37, 2.25, elevation) + 0.32 * ruggedness
+    } else elevation * 0.82
+    val span = limit * 0.68
+    val excess = (abs(detail) - limit * 0.32).coerceAtLeast(0.0)
+    val displacement = abs(detail) - excess * excess / (span + excess)
+    return (elevation + displacement * sign(detail)).coerceAtMost(TERRAIN_CEILING_KM - 0.5)
+}
 
 private fun shoreDisplacement(elevation: Double, ruggedness: Double, distance: Double, metric: Vector3, seed: Vector3): Double {
     val fade = (1 - smoothRange(0.06, 0.48, abs(elevation))) * (1 - smoothRange(450.0, 2300.0, distance))
@@ -87,12 +106,12 @@ internal class PhysicalGlobeFields(val terrain: Bitmap32, val appearance: Bitmap
         if (coast <= 0.0) return 0.0
         val strength = reliefStrength(coast, ruggedness)
         val detail = if (distance < terrainBands.first().fadesBy) {
-            val warp = PlanetNoise.sample(metric * 0.026 + seed)
+            val warp = PlanetNoise.sample(metric * 0.014 + seed)
             terrainBands.sumOf { band ->
                 if (distance >= band.fadesBy) 0.0 else band.sample(metric, warp, seed, distance)
             } * strength
         } else 0.0
-        val bed = maxOf(coast + detail, coast * 0.15)
+        val bed = visualBed(coast, ruggedness, detail)
         val channelBed = channels.bed(p, bed, distance)
         val (weightedLevel, coverage) = sample(p, appearance, 1)
         return lakeSurface(channelBed, weightedLevel, coverage)
