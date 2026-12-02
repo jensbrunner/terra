@@ -10,7 +10,8 @@ class TectonicSnapshot internal constructor(
     private val age: DoubleArray, private val speed: DoubleArray, private val heading: DoubleArray,
     internal val sampledAreaFraction: Double,
     /** The starting sea level defines the fixed geological datum. */
-    val seaLevelMetres: Double
+    val seaLevelMetres: Double,
+    private val materialRotations: Map<Int, PlateRotation>
 ) {
     fun plateId(tile: Int) = plate[tile]
     fun boundary(tile: Int) = boundary[tile]
@@ -19,6 +20,7 @@ class TectonicSnapshot internal constructor(
     fun crustAgeMyr(tile: Int) = age[tile]
     fun speedCmPerYear(tile: Int) = speed[tile]
     fun headingDegrees(tile: Int) = heading[tile]
+    internal fun materialRotation(tile: Int) = materialRotations.getValue(plate[tile])
 }
 
 /** Unit quaternion mapping a plate's material coordinates into the mantle reference frame. */

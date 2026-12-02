@@ -3,6 +3,11 @@ package terra.render
 import korlibs.image.color.Colors
 import korlibs.image.color.RGBA
 import korlibs.image.vector.ShapeBuilder
+import korlibs.korge.view.Graphics
+import korlibs.korge.view.GraphicsRenderer
+import terra.climate.EnvironmentSnapshot
+import terra.world.IcosphereSurface
+import terra.world.Vector3
 import korlibs.math.geom.Point
 import korlibs.math.geom.vector.LineCap
 import kotlin.math.hypot
@@ -58,6 +63,53 @@ internal object WindGlyph {
             val ink = color(speed)
             stroke(ink, thickness, lineCap = LineCap.ROUND) { moveTo(Point(tailX, tailY)); lineTo(Point(neckX, neckY)) }
             fill(ink) { moveTo(left); lineTo(Point(tipX, tipY)); lineTo(right); close() }
+        }
+    }
+}
+
+/** Wind vectors are sampled in world coordinates and drawn independently of the map colors. */
+internal class GlobeWindView(private val surface: IcosphereSurface) {
+    val view = Graphics(renderer = GraphicsRenderer.SYSTEM)
+
+    private var lastCamera: GlobeProjection? = null
+    private var lastViewport: GlobeViewport? = null
+    private var lastWeather: EnvironmentSnapshot? = null
+
+    fun point(camera: GlobeProjection, viewport: GlobeViewport, weather: EnvironmentSnapshot) {
+        val previous = lastViewport
+        if (camera === lastCamera && weather === lastWeather && previous?.radius == viewport.radius &&
+            previous.viewWidth == viewport.viewWidth && previous.viewHeight == viewport.viewHeight) return
+        lastCamera = camera
+        lastViewport = viewport
+        lastWeather = weather
+        val centreX = viewport.viewWidth * 0.5
+        val centreY = viewport.viewHeight * 0.5
+        val spacing = 35
+        val samples = IntArray(IcosphereSurface.MAX_SAMPLES)
+        val weights = DoubleArray(IcosphereSurface.MAX_SAMPLES)
+        view.updateShape {
+            for (y in spacing / 2 until viewport.viewHeight.toInt() step spacing) {
+                for (x in spacing / 2 until viewport.viewWidth.toInt() step spacing) {
+                    val sx = (x - centreX) / viewport.radius
+                    val sy = (y - centreY) / viewport.radius
+                    if (hypot(sx, sy) > 1 - 10 / viewport.radius) continue
+                    val point = camera.pointAt(sx, sy) ?: continue
+                    val count = surface.sample(point, samples, weights)
+                    var velocity = Vector3(0.0, 0.0, 0.0)
+                    for (i in 0 until count) {
+                        val tile = samples[i]
+                        val p = surface.unitPosition(tile)
+                        val horizontal = hypot(p.x, p.y)
+                        if (horizontal < 1e-9) continue
+                        val east = Vector3(-p.y / horizontal, p.x / horizontal, 0.0)
+                        velocity += (east * weather.windEastAtSurfaceTile(tile) +
+                            east.cross(p) * weather.windSouthAtSurfaceTile(tile)) * weights[i]
+                    }
+                    val tangent = velocity - point * velocity.dot(point)
+                    val projected = camera.project(tangent)
+                    WindGlyph.draw(this, x.toDouble(), y.toDouble(), projected.x, projected.y, tangent.length(), scale = 1.8)
+                }
+            }
         }
     }
 }

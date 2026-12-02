@@ -19,6 +19,7 @@ import terra.WINDOW_HEIGHT
 import terra.WINDOW_WIDTH
 import terra.render.ClimateLayer
 import terra.render.GeologyLayer
+import terra.render.GlobeLayer
 import terra.render.boundaryColor
 import terra.render.seafloorAgeColor
 import terra.world.PlateBoundary
@@ -32,6 +33,7 @@ import terra.simulation.SimulationWorker
 import terra.simulation.WorldRequest
 import terra.simulation.WorldFileStatus
 import terra.simulation.WorldPresentationSnapshot
+import terra.climate.DAY_SECONDS
 import terra.climate.YEAR_SECONDS
 import terra.world.IcosphereSurface
 import terra.world.TerrainGenerationSettings
@@ -58,12 +60,23 @@ class AtlasScene : Scene() {
     private var layoutHeight = 0.0
     private lateinit var mapViewport: FixedSizeContainer
     private var globeView: GlobeMapView? = null
+    private var previousGlobe: GlobeMapView? = null
     private lateinit var settingsPanel: TerrainSettingsPanel
     private lateinit var uiFont: SystemFont
     private val layerButtons = mutableMapOf<ClimateLayer, AtlasButton>()
     private lateinit var layerContent: Container
     private lateinit var elevationButton: AtlasButton
-    private var showElevation = false
+    private var baseLayer: GlobeLayer = GlobeLayer.Physical
+    private val showElevation get() = baseLayer == GlobeLayer.Elevation
+    private val geologyLayer get() = (baseLayer as? GlobeLayer.Geology)?.field
+    private var showWind = false
+    private var cloudOverlay = false
+    private var solarLighting = false
+    private var viewingMode = false
+    private var inspecting = false
+    private lateinit var viewButton: AtlasButton
+    private lateinit var cloudButton: AtlasButton
+    private lateinit var sunlightButton: AtlasButton
     private lateinit var inspectorHost: Container
     private lateinit var sidebarBackground: View
     private val sidebarTabs = mutableListOf<AtlasButton>()
@@ -83,12 +96,12 @@ class AtlasScene : Scene() {
     private lateinit var helpPanel: Container
     private lateinit var windLegendPanel: Container
     private lateinit var legendPanel: Container
-    private var geologyLayer: GeologyLayer? = null
     private val geologyButtons = mutableMapOf<GeologyLayer, AtlasButton>()
-    private val activeOverlays = mutableSetOf<ClimateLayer>()
     private var selectedTile: Int? = null
     private var paused = false
     private var simulationSpeed = SimulationSpeed.ONE_YEAR
+    private val liveSunlight get() = !simulationSpeed.isDeepTime && (paused ||
+        (simulationSpeed.simulatedSecondsPerRealSecond ?: Double.POSITIVE_INFINITY) <= DAY_SECONDS / 8)
     private var syncingSpeedSlider = false
     private var smoothedFrameTimeSeconds = 1.0 / 60.0
     private var frameTimeDisplayElapsed = 0.0
@@ -107,7 +120,9 @@ class AtlasScene : Scene() {
         mapBackground = solidRect(1.0, 1.0, AtlasUi.canvas)
         mapViewport = fixedSizeContainer(Size(WINDOW_WIDTH, WINDOW_HEIGHT), clip = true)
         mapHint = atlasText(uiFont, "Drag to rotate  ·  Scroll to zoom", 0.0, 0.0, 15.0, muted = true)
-        gridButton = AtlasButton(this, uiFont, "Grid  G", 0.0, 0.0, 78.0, 36.0) { toggleTileGrid() }
+        gridButton = AtlasButton(this, uiFont, "Cells  G", 0.0, 0.0, 78.0, 34.0) { toggleTileGrid() }
+        cloudButton = AtlasButton(this, uiFont, "Clouds  C", 0.0, 0.0, 95.0, 34.0) { toggleClouds() }
+        sunlightButton = AtlasButton(this, uiFont, "Sunlight  L", 0.0, 0.0, 100.0, 34.0) { toggleSunlight() }
 
         drawControls()
         drawSimulationControls()
@@ -134,6 +149,9 @@ class AtlasScene : Scene() {
             justDown(Key.O) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleGeology(GeologyLayer.SEAFLOOR_AGE) }
             justDown(Key.E) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleElevation() }
             justDown(Key.G) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleTileGrid() }
+            justDown(Key.C) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu() && cloudButton.enabled) toggleClouds() }
+            justDown(Key.L) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu() && sunlightButton.enabled) toggleSunlight() }
+            justDown(Key.TAB) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) toggleViewingMode() }
             justDown(Key.M) { showHelp() }
             justDown(Key.SPACE) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) togglePause() }
             justDown(Key.HOME) { if (!helpPanel.visible && !settingsPanel.hasOpenMenu()) homeView() }
@@ -177,7 +195,7 @@ class AtlasScene : Scene() {
             val delta = event.scrollDeltaYLines.toDouble().coerceIn(-64.0, 64.0)
             if (delta != 0.0) {
                 val factor = 1.12.pow(-delta)
-                globeView?.zoomBy(factor)
+                globeView?.zoomBy(factor, event.currentPosLocal.x, event.currentPosLocal.y)
             }
         }
         mapViewport.onMouseDrag { drag ->
@@ -211,30 +229,33 @@ class AtlasScene : Scene() {
         layoutHeight = height
         layoutPixelScale = pixelScale
         background.width = width; background.height = height
-        val narrow = width < 1320
-        val headerHeight = if (narrow) 158.0 else 104.0
-        val top = headerHeight + 18
+        val top = 96.0
         val bodyHeight = (height - top - 58).coerceAtLeast(360.0)
-        headerBackground.width = width - 40; headerBackground.height = headerHeight - 20
-        headerActions.xy(width - WINDOW_WIDTH + 100.0, if (narrow) 66.0 else 0.0)
+        headerBackground.width = width - 40
+        headerActions.xy(width - 661, 24.0)
         layerPanel.xy(width - 420, top)
         sidebarBackground.height = bodyHeight
-        legendPanel.xy(width - 400, top + 422)
+        legendPanel.xy(width - 400, top + 480)
+        layerPanel.visible = !viewingMode
+        legendPanel.visible = !viewingMode && !inspecting
         footerBackground.width = width; footerBackground.y = height - 44
         footerLabel.xy(24.0, height - 32)
         saveButton.view.xy(width - 238, height - 38)
         loadButton.view.xy(width - 124, height - 38)
         frameTimeLabel.xy(width - 502, height - 32)
         windLegendPanel.xy(32.0, top + bodyHeight - 110)
-        val viewportWidth = width - 454
+        val viewportWidth = width - if (viewingMode) 40 else 454
         mapBackground.xy(20.0, top)
         mapBackground.width = viewportWidth
         mapBackground.height = bodyHeight
         mapViewport.xy(20.0, top)
         mapViewport.unscaledSize = Size(viewportWidth, bodyHeight)
         mapViewport.invalidateRender()
-        mapHint.xy(36.0, top + bodyHeight - 32)
-        gridButton.view.xy(viewportWidth - 72, top + bodyHeight - 48)
+        val toolbarY = top + bodyHeight - 45
+        mapHint.xy(36.0, toolbarY + 8)
+        gridButton.view.xy(viewportWidth - 70, toolbarY)
+        sunlightButton.view.xy(viewportWidth - 178, toolbarY)
+        cloudButton.view.xy(viewportWidth - 281, toolbarY)
         globeView?.resize(viewportWidth, bodyHeight, pixelScale)
         helpShade.width = width; helpShade.height = height
         helpContent.xy((width - 960) / 2, (height - 720) / 2)
@@ -243,13 +264,14 @@ class AtlasScene : Scene() {
 
     override suspend fun sceneDestroy() {
         globeView?.close()
+        previousGlobe?.close()
         simulation.close()
         super.sceneDestroy()
     }
 
     private fun SContainer.drawSimulationControls() {
-        calendarLabel = atlasText(uiFont, "Generating world…", 205.0, 30.0, 24.0)
-        simulationLabel = atlasText(uiFont, "", 205.0, 66.0, 17.0, muted = true)
+        calendarLabel = atlasText(uiFont, "Generating world…", 148.0, 24.0, 22.0)
+        simulationLabel = atlasText(uiFont, "", 148.0, 53.0, 14.0, muted = true)
         footerBackground = solidRect(WINDOW_WIDTH, 44.0, AtlasUi.panel).xy(0.0, 920.0)
         footerLabel = atlasText(uiFont, "", 24.0, 928.0, 16.0, muted = true)
         saveButton = AtlasButton(this, uiFont, "Save world", 0.0, 0.0, 106.0, 32.0) { simulation.saveWorld() }
@@ -275,6 +297,15 @@ class AtlasScene : Scene() {
 
     private fun updateSimulationStatus() {
         val snapshot = presentation
+        globeView?.scaleAtCenterKm(84.0)?.let { kilometres ->
+            val lighting = when {
+                baseLayer != GlobeLayer.Physical || tileGrid -> ""
+                snapshot?.progress?.deepTime == true && (cloudOverlay || solarLighting) -> " · Atlas light in deep time"
+                solarLighting && !liveSunlight -> " · Pause or slow down for sunlight"
+                else -> ""
+            }
+            mapHint.text = "${formatNumber(kilometres, 0)} km / 84 px at center$lighting"
+        }
         when {
             simulation.failure != null -> {
                 calendarLabel.text = "Simulation stopped"
@@ -288,7 +319,6 @@ class AtlasScene : Scene() {
             }
             else -> {
                 val p = snapshot.progress
-                calendarLabel.textSize = 24.0
                 calendarLabel.text = SimulationDisplayText.date(p.time, p.deepTime)
                 simulationLabel.text = if (paused && !p.paused) "Pausing…" else if (p.paused) "Paused"
                     else if (p.rateLimited) "Limited by simulation"
@@ -307,7 +337,7 @@ class AtlasScene : Scene() {
     }
 
     private fun SContainer.drawSelectionPanel() {
-        tileInspector = TileInspector(inspectorHost, uiFont)
+        tileInspector = TileInspector(inspectorHost, uiFont) { selectedTile?.let { globeView?.focus(it) } }
     }
 
     private fun SContainer.drawFrameTimeCounter() {
@@ -317,7 +347,7 @@ class AtlasScene : Scene() {
 
     private fun refreshLegend() {
         if (!::legendPanel.isInitialized) return
-        windLegendPanel.visible = !showElevation && ClimateLayer.WIND in activeOverlays
+        windLegendPanel.visible = showWind
         mapHint.visible = !windLegendPanel.visible
         legendPanel.removeChildren()
         legendPanel.solidRect(360.0, 1.0, AtlasUi.line).xy(0.0, -13.0)
@@ -358,34 +388,27 @@ class AtlasScene : Scene() {
                 listOf("0", "90", "180+").forEachIndexed { i, label ->
                     legendPanel.atlasText(uiFont, label, i * 163.0, 56.0, 16.0, muted = true)
                 }
+                legendPanel.atlasText(uiFont, "Gray · land or continental crust", 0.0, 83.0, 14.0, muted = true)
                 return
             }
             null -> Unit
         }
-        val layer = activeOverlays.firstOrNull { weatherLegend(it) != null }
-        val legend = layer?.let { weatherLegend(it) }
+        val climate = (baseLayer as? GlobeLayer.Climate)?.field
+        val legend = climate?.let(::weatherLegend)
         if (legend == null) {
-            when {
-                ClimateLayer.WIND in activeOverlays -> {
-                    legendPanel.atlasText(uiFont, "Wind speed · m/s", 0.0, 0.0, 18.0)
-                    legendPanel.atlasText(uiFont, "Arrow size and colour show speed.\nSee the key on the map.", 0.0, 34.0, 16.0, muted = true)
-                }
-                else -> {
-                    legendPanel.atlasText(uiFont, "Physical globe", 0.0, 0.0, 18.0)
-                    val swatches = listOf(
-                        "Open ocean" to LandscapeColors.deep, "Shelf waters" to LandscapeColors.shelf,
-                        "Grass cover" to LandscapeColors.grassland, "Tree cover" to LandscapeColors.forest,
-                        "Bare soil" to LandscapeColors.sand, "Rough ground" to LandscapeColors.stone,
-                        "Snow" to LandscapeColors.snow, "Ice" to LandscapeColors.ice,
-                        "Lakes" to LandscapeColors.lake, "Rivers" to LandscapeColors.river
-                    )
-                    swatches.forEachIndexed { i, (label, color) ->
-                        val x = (i % 2) * 180.0
-                        val y = 35.0 + (i / 2) * 24.0
-                        legendPanel.solidRect(14.0, 12.0, color).xy(x, y + 3)
-                        legendPanel.atlasText(uiFont, label, x + 23, y, 14.0, muted = true)
-                    }
-                }
+            val swatches = listOf(
+                "Open ocean" to LandscapeColors.deep, "Shelf waters" to LandscapeColors.shelf,
+                "Grass cover" to LandscapeColors.grassland, "Tree cover" to LandscapeColors.forest,
+                "Bare soil" to LandscapeColors.sand, "Exposed rock" to LandscapeColors.stone,
+                "Snow" to LandscapeColors.snow, "Ice" to LandscapeColors.ice,
+                "Lakes" to LandscapeColors.lake, "Rivers" to LandscapeColors.river
+            )
+            legendPanel.atlasText(uiFont, "Surface materials", 0.0, 0.0, 18.0)
+            swatches.forEachIndexed { i, (label, color) ->
+                val x = (i % 2) * 180.0
+                val y = 34.0 + (i / 2) * 23.0
+                legendPanel.solidRect(14.0, 12.0, color).xy(x, y + 3)
+                legendPanel.atlasText(uiFont, label, x + 23, y, 14.0, muted = true)
             }
         } else {
             legendPanel.atlasText(uiFont, legend.title, 0.0, 0.0, 18.0)
@@ -395,6 +418,8 @@ class AtlasScene : Scene() {
             legendPanel.atlasText(uiFont, legend.low, 0.0, 56.0, 16.0, muted = true)
             legendPanel.atlasText(uiFont, legend.middle, 152.0, 56.0, 16.0, muted = true)
             legendPanel.atlasText(uiFont, legend.high, 296.0, 56.0, 16.0, muted = true)
+            if (climate.landOnly)
+                legendPanel.atlasText(uiFont, "Gray · ocean", 0.0, 83.0, 14.0, muted = true)
         }
     }
 
@@ -424,9 +449,9 @@ class AtlasScene : Scene() {
                 atlasText(uiFont, "Explore your world", 28.0, 28.0, 30.0)
                 AtlasButton(this, uiFont, "Close", 836.0, 24.0, 96.0) { helpPanel.visible = false }
                 atlasText(uiFont, "NAVIGATE", 28.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Zoom the globe\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Simulation tile grid\nEsc                  Close panels", 28.0, 148.0, 18.0)
+                atlasText(uiFont, "Drag                Rotate the globe\nScroll              Zoom the globe\nHome              Reset globe view\nClick                Inspect a tile\n\nSpace              Pause / resume\nLeft / Right     Change time speed\nSpeed slider    Realtime to Max (unlimited)\n1–9                  Weather and climate layers\nE                     Elevation\nP / O               Plates / seafloor age\nG                     Exact simulation cells\nTab                 Expand globe or show panels\nC / L               Clouds / sunlight\nEsc                  Close panels", 28.0, 148.0, 18.0)
                 atlasText(uiFont, "CLIMATE & LANDSCAPE", 492.0, 106.0, 17.0, muted = true)
-                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nThe Region tab shows local elevation.", 492.0, 148.0, 18.0)
+                atlasText(uiFont, "Latitude, oceans and elevation shape climate.\nMountains create rain shadows.\n\nSeasonal rain and snowmelt feed soil, rivers\nand lakes. Press 6 or 7 for annual normals.\n\nVegetation establishes over decades.\nUse Zoom to tile for a closer view.", 492.0, 148.0, 18.0)
                 solidRect(904.0, 1.0, AtlasUi.line).xy(28.0, 492.0)
                 atlasText(uiFont, "Landform edits rebuild the world.", 28.0, 520.0, 18.0, muted = true)
                 lateinit var diagnostics: AtlasButton
@@ -479,17 +504,23 @@ class AtlasScene : Scene() {
         val oldSurface = previous?.world?.surface
         val newSurface = snapshot.world.surface
         if (oldSurface != null && oldSurface.frequency != newSurface.frequency) {
-            globeView?.close()
-            mapViewport.removeChildren()
+            val departing = globeView
+            if (departing?.hasFrame == true) {
+                previousGlobe?.close()
+                previousGlobe = departing
+            } else departing?.close()
             globeView = null
         }
         if (globeView == null) {
-            val globe = GlobeMapView(mapViewport, snapshot.world.surface, this)
+            val globe = GlobeMapView(mapViewport, snapshot.world.surface, this) {
+                previousGlobe?.close()
+                previousGlobe = null
+            }
             globeView = globe
             globe.resize(mapViewport.unscaledSize.width, mapViewport.unscaledSize.height, layoutPixelScale)
             globe.showTileGrid(tileGrid)
         }
-        globeView?.update(snapshot, showElevation, activeOverlays, geologyLayer)
+        updateGlobe(snapshot)
         if (changedWorld) settingsPanel.updateCoverSummary(snapshot.world.landCoverSummary())
         updateSelectionInfo()
     }
@@ -510,6 +541,7 @@ class AtlasScene : Scene() {
         tileGrid = !tileGrid
         gridButton.selected = tileGrid
         globeView?.showTileGrid(tileGrid)
+        refreshLayerButtons()
     }
 
     private fun updateSelectionInfo() {
@@ -517,59 +549,73 @@ class AtlasScene : Scene() {
     }
 
     private fun toggleLayer(layer: ClimateLayer) {
-        showElevation = false
-        geologyLayer = null
-        if (layer in activeOverlays) activeOverlays.remove(layer) else {
-            if (layer != ClimateLayer.WIND) activeOverlays.removeAll { it != ClimateLayer.WIND }
-            activeOverlays.add(layer)
-        }
+        if (layer == ClimateLayer.WIND) {
+            showWind = !showWind
+            refreshLayerButtons()
+            refreshLegend()
+            refreshOverlays()
+        } else selectLayer(GlobeLayer.Climate(layer))
+    }
+
+    private fun toggleGeology(layer: GeologyLayer) = selectLayer(GlobeLayer.Geology(layer))
+
+    private fun toggleElevation() = selectLayer(GlobeLayer.Elevation)
+
+    private fun selectLayer(layer: GlobeLayer) {
+        baseLayer = if (layer == baseLayer) GlobeLayer.Physical else layer
         refreshLayerButtons()
         refreshLegend()
         refreshOverlays()
         updateSelectionInfo()
     }
 
-    private fun toggleGeology(layer: GeologyLayer) {
-        geologyLayer = if (geologyLayer == layer) null else layer
-        showElevation = false
-        activeOverlays.clear()
-        refreshLayerButtons()
-        refreshLegend()
-        refreshOverlays()
-        updateSelectionInfo()
+    private fun toggleViewingMode() {
+        viewingMode = !viewingMode
+        viewButton.selected = viewingMode
+        viewButton.caption.text = if (viewingMode) "Show panels" else "Expand globe"
+        layoutWidth = 0.0
+        layoutWindow()
     }
 
-    private fun toggleElevation() {
-        geologyLayer = null
-        showElevation = !showElevation
+    private fun toggleClouds() {
+        cloudOverlay = !cloudOverlay
         refreshLayerButtons()
-        refreshLegend()
         refreshOverlays()
-        updateSelectionInfo()
+    }
+
+    private fun toggleSunlight() {
+        solarLighting = !solarLighting
+        refreshLayerButtons()
+        refreshOverlays()
+    }
+
+    private fun updateGlobe(snapshot: WorldPresentationSnapshot) {
+        globeView?.atmosphere(cloudOverlay, solarLighting && liveSunlight)
+        globeView?.update(snapshot, baseLayer, showWind)
     }
 
     private fun refreshOverlays() {
         val snapshot = presentation ?: return
-        globeView?.update(snapshot, showElevation, activeOverlays, geologyLayer)
+        updateGlobe(snapshot)
     }
 
     private fun SContainer.drawControls() {
         container {
-            headerBackground = atlasCard(1400.0, 84.0)
-            atlasText(uiFont, "TERRA", 18.0, 9.0, 32.0).color = AtlasUi.accent
-            atlasText(uiFont, "World atlas", 19.0, 49.0, 15.0, muted = true)
-        }.xy(20.0, 20.0)
+            headerBackground = atlasCard(1400.0, 62.0)
+            atlasText(uiFont, "Terra", 17.0, 11.0, 29.0).color = AtlasUi.accent
+        }.xy(20.0, 16.0)
         headerActions = container {
-            pauseButton = AtlasButton(this, uiFont, "Pause", 556.0, 38.0, 112.0) { togglePause() }
+            pauseButton = AtlasButton(this, uiFont, "Pause", 0.0, 5.0, 86.0, 36.0) { togglePause() }
             pauseLabel = pauseButton.caption
-            speedLabel = atlasText(uiFont, simulationSpeed.label, 700.0, 25.0, 15.0)
+            speedLabel = atlasText(uiFont, simulationSpeed.label, 102.0, 0.0, 14.0)
             speedSlider = uiSlider(value = simulationSpeed.sliderPosition, min = 0.0,
                 max = SimulationSpeed.SLIDER_STEPS, step = 0.0001, decimalPlaces = 4,
-                size = Size(292.0, 32.0)) { showTooltip = false }.xy(700.0, 42.0)
+                size = Size(190.0, 27.0)) { showTooltip = false }.xy(102.0, 18.0)
             speedSlider.onChange.add { if (!syncingSpeedSlider) selectSpeed(SimulationSpeed.fromSliderPosition(it)) }
-            AtlasButton(this, uiFont, "Home", 1004.0, 38.0, 88.0) { homeView() }
-            AtlasButton(this, uiFont, "Settings", 1100.0, 38.0, 116.0) { settingsPanel.toggle() }
-            AtlasButton(this, uiFont, "Help", 1224.0, 38.0, 88.0) { toggleHelp() }
+            AtlasButton(this, uiFont, "Home", 304.0, 5.0, 64.0, 36.0) { homeView() }
+            AtlasButton(this, uiFont, "Settings", 374.0, 5.0, 82.0, 36.0) { settingsPanel.toggle() }
+            AtlasButton(this, uiFont, "Help", 462.0, 5.0, 55.0, 36.0) { toggleHelp() }
+            viewButton = AtlasButton(this, uiFont, "Expand globe", 523.0, 5.0, 110.0, 36.0) { toggleViewingMode() }
         }
         layerPanel = container {
             sidebarBackground = atlasCard(400.0, 768.0)
@@ -578,9 +624,8 @@ class AtlasScene : Scene() {
             }
             layerContent = container {
                 atlasText(uiFont, "Terrain", 20.0, 4.0, 16.0, muted = true)
-                AtlasButton(this, uiFont, "Clear layers", 275.0, -5.0, 105.0, 29.0) {
-                    activeOverlays.clear(); geologyLayer = null; showElevation = false
-                    refreshLayerButtons(); refreshLegend(); refreshOverlays(); updateSelectionInfo()
+                AtlasButton(this, uiFont, "Physical globe", 252.0, -5.0, 128.0, 29.0) {
+                    selectLayer(GlobeLayer.Physical)
                 }
                 elevationButton = AtlasButton(this, uiFont, "E  Elevation", 20.0, 31.0, 112.0, 37.0) {
                     toggleElevation()
@@ -608,6 +653,12 @@ class AtlasScene : Scene() {
                         layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index * 124.0,
                             276.0, 112.0, 37.0) { toggleLayer(layer) }
                     }
+                atlasText(uiFont, "Hydrology", 20.0, 324.0, 16.0, muted = true)
+                listOf(ClimateLayer.SOIL_MOISTURE to "J  Soil moisture", ClimateLayer.ANNUAL_RUNOFF to "K  Annual runoff")
+                    .forEachIndexed { index, (layer, label) ->
+                        layerButtons[layer] = AtlasButton(this, uiFont, label, 20 + index * 184.0,
+                            350.0, 176.0, 37.0) { toggleLayer(layer) }
+                    }
             }.xy(0.0, 80.0)
             inspectorHost = container { visible = false }.xy(0.0, 80.0)
         }
@@ -616,24 +667,31 @@ class AtlasScene : Scene() {
     }
 
     private fun showSidebar(inspect: Boolean) {
+        inspecting = inspect
         layerContent.visible = !inspect
         inspectorHost.visible = inspect
-        if (::legendPanel.isInitialized) legendPanel.visible = !inspect
+        if (::legendPanel.isInitialized) legendPanel.visible = !viewingMode && !inspect
         sidebarTabs.forEachIndexed { index, button -> button.selected = (index == 1) == inspect }
     }
 
     private fun refreshLayerButtons() {
         layerButtons.forEach { (layer, button) ->
-            button.selected = !showElevation && layer in activeOverlays
+            button.selected = if (layer == ClimateLayer.WIND) showWind else baseLayer == GlobeLayer.Climate(layer)
         }
         geologyButtons.forEach { (layer, button) -> button.selected = geologyLayer == layer }
         elevationButton.selected = showElevation
+        val physical = baseLayer == GlobeLayer.Physical && !tileGrid
+        cloudButton.enabled = physical
+        sunlightButton.enabled = physical
+        cloudButton.selected = cloudOverlay
+        sunlightButton.selected = solarLighting
     }
 
     private fun selectSpeed(speed: SimulationSpeed) {
         simulationSpeed = speed
         simulation.updateControls(speed, paused)
         refreshSpeedButtons()
+        refreshOverlays()
     }
 
     private fun cycleSpeed(direction: Int) {
@@ -658,6 +716,7 @@ class AtlasScene : Scene() {
         simulation.updateControls(simulationSpeed, paused)
         pauseLabel.text = if (paused) "Resume" else "Pause"
         pauseButton.selected = paused
+        refreshOverlays()
     }
 
 }

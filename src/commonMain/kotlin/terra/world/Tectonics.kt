@@ -787,6 +787,6 @@ internal class Tectonics(
             heading[tile] = (atan2(velocity.dot(east), velocity.dot(p.cross(east))) * 180 / PI + 360) % 360
         }
         return TectonicSnapshot(ids, boundary.copyOf(), continental, thickness, age, speed, heading, coverage / count,
-            seaLevelMetres)
+            seaLevelMetres, plates.associate { it.id to it.rotation })
     }
 }

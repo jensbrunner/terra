@@ -8,6 +8,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import terra.world.EquirectangularProjection
 import terra.world.IcosphereSurface
+import terra.world.Vector3
 
 /** Shared by physics and tile presentation. Geometry is cached; updating the clock allocates nothing. */
 class PlanetarySunlight(
@@ -55,6 +56,8 @@ class PlanetarySunlight(
 
     internal fun cosineZenithAtSurfaceTile(tile: Int): Double = unitZ[tile] * sinDeclination +
         cosDeclination * (unitX[tile] * cosRotation - unitY[tile] * sinRotation)
+
+    internal fun direction() = Vector3(cosDeclination * cosRotation, -cosDeclination * sinRotation, sinDeclination)
 
     fun inputFactor(x: Int, y: Int): Double = max(0.0, cosineZenith(x, y))
 

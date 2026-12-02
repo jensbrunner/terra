@@ -68,6 +68,7 @@ class EnvironmentSnapshot internal constructor(
     fun windSouthMetersPerSecond(x: Int, y: Int) = south[i(x, y)]
     fun windSpeedMetersPerSecond(x: Int, y: Int) = windSpeedAtSurfaceTile(i(x, y))
     private val sunlight = PlanetarySunlight(width, height, surface).apply { update(localSeconds) }
+    internal fun sunDirection() = sunlight.direction()
     fun nightOpacity(x: Int, y: Int) = sunlight.nightOpacity(x, y)
     fun snowWaterMm(x: Int, y: Int) = snowWaterAtSurfaceTile(i(x, y))
     fun soilWaterMm(x: Int, y: Int) = soilWaterAtSurfaceTile(i(x, y))

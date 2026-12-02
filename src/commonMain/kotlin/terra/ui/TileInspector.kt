@@ -1,36 +1,23 @@
 package terra.ui
 
-import korlibs.image.bitmap.Bitmap32
 import korlibs.image.font.SystemFont
 import korlibs.korge.view.Container
 import korlibs.korge.view.Text
 import korlibs.korge.view.container
-import korlibs.korge.view.image
-import korlibs.korge.view.xy
 import terra.climate.YEAR_SECONDS
-import terra.render.GlobeProjection
-import terra.render.GlobeRaster
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sqrt
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.SphericalCoordinate
-import terra.world.PlanetScale
 
 /** Presents live terrain, climate, and water information for the selected tile. */
-internal class TileInspector(parent: Container, font: SystemFont) {
+internal class TileInspector(parent: Container, font: SystemFont, focus: () -> Unit) {
     private val panel: Container
     private val header: Text
     private val context: Text
     private val selectionText: Text
     private val climateText: Text
-    private val regionHost: Container
-    private val regionCaption: Text
-    private val regionBitmap = Bitmap32(288, 288, premultiplied = true)
-    private var regionRaster: GlobeRaster? = null
-    private var regionGeography = -1L
-    private var regionGeneration = -1L
-    private var regionTile = -1
+    private val focusButton: AtlasButton
     private val rows = mutableListOf<Pair<Text, Text>>()
     private val tabs = mutableListOf<AtlasButton>()
     private var tab = 0
@@ -44,20 +31,19 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         lateinit var contextText: Text
         lateinit var selectionLabel: Text
         lateinit var climateLabel: Text
-        lateinit var mapHost: Container
-        lateinit var mapCaption: Text
+        lateinit var zoomButton: AtlasButton
 
         panel = parent.container {
             headerText = atlasText(font, "Explore the map", 20.0, 12.0, 28.0)
             contextText = atlasText(font, "Select a tile to see its conditions.", 20.0, 56.0, 17.0, muted = true)
-            listOf("Overview", "Details", "Region", "Geology").forEachIndexed { index, name ->
-                tabs += AtlasButton(this, font, name, 20 + index * 92.0, 96.0, 84.0, 44.0) {
+            listOf("Overview", "Climate", "Geology").forEachIndexed { index, name ->
+                tabs += AtlasButton(this, font, name, 20 + index * 122.0, 96.0, 112.0, 37.0) {
                     tab = index
                     refresh()
                 }
             }
             selectionLabel = atlasText(font,
-                "Click a tile to inspect it.\n\nDrag to pan\nScroll to zoom\nHome to fit the map",
+                "",
                 20.0, 160.0, 18.0, muted = true)
             repeat(8) { index ->
                 val y = 160 + index * 30.0
@@ -65,11 +51,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
                     atlasText(font, "", 200.0, y, 18.0)
             }
             climateLabel = atlasText(font, "", 20.0, 402.0, 16.0, muted = true)
-            mapHost = container {
-                visible = false
-                image(regionBitmap) { width = 288.0; height = 288.0; smoothing = false }.xy(56.0, 150.0)
-                mapCaption = atlasText(font, "", 56.0, 446.0, 14.0, muted = true)
-            }
+            zoomButton = AtlasButton(this, font, "Zoom to tile", 252.0, 18.0, 128.0, 34.0, focus)
             tabs.first().selected = true
         }
 
@@ -77,8 +59,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         context = contextText
         selectionText = selectionLabel
         climateText = climateLabel
-        regionHost = mapHost
-        regionCaption = mapCaption
+        focusButton = zoomButton
     }
 
     fun update(snapshot: WorldPresentationSnapshot?, generation: Long, tile: Int?, showElevation: Boolean) {
@@ -101,7 +82,7 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         val worldSnapshot = snapshot?.world
         val selected = if (ready) tile else null
 
-        regionHost.visible = false
+        focusButton.view.visible = selected != null
         selectionText.textSize = if (selected != null && detailed) 16.0 else 18.0
         rows.forEach { (label, value) ->
             label.visible = !elevationMode && selected != null && !detailed
@@ -131,20 +112,11 @@ internal class TileInspector(parent: Container, font: SystemFont) {
         if (selected == null || snapshot == null) {
             header.text = if (ready) "Explore the map" else "Building world…"
             context.text = "Select a tile to see its conditions."
-            selectionText.text = "Click a tile to inspect it.\n\nDrag to pan\nScroll to zoom\nHome to fit the map\n\nChoose a colour layer above\nto explore climate patterns."
+            selectionText.text = ""
             return
         }
 
         if (tab == 2) {
-            header.text = "Regional elevation"
-            context.text = location(snapshot.world.surface.coordinate(selected))
-            selectionText.visible = false
-            regionHost.visible = true
-            renderRegion(snapshot, selected)
-            return
-        }
-
-        if (tab == 3) {
             val geology = snapshot.tectonics
             header.text = if (geology == null) "Geology" else "Plate ${geology.plateId(selected) + 1}"
             context.text = location(snapshot.world.surface.coordinate(selected))
@@ -241,24 +213,4 @@ internal class TileInspector(parent: Container, font: SystemFont) {
             "${formatNumber(abs(coordinate.longitudeRadians) * 180 / PI, 2)}°$east"
     }
 
-    private fun renderRegion(snapshot: WorldPresentationSnapshot, tile: Int) {
-        val world = snapshot.world
-        if (regionGeneration == world.generation && regionTile == tile && regionGeography == world.geographyRevision)
-            return
-        val surface = world.surface
-        if (regionGeneration != world.generation) regionRaster = GlobeRaster(surface)
-        val size = regionBitmap.width
-        val raster = checkNotNull(regionRaster)
-        val angularWidth = sqrt(4 * PI * surface.areaFraction(tile))
-        raster.resize(size, size, size / (6 * angularWidth))
-        val center = surface.coordinate(tile)
-        raster.draw(GlobeProjection(center.longitudeRadians, center.latitudeRadians), snapshot,
-            showElevation = true, overlays = emptySet(), selectedTile = tile, tileGrid = true)
-        regionBitmap.lock { raster.bitmap.ints.copyInto(regionBitmap.ints) }
-        regionGeneration = world.generation
-        regionGeography = world.geographyRevision
-        regionTile = tile
-        val spacing = angularWidth * PlanetScale.RADIUS_METRES / 1000
-        regionCaption.text = "Selected tile · ${formatNumber(spacing, 0)} km mean width"
-    }
 }

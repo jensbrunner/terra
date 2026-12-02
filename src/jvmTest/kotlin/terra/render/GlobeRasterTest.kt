@@ -44,8 +44,8 @@ class GlobeRasterTest {
             return surface.tileAtVector(point.x, point.y, point.z)
         }
         for (showElevation in listOf(false, true)) {
-            val overlays = if (showElevation) emptySet() else setOf(weatherLayer)
-            raster.draw(camera, snapshot, showElevation, overlays, selectedTile = null, tileGrid = !showElevation)
+            val layer = if (showElevation) GlobeLayer.Elevation else GlobeLayer.Climate(weatherLayer)
+            raster.draw(camera, snapshot, layer, selectedTile = null, tileGrid = !showElevation)
             for (y in 0 until height) for (x in 0 until width) {
                 val tile = picked(x, y)
                 val boundary = !showElevation && (picked(x + 1, y)?.let { it != tile } == true ||
@@ -78,21 +78,19 @@ class GlobeRasterTest {
         val surface = snapshot.world.surface
         val camera = GlobeProjection(0.0, 0.18)
         val raster = GlobeRaster(surface).apply { resize(260) }
-        raster.draw(camera, snapshot, false, emptySet(), null, false)
+        raster.draw(camera, snapshot, GlobeLayer.Physical, null, false)
         val terrain = raster.bitmap.ints.copyOf()
         assertEquals(0, RGBA(terrain[0]).a)
         assertEquals(255, RGBA(terrain[130 * 260 + 130]).a)
         assertEquals(0, RGBA(terrain[130 * 260 + 4]).a)
 
-        raster.draw(camera, snapshot, true, emptySet(), null, false)
+        raster.draw(camera, snapshot, GlobeLayer.Elevation, null, false)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, setOf(ClimateLayer.ANNUAL_TEMPERATURE), null, true)
+        raster.draw(camera, snapshot, GlobeLayer.Climate(ClimateLayer.ANNUAL_TEMPERATURE), null, true)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, setOf(ClimateLayer.WIND), null, false)
+        raster.draw(camera, snapshot, GlobeLayer.Physical, surface.tileAt(0.0, 0.18), false)
         assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, emptySet(), surface.tileAt(0.0, 0.18), false)
-        assertTrue(!terrain.contentEquals(raster.bitmap.ints))
-        raster.draw(camera, snapshot, false, emptySet(), null, false)
+        raster.draw(camera, snapshot, GlobeLayer.Physical, null, false)
         assertContentEquals(terrain, raster.bitmap.ints)
     }
 }

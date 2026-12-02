@@ -33,6 +33,8 @@ internal fun boundaryColor(kind: PlateBoundary): RGBA = when (kind) {
 
 internal fun seafloorAgeColor(ageMyr: Double): RGBA = interpolatePalette(ageMyr / 180, ageColors)
 
+internal val missingGeology = Colors["#434956"].value
+
 private val ageColors = listOf("#ffe38a", "#ed966e", "#b96287", "#645c9b", "#2b4369")
 
 private val PLATE_HUES = arrayOf(
