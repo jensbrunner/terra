@@ -11,6 +11,7 @@ internal const val CHANNEL_LOOKUPS = 3
 internal const val CHANNEL_RECORD_SIZE = 6
 internal const val CHANNEL_RANGE_KM = 340.0
 internal const val CHANNEL_VALLEY_KM = 10.0
+internal const val REGIONAL_CHANNEL_VALLEY_KM = 5.0
 internal const val CHANNEL_WIDTH_KM = 0.64
 internal const val CHANNEL_BED_DEPTH_KM = 0.009
 
@@ -37,10 +38,11 @@ internal class PlanetChannels(
         fun distance(p: Vector3, t: Double): Double = (p - pointAt(t)).length() * PLANET_RADIUS_KM
     }
 
-    fun bed(p: Vector3, bed: Double, distance: Double): Double {
+    fun bed(p: Vector3, bed: Double, distance: Double, refinement: Double = 0.0): Double {
         if (distance >= CHANNEL_RANGE_KM) return bed
         val x = (1 + (0.5 + atan2(p.y, p.x) / (2 * PI)) * columns).roundToInt()
         val y = ((0.5 - asin(p.z.coerceIn(-1.0, 1.0)) / PI) * (rows - 1)).roundToInt()
+        val valleyWidth = CHANNEL_VALLEY_KM + (REGIONAL_CHANNEL_VALLEY_KM - CHANNEL_VALLEY_KM) * refinement
         var result = bed
         var strongest = 0.0
         for (candidate in 0 until CHANNEL_LOOKUPS) {
@@ -48,7 +50,7 @@ internal class PlanetChannels(
             val reach = reaches.getOrNull(((texel.r shl 8) or texel.g) - 1) ?: break
             val t = reach.position(p)
             val lateral = reach.distance(p, t)
-            val weight = (1 - smoothRange(reach.width * 0.58, CHANNEL_VALLEY_KM, lateral)) *
+            val weight = (1 - smoothRange(reach.width * 0.58, valleyWidth, lateral)) *
                 (1 - smoothRange(175.0, CHANNEL_RANGE_KM, distance))
             val level = reach.sourceLevel + (reach.outletLevel - reach.sourceLevel) * t
             if (weight <= strongest) continue

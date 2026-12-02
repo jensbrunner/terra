@@ -175,7 +175,7 @@ class AtlasScene : Scene() {
             val realSeconds = (frameTime - previousFrameTime).inWholeNanoseconds / 1e9
             previousFrameTime = frameTime
             updateFrameTimeCounter(realSeconds)
-            globeView?.advanceCamera(realSeconds)
+            globeView?.advanceCamera(realSeconds, simulationSpeed, paused)
             fileStatusSeconds = (fileStatusSeconds - realSeconds).coerceAtLeast(0.0)
             updateWorldFileStatus()
             val snapshot = simulation.latestSnapshot()
@@ -523,6 +523,7 @@ class AtlasScene : Scene() {
         if (oldSurface != null && oldSurface.frequency != newSurface.frequency) {
             val departing = globeView
             if (departing?.hasFrame == true) {
+                departing.stopRefinement()
                 previousGlobe?.close()
                 previousGlobe = departing
             } else departing?.close()

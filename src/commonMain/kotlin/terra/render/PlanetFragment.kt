@@ -8,7 +8,7 @@ internal fun planetFragment(): String {
     val bands = terrainBands.joinToString("\n") { band ->
         """
         if (distance < ${band.fadesBy}) {
-            detail += watershed((basis + warp * 24.0) * ${band.frequency} + offset) * ${band.amplitude} *
+            detail += reliefProfile(terrainNoise((basis + warp * 24.0) * ${band.frequency} + offset)) * ${band.amplitude} *
                 (1.0 - smoothstep(${band.fadesFrom}, ${band.fadesBy}, distance));
         }
         """.trimIndent()
@@ -20,7 +20,7 @@ internal fun planetFragment(): String {
         #endif
         varying vec2 v_Tex;
         uniform sampler2D u_PlanetTerrain, u_PlanetAppearance, u_PlanetDetail;
-        uniform vec4 right, up, look, zenith, sun, edgeA, edgeB, edgeC, textureInfo, detailInfo;
+        uniform vec4 right, up, look, zenith, sun, edgeA, edgeB, edgeC, textureInfo, detailInfo, regionCentre, regionEast, regionNorth;
 
         const float R = $PLANET_RADIUS_KM;
         const vec3 air = vec3(0.33, 0.53, 0.82);
@@ -80,8 +80,7 @@ internal fun planetFragment(): String {
             return mix(a, b, t.z) * 2.0 - 1.0;
         }
 
-        float watershed(vec3 p) {
-            vec3 noise = terrainNoise(p);
+        float reliefProfile(vec3 noise) {
             float highest = max(noise.x, max(noise.y, noise.z));
             float runnerUp = max(min(noise.x, noise.y), min(max(noise.x, noise.y), noise.z));
             float crest = 1.0 - abs(noise.y * 0.86 + noise.z * 0.14);
@@ -91,14 +90,14 @@ internal fun planetFragment(): String {
         }
 
         vec2 coarseTerrain(vec2 uv) {
-            vec2 size = textureInfo.xy;
-            vec2 pixel = vec2(uv.x * size.x - 0.5, uv.y * (size.y - 1.0));
+            vec2 size = vec2(textureInfo.x, regionEast.w);
+            vec2 pixel = vec2(uv.x * size.x - 0.5, uv.y * (textureInfo.y - 1.0));
             vec4 packedHeight = texture2D(u_PlanetTerrain, (pixel + 0.5) / size);
             float approxHeight = decodeHeight(packedHeight);
             // Interpolate decoded heights on land and at the coast. Filtering
             // the two bytes in the driver can quantize slopes and shift shorelines.
             if (approxHeight < -0.68) return vec2(approxHeight, packedHeight.b);
-            vec2 low = clamp(floor(pixel), vec2(0.0), size - 2.0);
+            vec2 low = clamp(floor(pixel), vec2(0.0), textureInfo.xy - 2.0);
             vec2 blend = clamp(pixel - low, 0.0, 1.0);
             vec2 xy = (low + 0.5) / size;
             vec2 dx = vec2(1.0 / size.x, 0.0);
@@ -110,11 +109,11 @@ internal fun planetFragment(): String {
             return vec2(mix(mix(a, b, blend.x), mix(c, d, blend.x), blend.y), packedHeight.b);
         }
 
-        float shoreDisplacement(float elevation, float ruggedness, float distance, vec3 metric, vec3 seed) {
-            float fade = (1.0 - smoothstep(0.06, 0.48, abs(elevation))) * (1.0 - smoothstep(450.0, 2300.0, distance));
+        float shoreDisplacement(float elevation, float ruggedness, vec3 metric, vec3 seed) {
+            float fade = (1.0 - smoothstep(0.06, 0.48, abs(elevation)));
             if (fade == 0.0) return 0.0;
             float irregularity = noiseVolume(metric * 0.105 + seed).x * 0.068 +
-                noiseVolume(metric * 0.71 + seed).y * 0.023 * (1.0 - smoothstep(35.0, 260.0, distance));
+                noiseVolume(metric * 0.71 + seed).y * 0.023;
             return irregularity * (0.37 + 0.63 * ruggedness) * fade;
         }
 
@@ -139,10 +138,11 @@ internal fun planetFragment(): String {
         }
 
         // Carve the banks and fill the inner channel up to its downstream profile.
-        vec2 channelSurface(vec3 p, vec2 uv, float bed, float distance) {
+        vec2 channelSurface(vec3 p, vec2 uv, float bed, float distance, float refinement) {
             if (distance >= $CHANNEL_RANGE_KM) return vec2(bed, 0.0);
             vec2 texel = floor(vec2(uv.x * textureInfo.x, 0.5 + uv.y * (textureInfo.y - 1.0)));
             float bottom = bed;
+            float valleyWidth = mix($CHANNEL_VALLEY_KM, $REGIONAL_CHANNEL_VALLEY_KM, refinement);
             float strongest = 0.0;
             float visible = 0.0;
             float fade = 1.0 - smoothstep(175.0, $CHANNEL_RANGE_KM, distance);
@@ -163,7 +163,7 @@ internal fun planetFragment(): String {
                     normalize(cross(start, end)) * (bend * sin(3.141592654 * t) * sin(7.5 * t) / R));
                 float lateral = length(p - curve) * R;
                 float width = head.b * $CHANNEL_WIDTH_KM;
-                float influence = (1.0 - smoothstep(width * 0.58, $CHANNEL_VALLEY_KM, lateral)) * fade;
+                float influence = (1.0 - smoothstep(width * 0.58, valleyWidth, lateral)) * fade;
                 float level = mix(source, outlet, t);
                 if (influence > strongest) {
                     strongest = influence;
@@ -177,33 +177,80 @@ internal fun planetFragment(): String {
             return vec2(bottom, visible);
         }
 
+        // Height, blend weight and alluvial cover. Sample the packed heights before
+        // interpolation, as filtering the individual bytes can round at steep slopes.
+        vec3 regionalTerrain(vec3 p) {
+            float facing = dot(p, regionCentre.xyz);
+            if (regionCentre.w <= 0.0 || facing <= 0.0) return vec3(0.0);
+            vec2 q = vec2(dot(p, regionEast.xyz), dot(p, regionNorth.xyz)) *
+                (R / (facing * $REGIONAL_HALF_WIDTH_KM));
+            float edge = max(abs(q.x), abs(q.y));
+            if (edge >= 1.0) return vec3(0.0);
+            vec2 pixel = (vec2(1.0) + q * vec2(1.0, -1.0)) * ${(REGIONAL_SIZE - 1) * 0.5};
+            vec2 cell = min(floor(pixel), vec2(${REGIONAL_SIZE - 2}.0));
+            vec2 t = pixel - cell;
+            vec2 size = vec2(textureInfo.x, regionEast.w);
+            vec2 uv = (cell + vec2(0.5, textureInfo.y + 0.5)) / size;
+            vec2 dx = vec2(1.0 / size.x, 0.0);
+            vec2 dy = vec2(0.0, 1.0 / size.y);
+            vec4 a = texture2D(u_PlanetTerrain, uv);
+            vec4 b = texture2D(u_PlanetTerrain, uv + dx);
+            vec4 c = texture2D(u_PlanetTerrain, uv + dy);
+            vec4 d = texture2D(u_PlanetTerrain, uv + dx + dy);
+            float h = mix(mix(decodeHeight(a), decodeHeight(b), t.x), mix(decodeHeight(c), decodeHeight(d), t.x), t.y);
+            float cover = mix(mix(a.b, b.b, t.x), mix(c.b, d.b, t.x), t.y);
+            float weight = regionCentre.w * (1.0 - smoothstep($REGIONAL_CORE, 1.0, edge));
+            return vec3(h, weight, cover);
+        }
+
         // Visible surface height, signed bed elevation, lake depth in km, river coverage.
-        vec4 terrainAt(vec3 p, float distance, bool channels) {
+        vec4 terrainAt(vec3 p, float distance) {
             vec2 uv = atlasCoordinates(p);
             vec2 base = coarseTerrain(uv);
             float elevation = base.x;
             vec3 metric = p * R;
             vec3 offset = phase * vec3(1.0, 0.63, -0.47);
-            elevation += shoreDisplacement(elevation, base.y, distance, metric, offset);
-            if (elevation <= 0.0) return vec4(0.0, elevation, 0.0, 0.0);
-            float detail = 0.0;
-            float amount = smoothstep(0.06, 0.59, elevation) *
-                (0.038 + 1.38 * smoothstep(0.03, 0.37, base.y) + 0.64 * smoothstep(0.32, 1.29, elevation));
-            if (distance < ${terrainBands.first().fadesBy} && amount > 0.001) {
-                vec3 basis = vec3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22);
-                vec3 warp = terrainNoise(metric * 0.014 + offset);
-                $bands
+            elevation += shoreDisplacement(elevation, base.y, metric, offset);
+            vec3 region = regionalTerrain(p);
+            if (elevation <= 0.0) {
+                float shelf = region.x;
+                float shore = mix(elevation, shelf, region.y);
+                return vec4(max(0.0, shore), shore, 0.0, 0.0);
             }
-            detail *= amount;
-            float limit = detail >= 0.0 ? 0.54 + 1.85 * smoothstep(0.37, 2.25, elevation) + 0.32 * base.y : elevation * 0.82;
-            float span = limit * 0.68;
-            float excess = max(0.0, abs(detail) - limit * 0.32);
-            float displacement = abs(detail) - excess * excess / (span + excess);
-            float bed = min(elevation + displacement * sign(detail), $TERRAIN_CEILING_KM - 0.5);
-            vec2 channel = channels ? channelSurface(p, uv, bed, distance) : vec2(bed, 0.0);
+            if (region.y > 0.0 && distance < 300.0) {
+                vec3 basis = vec3(metric.x + 0.28 * metric.y, metric.y * 0.88 + 0.32 * metric.z, metric.z * 1.2);
+                float grain = (reliefProfile(noiseVolume(basis * $REGIONAL_RIDGE_FREQUENCY + offset)) - 0.13) *
+                    $REGIONAL_RIDGE_AMPLITUDE_KM * (1.0 - smoothstep(95.0, 300.0, distance));
+                if (distance < 90.0) {
+                    grain += noiseVolume(metric * $REGIONAL_GRAIN_FREQUENCY + offset).y * $REGIONAL_GRAIN_AMPLITUDE_KM *
+                        (1.0 - smoothstep(25.0, 90.0, distance));
+                }
+                region.x += grain * (1.0 - region.z) * smoothstep(0.06, 0.6, elevation) *
+                    (0.30 + 1.1 * smoothstep(0.02, 0.40, base.y));
+            }
+            region.x = max(elevation * 0.04, region.x);
+            float bed = region.x;
+            if (region.y < 1.0) {
+                float detail = 0.0;
+                float amount = smoothstep(0.06, 0.59, elevation) *
+                    (0.038 + 1.38 * smoothstep(0.03, 0.37, base.y) + 0.64 * smoothstep(0.32, 1.29, elevation));
+                if (distance < ${terrainBands.first().fadesBy} && amount > 0.001) {
+                    vec3 basis = vec3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22);
+                    vec3 warp = terrainNoise(metric * 0.014 + offset);
+                    $bands
+                }
+                detail *= amount;
+                float limit = detail >= 0.0 ? 0.54 + 1.85 * smoothstep(0.37, 2.25, elevation) + 0.32 * base.y : elevation * 0.82;
+                float span = limit * 0.68;
+                float excess = max(0.0, abs(detail) - limit * 0.32);
+                float displacement = abs(detail) - excess * excess / (span + excess);
+                float fallback = min(elevation + displacement * sign(detail), $TERRAIN_CEILING_KM - 0.5);
+                bed = mix(fallback, region.x, region.y);
+            }
+            vec2 channel = channelSurface(p, uv, bed, distance, region.y);
             vec4 lake = appearance(uv, 1.0);
             float lakeDepth = max(decodeHeight(lake) / max(lake.b, 0.001) - channel.x, 0.0) * smoothstep(0.23, 0.52, lake.b);
-            return vec4(channel.x + lakeDepth, bed, lakeDepth, channel.y);
+            return vec4(channel.x + lakeDepth, channel.x, lakeDepth, channel.y);
         }
 
         float heightAlong(float t, float b, float radial) {
@@ -213,7 +260,7 @@ internal fun planetFragment(): String {
         float gapAt(vec3 ray, float b, float t) {
             vec3 position = eye + ray * t;
             float radial = length(position);
-            return heightAlong(t, b, radial) - terrainAt(position / radial, t, true).x;
+            return heightAlong(t, b, radial) - terrainAt(position / radial, t).x;
         }
 
         // Entry, exit and discriminant. The near root avoids subtracting similar distances.
@@ -279,7 +326,7 @@ internal fun planetFragment(): String {
         }
 
         vec3 shadeSurface(vec3 ray, vec3 p, float distance) {
-            vec4 surface = terrainAt(p, distance, true);
+            vec4 surface = terrainAt(p, distance);
             vec2 uv = atlasCoordinates(p);
             vec4 weather = appearance(uv, 2.0);
             vec3 albedo = appearance(uv, 0.0).rgb;
@@ -311,10 +358,18 @@ internal fun planetFragment(): String {
                 vec3 axis = abs(p.z) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
                 vec3 east = normalize(cross(axis, p));
                 vec3 north = cross(p, east);
-                float stride = clamp(distance * textureInfo.w * 2.2, 0.135, 11.0);
-                float x = terrainAt(normalize(p + east * (stride / R)), distance, true).x;
-                float y = terrainAt(normalize(p + north * (stride / R)), distance, true).x;
+                vec3 region = regionalTerrain(p);
+                float stride = max(clamp(distance * textureInfo.w * 2.2, 0.135, 11.0),
+                    region.y * $REGIONAL_NORMAL_STRIDE_KM);
+                float x = terrainAt(normalize(p + east * (stride / R)), distance).x;
+                float y = terrainAt(normalize(p + north * (stride / R)), distance).x;
                 vec3 gradient = (east * (x - surface.x) + north * (y - surface.x)) / stride;
+                if (region.y > 0.0) {
+                    float west = terrainAt(normalize(p - east * (stride / R)), distance).x;
+                    float south = terrainAt(normalize(p - north * (stride / R)), distance).x;
+                    vec3 centred = (east * (x - west) + north * (y - south)) / (2.0 * stride);
+                    gradient = mix(gradient, centred, region.y);
+                }
                 normal = normalize(p - gradient * 1.23);
                 vec3 cover = appearance(uv, 3.0).rgb;
                 float slope = 1.0 - max(dot(normal, p), 0.0);
@@ -336,6 +391,9 @@ internal fun planetFragment(): String {
                     albedo *= 1.0 + surfacePatch.y * fine * (0.016 + moistForest * 0.048 + rock * 0.04) * (1.0 - cover.b);
                 }
                 float floodplain = smoothstep(0.18, 0.90, weather.g) * (1.0 - smoothstep(0.003, 0.03, slope));
+                float alluvium = region.z * region.y * (1.0 - smoothstep(0.005, 0.035, slope));
+                vec3 sediment = mix(vec3(0.86, 0.77, 0.62), vec3(0.61, 0.71, 0.51), cover.g);
+                albedo = mix(albedo, sediment, alluvium * 0.25);
                 albedo *= 1.0 - floodplain * cover.g * (0.08 + moistForest * 0.19);
                 vec3 stream = ${LandscapeColors.river.glsl()} * vec3(0.64, 0.69, 0.66);
                 vec3 winter = appearance(uv, 4.0).rgb;
@@ -381,7 +439,7 @@ internal fun planetFragment(): String {
                         (length(samplePosition) + R + surface.x);
                     // Distant shadows integrate across more ground than the foreground normal.
                     float sampleDistance = distance * (1.0 + 0.28 * smoothstep(320.0, 720.0, distance));
-                    float h = terrainAt(normalize(samplePosition), max(sampleDistance, 48.0), false).x;
+                    float h = terrainAt(normalize(samplePosition), sampleDistance).x;
                     obstruction = max(obstruction, smoothstep(0.02, 0.18, h - surface.x - radialOffset));
                 }
                 shadow *= 1.0 - obstruction * 0.89 * (1.0 - smoothstep(1200.0, 1950.0, distance));

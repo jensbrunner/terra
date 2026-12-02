@@ -18,6 +18,8 @@ import kotlin.math.sqrt
 internal class PlanetSurfaceView(private val surface: IcosphereSurface) : ShadedView(PLANET_PROGRAM) {
     private lateinit var fields: PhysicalGlobeFields
     private lateinit var camera: PlanetCamera
+    private var region: RegionalLandscape? = null
+    private var refinement = 0.0
     private var clouds = false
     private var sun = Vector3(1.0, 0.0, 0.0)
     private var edges = emptyList<Vector3>()
@@ -29,10 +31,13 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
 
     fun present(
         fields: PhysicalGlobeFields, camera: PlanetCamera, selectedTile: Int?, clouds: Boolean, sun: Vector3?,
-        pixelsPerUnit: Double = 1.0, interacting: Boolean = false
+        pixelsPerUnit: Double = 1.0, interacting: Boolean = false,
+        region: RegionalLandscape? = null, refinement: Double = 0.0
     ) {
         this.fields = fields
         this.camera = camera
+        this.region = region
+        this.refinement = refinement
         this.clouds = clouds
         pixelScale = pixelsPerUnit
         preview = interacting
@@ -79,7 +84,9 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
             savedTextures.copyFrom(ctx.textureUnits, sampler)
             ctx.textureUnits.set(sampler, ctx.getTex(texture).base, AGTextureUnitInfo(linear = true))
         }
-        bind(TerrainSampler, fields.terrain)
+        val region = region
+        val terrain = region?.texture ?: fields.terrain
+        bind(TerrainSampler, terrain)
         bind(AppearanceSampler, fields.appearance)
         val channels = fields.channels
         bind(DetailSampler, channels.bitmap)
@@ -91,6 +98,10 @@ internal class PlanetSurfaceView(private val surface: IcosphereSurface) : Shaded
             vector(PlanetUniforms.look, camera.look, if (clouds) 1.0 else 0.0)
             vector(PlanetUniforms.zenith, camera.zenith, camera.altitude)
             vector(PlanetUniforms.sun, this@PlanetSurfaceView.sun)
+            val projection = region?.projection
+            vector(PlanetUniforms.regionCentre, projection?.forward ?: camera.zenith, if (region == null) 0.0 else refinement)
+            vector(PlanetUniforms.regionEast, projection?.right ?: camera.right, terrain.height.toDouble())
+            vector(PlanetUniforms.regionNorth, projection?.up ?: camera.up)
             val zero = Vector3(0.0, 0.0, 0.0)
             vector(PlanetUniforms.edgeA, edges.getOrElse(0) { zero }, if (edges.isEmpty()) 0.0 else 1.0)
             vector(PlanetUniforms.edgeB, edges.getOrElse(1) { zero })
@@ -131,6 +142,9 @@ private object PlanetUniforms : UniformBlock(fixedLocation = 5) {
     val edgeC by vec4()
     val textureInfo by vec4()
     val detailInfo by vec4()
+    val regionCentre by vec4()
+    val regionEast by vec4()
+    val regionNorth by vec4()
 }
 
 // The pinned KorGE generator does not resolve nested GLSL function dependencies.
@@ -139,5 +153,6 @@ private val PLANET_PROGRAM = ShadedView.buildShader("Terra perspective planet") 
     // KorGE uses the shader metadata to bind these textures and uniforms.
     SET(out, texture2D(TerrainSampler, v_Tex) + texture2D(AppearanceSampler, v_Tex) + texture2D(DetailSampler, v_Tex) +
         PlanetUniforms.right + PlanetUniforms.up + PlanetUniforms.look + PlanetUniforms.zenith +
-        PlanetUniforms.sun + PlanetUniforms.edgeA + PlanetUniforms.edgeB + PlanetUniforms.edgeC + PlanetUniforms.textureInfo + PlanetUniforms.detailInfo)
+        PlanetUniforms.sun + PlanetUniforms.edgeA + PlanetUniforms.edgeB + PlanetUniforms.edgeC + PlanetUniforms.textureInfo + PlanetUniforms.detailInfo +
+        PlanetUniforms.regionCentre + PlanetUniforms.regionEast + PlanetUniforms.regionNorth)
 }.let { it.copy(fragment = FragmentShader(mapOf("GLSL" to planetFragment()), it.fragment.stm)) }

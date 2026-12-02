@@ -31,16 +31,19 @@ internal data class ReliefBand(
     fun sample(metric: Vector3, warp: Vector3, phase: Vector3, range: Double): Double {
         val basis = Vector3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22)
         val noise = PlanetNoise.sample((basis + warp * 24.0) * frequency + phase)
-        val highest = maxOf(noise.x, noise.y, noise.z)
-        val runnerUp = maxOf(minOf(noise.x, noise.y), minOf(maxOf(noise.x, noise.y), noise.z))
-        // Smooth uplift carries the mass of the range, localized crests define
-        // its summits, and junctions in the fields add branching valley cuts.
-        val crest = 1 - abs(noise.y * 0.86 + noise.z * 0.14)
-        val ridge = crest * crest * crest * (0.30 + 0.70 * smoothRange(-0.28, 0.7, noise.x))
-        val valley = 1 - smoothRange(0.0, 0.46, highest - runnerUp)
-        val profile = 0.76 * noise.x + 0.36 * noise.z + 0.86 * (ridge - 0.20) - valley * valley * 0.18
-        return profile * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
+        return reliefProfile(noise) * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
     }
+}
+
+private fun reliefProfile(noise: Vector3): Double {
+    val highest = maxOf(noise.x, noise.y, noise.z)
+    val runnerUp = maxOf(minOf(noise.x, noise.y), minOf(maxOf(noise.x, noise.y), noise.z))
+    // Smooth uplift carries the mass of the range, localized crests define
+    // its summits, and junctions in the fields add branching valley cuts.
+    val crest = 1 - abs(noise.y * 0.86 + noise.z * 0.14)
+    val ridge = crest * crest * crest * (0.30 + 0.70 * smoothRange(-0.28, 0.7, noise.x))
+    val valley = 1 - smoothRange(0.0, 0.46, highest - runnerUp)
+    return 0.76 * noise.x + 0.36 * noise.z + 0.86 * (ridge - 0.20) - valley * valley * 0.18
 }
 
 internal val terrainBands = listOf(
@@ -68,54 +71,87 @@ private fun visualBed(elevation: Double, ruggedness: Double, detail: Double): Do
     return (elevation + displacement * sign(detail)).coerceAtMost(TERRAIN_CEILING_KM - 0.5)
 }
 
-private fun shoreDisplacement(elevation: Double, ruggedness: Double, distance: Double, metric: Vector3, seed: Vector3): Double {
-    val fade = (1 - smoothRange(0.06, 0.48, abs(elevation))) * (1 - smoothRange(450.0, 2300.0, distance))
+private fun shoreDisplacement(elevation: Double, ruggedness: Double, metric: Vector3, seed: Vector3): Double {
+    val fade = (1 - smoothRange(0.06, 0.48, abs(elevation)))
     if (fade == 0.0) return 0.0
     val irregularity = PlanetNoise.sample(metric * 0.105 + seed).x * 0.068 +
-        PlanetNoise.sample(metric * 0.71 + seed).y * 0.023 * (1 - smoothRange(35.0, 260.0, distance))
+        PlanetNoise.sample(metric * 0.71 + seed).y * 0.023
     return irregularity * (0.37 + 0.63 * ruggedness) * fade
 }
 
 /** Camera-independent textures. Geometry survives weather and vegetation updates. */
 internal class PhysicalGlobeFields(val terrain: Bitmap32, val appearance: Bitmap32, val phase: Double, val channels: PlanetChannels) {
+    private val seed = Vector3(phase, phase * 0.63, phase * -0.47)
+
     private fun sample(p: Vector3, bitmap: Bitmap32, band: Int): Pair<Double, Double> {
         val rows = terrain.height
         val x = 1 + (0.5 + atan2(p.y, p.x) / (2 * PI)) * (terrain.width - 2)
         val y = (0.5 - asin(p.z.coerceIn(-1.0, 1.0)) / PI) * (rows - 1)
-        val left = x.toInt().coerceIn(0, terrain.width - 2)
-        val top = y.toInt().coerceAtMost(rows - 2)
-        val fx = x - left
-        val fy = y - top
-        var metres = 0.0
-        var fraction = 0.0
-        for (dy in 0..1) for (dx in 0..1) {
-            val weight = (if (dx == 0) 1 - fx else fx) * (if (dy == 0) 1 - fy else fy)
-            val texel = RGBA(bitmap.ints[(rows * band + top + dy) * bitmap.width + left + dx])
-            metres += (((texel.r shl 8) + texel.g - 32768) * 0.0005) * weight
-            fraction += (texel.b / 255.0) * weight
-        }
-        return metres to fraction
+        return sampleTerrainTexels(bitmap, x, rows * band + y, rows * (band + 1) - 2)
     }
 
-    fun height(p: Vector3, distance: Double): Double {
-        val (base, ruggedness) = sample(p, terrain, 0)
-        if (base <= -0.48) return 0.0
-        val metric = p * PLANET_RADIUS_KM
-        val seed = Vector3(phase, phase * 0.63, phase * -0.47)
-        val coast = base + shoreDisplacement(base, ruggedness, distance, metric, seed)
-        if (coast <= 0.0) return 0.0
+    fun coarse(p: Vector3) = sample(p, terrain, 0)
+
+    fun coast(p: Vector3, base: Double, ruggedness: Double) =
+        base + shoreDisplacement(base, ruggedness, p * PLANET_RADIUS_KM, seed)
+
+    fun proceduralBed(p: Vector3, coast: Double, ruggedness: Double, distance: Double, bandCount: Int = terrainBands.size): Double {
         val strength = reliefStrength(coast, ruggedness)
-        val detail = if (distance < terrainBands.first().fadesBy) {
-            val warp = PlanetNoise.sample(metric * 0.014 + seed)
-            terrainBands.sumOf { band ->
-                if (distance >= band.fadesBy) 0.0 else band.sample(metric, warp, seed, distance)
-            } * strength
+        if (strength <= 0.001 || distance >= terrainBands.first().fadesBy) return coast
+        val metric = p * PLANET_RADIUS_KM
+        val warp = PlanetNoise.sample(metric * 0.014 + seed)
+        var detail = 0.0
+        for (i in 0 until bandCount) {
+            val band = terrainBands[i]
+            if (distance < band.fadesBy) detail += band.sample(metric, warp, seed, distance)
+        }
+        return visualBed(coast, ruggedness, detail * strength)
+    }
+
+    fun height(p: Vector3, distance: Double, region: RegionalLandscape? = null, refinement: Double = 0.0): Double {
+        val (base, ruggedness) = coarse(p)
+        val coast = coast(p, base, ruggedness)
+        val regional = region?.sample(p, refinement)
+        val weight = regional?.weight ?: 0.0
+        if (coast <= 0.0) return maxOf(0.0, coast + ((regional?.height ?: coast) - coast) * weight)
+        val grain = if (regional != null && distance < 300.0) {
+            val metric = p * PLANET_RADIUS_KM
+            val ridgeSignal = PlanetNoise.sample(Vector3(metric.x + 0.28 * metric.y,
+                metric.y * 0.88 + 0.32 * metric.z, metric.z * 1.2) * REGIONAL_RIDGE_FREQUENCY + seed)
+            val ridge = (reliefProfile(ridgeSignal) - 0.13) * REGIONAL_RIDGE_AMPLITUDE_KM *
+                (1 - smoothRange(95.0, 300.0, distance))
+            val fine = if (distance < 90.0) {
+                PlanetNoise.sample(metric * REGIONAL_GRAIN_FREQUENCY + seed).y * REGIONAL_GRAIN_AMPLITUDE_KM *
+                    (1 - smoothRange(25.0, 90.0, distance))
+            } else 0.0
+            (ridge + fine) * (1 - regional.alluvium) * smoothRange(0.06, 0.6, coast) *
+                (0.30 + 1.1 * smoothRange(0.02, 0.40, ruggedness))
         } else 0.0
-        val bed = visualBed(coast, ruggedness, detail)
-        val channelBed = channels.bed(p, bed, distance)
+        val refined = maxOf(coast * 0.04, (regional?.height ?: coast) + grain)
+        val bed = if (weight >= 1.0) refined else {
+            val fallback = proceduralBed(p, coast, ruggedness, distance)
+            fallback + (refined - fallback) * weight
+        }
+        val channelBed = channels.bed(p, bed, distance, weight)
         val (weightedLevel, coverage) = sample(p, appearance, 1)
         return lakeSurface(channelBed, weightedLevel, coverage)
     }
+}
+
+internal fun sampleTerrainTexels(bitmap: Bitmap32, x: Double, y: Double, maxTop: Int): Pair<Double, Double> {
+    val left = x.toInt().coerceIn(0, bitmap.width - 2)
+    val top = y.toInt().coerceAtMost(maxTop)
+    val fx = x - left
+    val fy = y - top
+    var height = 0.0
+    var fraction = 0.0
+    for (dy in 0..1) for (dx in 0..1) {
+        val weight = (if (dx == 0) 1 - fx else fx) * (if (dy == 0) 1 - fy else fy)
+        val texel = RGBA(bitmap.ints[(top + dy) * bitmap.width + left + dx])
+        height += (((texel.r shl 8) + texel.g - 32768) * 0.0005) * weight
+        fraction += (texel.b / 255.0) * weight
+    }
+    return height to fraction
 }
 
 internal fun lakeSurface(bed: Double, weightedLevel: Double, coverage: Double) =

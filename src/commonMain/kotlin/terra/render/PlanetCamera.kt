@@ -11,14 +11,15 @@ internal data class ScenicView(
 /** A north-up perspective camera with a stable east axis at both poles. Distances are in km. */
 internal class PlanetCamera(
     val projection: GlobeProjection, val width: Double, val height: Double,
-    range: Double, requestedTilt: Double, private val fields: PhysicalGlobeFields, heading: Double = 0.0, lens: Double = 1.0
+    range: Double, requestedTilt: Double, private val fields: PhysicalGlobeFields, heading: Double = 0.0, lens: Double = 1.0,
+    private val region: RegionalLandscape? = null, private val refinement: Double = 0.0
 ) {
     val zenith = projection.forward
     private val headingNorth = projection.up * cos(heading) + projection.right * sin(heading)
     val right = projection.right * cos(heading) - projection.up * sin(heading)
     val focal = focalLength(width, height) *
         (1 + (lens - 1) * smoothRange(110.0, 650.0, range) * (1 - smoothRange(1700.0, 4400.0, range)))
-    val altitude = range + fields.height(zenith, range) * (1 - smoothRange(50.0, 500.0, range))
+    val altitude = range + surfaceHeight(zenith, range) * (1 - smoothRange(50.0, 500.0, range))
     val tilt = requestedTilt * (1 - smoothRange(190.0, 1400.0, range))
     val look = zenith * -cos(tilt) + headingNorth * sin(tilt)
     val up = headingNorth * cos(tilt) + zenith * sin(tilt)
@@ -26,9 +27,11 @@ internal class PlanetCamera(
     val eye = zenith * eyeRadius
     val clearance: Double by lazy {
         var aboveGround = range
-        repeat(3) { aboveGround = altitude - fields.height(zenith, aboveGround) }
+        repeat(3) { aboveGround = altitude - surfaceHeight(zenith, aboveGround) }
         aboveGround
     }
+
+    private fun surfaceHeight(point: Vector3, distance: Double) = fields.height(point, distance, region, refinement)
 
     fun ray(x: Double, y: Double) =
         (look + right * ((x - width * 0.5) / focal) + up * ((height * 0.5 - y) / focal)).normalized()
@@ -52,7 +55,7 @@ internal class PlanetCamera(
         fun gap(t: Double, position: Vector3): Double {
             val radius = position.length()
             val height = (startHeightTimesRadius + t * (2 * b + t)) / (radius + PLANET_RADIUS_KM)
-            return height - fields.height(position * (1 / radius), t)
+            return height - surfaceHeight(position * (1 / radius), t)
         }
 
         var last = distance
@@ -87,7 +90,7 @@ internal class PlanetCamera(
     }
 
     fun projectDirection(point: Vector3, tangent: Vector3): Vector3 {
-        val sight = point * (PLANET_RADIUS_KM + fields.height(point, (point * PLANET_RADIUS_KM - eye).length())) - eye
+        val sight = point * (PLANET_RADIUS_KM + surfaceHeight(point, (point * PLANET_RADIUS_KM - eye).length())) - eye
         val along = sight.dot(look).coerceAtLeast(0.1)
         return Vector3(tangent.dot(right) - sight.dot(right) / along * tangent.dot(look),
             -(tangent.dot(up) - sight.dot(up) / along * tangent.dot(look)), 0.0)

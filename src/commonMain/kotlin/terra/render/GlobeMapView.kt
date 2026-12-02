@@ -5,11 +5,19 @@ import korlibs.image.bitmap.slice
 import korlibs.korge.view.Container
 import korlibs.korge.view.image
 import korlibs.korge.view.xy
+import kotlinx.coroutines.CloseableCoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.withContext
+import terra.climate.YEAR_SECONDS
+import terra.simulation.PlanetTime
+import terra.simulation.SimulationSpeed
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.IcosphereSurface
 import terra.world.PlanetScale
@@ -17,11 +25,13 @@ import terra.world.PhysicalGeography
 import terra.world.Vector3
 import terra.world.coordinate
 import kotlin.math.*
+import kotlin.time.TimeSource
 
 private const val HOME_LONGITUDE = 0.72
 private const val HOME_LATITUDE = 0.25
 
 /** Camera changes are immediate on the globe shader. Preparation only observes committed snapshots. */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class GlobeMapView(
     parent: Container, private val surface: IcosphereSurface, private val scope: CoroutineScope,
     private val onFirstFrame: () -> Unit
@@ -70,6 +80,15 @@ internal class GlobeMapView(
     private var displayed: Frame? = null
     val hasFrame get() = displayed != null
     private var renderJob: Job? = null
+    private data class RegionKey(val generation: Long, val geography: PhysicalGeography, val centre: Vector3)
+    private var regionalWorker: CloseableCoroutineDispatcher? = null
+    private var regionalJob: Job? = null
+    private var regionalRequest: RegionKey? = null
+    private var regionalResult: Pair<RegionKey, RegionalLandscape>? = null
+    private var regionalOpacity = 0.0
+    private var regionalBuildSeconds = 0.45
+    private var regionalCheckSeconds = 0.15
+    private val geographyStepYears = IcosphereSurface.stepYears(surface.frequency)
     private var physicalAtlas: Atlas.Planet? = null
     private var analyticalAtlas: Atlas.Map? = null
     private var onGlobe: Atlas.Map? = null
@@ -121,6 +140,11 @@ internal class GlobeMapView(
         val changed = previous == null || !FieldRequest(this.layer, previous).matches(FieldRequest(layer, snapshot)) ||
             this.wind != wind || (wind && previous.weather !== snapshot.weather) ||
             (solar && (previous.weather !== snapshot.weather || previous.progress.deepTime != snapshot.progress.deepTime))
+        if (previous != null && previous.progress.generation != snapshot.progress.generation) {
+            cancelRegionalWork()
+            regionalResult = null
+            regionalOpacity = 0.0
+        }
         presentation = snapshot
         this.layer = layer
         this.wind = wind
@@ -264,7 +288,10 @@ internal class GlobeMapView(
         render()
     }
 
-    fun advanceCamera(seconds: Double) {
+    fun advanceCamera(seconds: Double, speed: SimulationSpeed, paused: Boolean) {
+        val yearsPerSecond = if (paused) 0.0 else
+            (speed.simulatedSecondsPerRealSecond?.div(YEAR_SECONDS) ?: Double.POSITIVE_INFINITY)
+        advanceRegion(seconds, yearsPerSecond)
         if (!physicalView || range == desiredRange) return
         val delta = ln(desiredRange / range)
         range = if (abs(delta) <= 0.002) desiredRange else range * exp(delta * (1 - exp(-17 * seconds)))
@@ -273,7 +300,7 @@ internal class GlobeMapView(
         if (anchor != null && atlas != null) {
             // Correct the geographic target against the displayed terrain during the descent.
             for (iteration in 0..1) {
-                val pose = PlanetCamera(camera, viewportWidth, viewportHeight, range, tilt, atlas.fields, heading, lens)
+                val pose = flightCamera(camera, viewportWidth, viewportHeight, range, tilt, atlas, heading, lens)
                 val hit = pose.pointAt(anchor.x, anchor.y) ?: break
                 val correction = hit.cross(anchor.point).cross(camera.forward)
                 if (correction.length() < 1e-9) break
@@ -283,6 +310,86 @@ internal class GlobeMapView(
         if (range == desiredRange) zoomAnchor = null
         render()
     }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun advanceRegion(seconds: Double, yearsPerSecond: Double) {
+        val geographyLifetime = geographyStepYears / yearsPerSecond
+        val atlas = physicalAtlas
+        val current = presentation
+        val eligible = physicalView && range < 170.0 && geographyLifetime >= maxOf(1.8, 4 * regionalBuildSeconds)
+        val result = regionalResult
+        val resultMatches = result != null && current?.progress?.generation == result.first.generation &&
+            current.world.geography === result.first.geography
+        val targetOpacity = if (eligible && resultMatches) 1.0 else 0.0
+        val nextOpacity = regionalOpacity + (targetOpacity - regionalOpacity).coerceIn(-seconds * 3.6, seconds * 3.6)
+        if (nextOpacity != regionalOpacity) {
+            regionalOpacity = nextOpacity
+            render()
+        }
+        if (!eligible || atlas == null || current == null) {
+            cancelRegionalWork()
+            return
+        }
+        regionalCheckSeconds += seconds
+        if (interacting || range != desiredRange || regionalCheckSeconds < 0.15) return
+        regionalCheckSeconds = 0.0
+        val input = atlas.request.snapshot
+        if (input.progress.generation != current.progress.generation || input.world.geography !== current.world.geography) {
+            cancelRegionalWork()
+            return
+        }
+        val frame = displayed ?: return
+        if (frame.flight == null) return
+        val pose = PlanetCamera(frame.camera, frame.flight.width, frame.flight.height, frame.range, frame.tilt,
+            atlas.fields, frame.heading, frame.lens)
+        val point = pose.pointAt(pose.width * 0.5, pose.height * 0.5) ?: pose.zenith
+        val existing = regionalRequest
+        val centre = Vector3(round(point.x * 65), round(point.y * 65), round(point.z * 65)).normalized()
+        val request = RegionKey(input.progress.generation, input.world.geography, centre)
+        if (existing == request) return
+        if (regionalResult?.first == request) {
+            regionalRequest = request
+            regionalJob?.cancel()
+            return
+        }
+        if (regionalJob?.isCompleted == false) {
+            cancelRegionalWork()
+            return
+        }
+        val time = current.progress.time
+        val yearsUntilStep = geographyStepYears - time.years % geographyStepYears -
+            time.millisOfYear.toDouble() / PlanetTime.MILLIS_PER_YEAR
+        if (yearsUntilStep / yearsPerSecond < 2 * regionalBuildSeconds) return
+        val coordinate = centre.coordinate()
+        val projection = GlobeProjection(coordinate.longitudeRadians, coordinate.latitudeRadians)
+        val anchor = surface.tileAtVector(centre.x, centre.y, centre.z)
+        val dispatcher = regionalWorker ?: newSingleThreadContext("Terra landscape").also { regionalWorker = it }
+        regionalRequest = request
+        regionalJob = scope.launch {
+            val start = TimeSource.Monotonic.markNow()
+            val landscape = withContext(dispatcher) {
+                buildRegionalLandscape(projection, atlas.fields, input, anchor) { ensureActive() }
+            }
+            regionalBuildSeconds = start.elapsedNow().inWholeNanoseconds / 1e9
+            if (regionalRequest == request && presentation?.progress?.generation == request.generation &&
+                presentation?.world?.geography === request.geography) {
+                regionalResult = request to landscape
+                regionalOpacity = 0.0
+            }
+        }
+    }
+
+    private fun matchingRegion(atlas: Atlas.Planet): RegionalLandscape? {
+        if (regionalOpacity <= 0.0 || range >= 205.0) return null
+        val (key, landscape) = regionalResult ?: return null
+        val input = atlas.request.snapshot
+        return landscape.takeIf { key.generation == input.progress.generation && key.geography === input.world.geography }
+    }
+
+    private fun flightCamera(
+        projection: GlobeProjection, width: Double, height: Double, range: Double, tilt: Double,
+        atlas: Atlas.Planet, heading: Double, lens: Double
+    ) = PlanetCamera(projection, width, height, range, tilt, atlas.fields, heading, lens, matchingRegion(atlas), regionalOpacity)
 
     private fun setRange(value: Double) {
         range = value
@@ -319,9 +426,21 @@ internal class GlobeMapView(
 
     val clearanceKm get() = displayed?.flight?.clearance
 
+    private fun cancelRegionalWork() {
+        regionalRequest = null
+        regionalJob?.cancel()
+    }
+
+    fun stopRefinement() {
+        cancelRegionalWork()
+        regionalWorker?.close()
+        regionalWorker = null
+    }
+
     fun close() {
         pending = null
         renderJob?.cancel()
+        stopRefinement()
         planet.removeFromParent()
         globe.removeFromParent()
         image.removeFromParent()
@@ -399,11 +518,11 @@ internal class GlobeMapView(
     private fun publishAtlas(atlas: Atlas, frame: Frame) {
         val snapshot = if (atlas.request.matches(frame.fields)) frame.fields.snapshot else atlas.request.snapshot
         val flight = when (atlas) {
-            is Atlas.Planet -> PlanetCamera(frame.camera, frame.viewport.viewWidth, frame.viewport.viewHeight,
-                frame.range, frame.tilt, atlas.fields, frame.heading, frame.lens).also { pose ->
+            is Atlas.Planet -> flightCamera(frame.camera, frame.viewport.viewWidth, frame.viewport.viewHeight,
+                frame.range, frame.tilt, atlas, frame.heading, frame.lens).also { pose ->
                 planet.present(atlas.fields, pose, frame.selection, clouds && !snapshot.progress.deepTime,
                     if (solar && !snapshot.progress.deepTime) snapshot.weather.sunDirection() else null,
-                    pixelsPerUnit, interacting || range != desiredRange)
+                    pixelsPerUnit, interacting || range != desiredRange, matchingRegion(atlas), regionalOpacity)
             }
             is Atlas.Map -> {
                 if (onGlobe !== atlas) {
