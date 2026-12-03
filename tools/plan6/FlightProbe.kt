@@ -62,6 +62,11 @@ internal suspend fun Stage.captureFlight() {
     val sunTangent = preset.projection.up * 0.5 - preset.projection.right * 0.6
     val sun = if (lowSun) (sunTangent.normalized() + preset.projection.forward * kotlin.math.tan(8 * PI / 180)).normalized()
         else (preset.projection.forward * 0.5 + sunTangent).normalized()
+    if (System.getenv("FLIGHT_GPU_ROUTE") != null) {
+        val cameras = recordGpuRoute(snapshot, preset)
+        auditGpuTerrain(fields, preset, cameras.first().regions, sun, cameras)
+        kotlin.system.exitProcess(0)
+    }
     fun camera(regions: RegionalCoverage) = PlanetCamera(preset.projection, 1080.0, 760.0, preset.range, preset.tilt,
         fields, preset.heading, regions = regions)
     val reference = camera(RegionalCoverage.Empty)

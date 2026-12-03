@@ -24,7 +24,7 @@ def main(mode, extra):
     valid = ("baseline", "fixed", "route", "route-footprint", "route-stress", "route-uncapped", "route-full-upload", "transitions", "water-audit", "benchmark-baseline", "benchmark",
              "interactive-baseline", "interactive", "dem", "cascade", "frame", "frame-uncapped",
              "frame-short", "frame-no-ocean-bound", "frame-no-ridge-guard", "rays", "rays-mesh", "rays-ridge", "rays-no-ocean-bound", "rays-legacy",
-             "rays-grazing", "rays-uncapped", "gpu-mesh")
+             "rays-grazing", "rays-uncapped", "gpu-mesh", "gpu-route")
     if mode not in valid:
         raise SystemExit("Mode must be one of " + ", ".join(valid))
     baseline = mode.endswith("baseline")
@@ -38,6 +38,7 @@ def main(mode, extra):
     env.pop("FLIGHT_RAYS", None)
     env.pop("FLIGHT_MESH", None)
     env.pop("FLIGHT_GPU_MESH", None)
+    env.pop("FLIGHT_GPU_ROUTE", None)
     env.pop("FLIGHT_REQUIRE_ACCURACY", None)
     if env.get("FLIGHT_LOG_RAY"):
         env.setdefault("FLIGHT_CHECK_PIXELS", env["FLIGHT_LOG_RAY"])
@@ -49,6 +50,8 @@ def main(mode, extra):
         env["FLIGHT_CASCADE"] = "1"
     if mode == "gpu-mesh":
         env["FLIGHT_GPU_MESH"] = "1"
+    if mode == "gpu-route":
+        env["FLIGHT_GPU_ROUTE"] = "1"
     if mode.startswith("frame"):
         env["FLIGHT_RENDER_TIMES"] = "1"
     if mode.startswith("rays"):
@@ -221,6 +224,12 @@ def prepare_flight(project, baseline):
     for name in ("FlightProbe.kt", "FlightRouteProbe.kt", "FlightRayProbe.kt", "FlightMeshProbe.kt", "FlightGpuMeshProbe.kt"):
         shutil.copyfile(TOOL / name, desktop / name)
     replace(common / "PlanetSurfaceView.kt", "private class RegionalTerrainAtlas", "internal class RegionalTerrainAtlas")
+    replace(common / "PlanetSurfaceView.kt", "    fun page(slot: Int) = slots[slot]", """    fun page(slot: Int) = slots[slot]
+
+    fun probeTakeUploads(apply: (Bitmap32, Int, Int, Int, Int) -> Unit) {
+        for (page in pending) if (page != null) apply(page.bitmap, page.x, page.y, page.table, page.tableWidth)
+        pending.fill(null)
+    }""")
     replace(common / "GlobeMapView.kt", "    val hasFrame get()", """    fun probeTarget(point: Vector3) {
         target(point)
         render()

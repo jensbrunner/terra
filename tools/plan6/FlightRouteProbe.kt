@@ -19,6 +19,39 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.time.TimeSource
 
+internal suspend fun Stage.recordGpuRoute(snapshot: WorldPresentationSnapshot, start: ScenicView): List<PlanetCamera> {
+    val root = container()
+    val map = GlobeMapView(root, snapshot.world.surface, CoroutineScope(coroutineContext)) {}
+    try {
+        map.resize(1080.0, 760.0, 1.0)
+        map.update(snapshot, GlobeLayer.Physical, false)
+        repeat(300) { if (!map.hasFrame) delay(10) }
+        check(map.hasFrame && map.mountainFlyover(false))
+        val cameras = ArrayList<PlanetCamera>()
+        suspend fun sample(distanceKm: Int) {
+            val angle = distanceKm / PLANET_RADIUS_KM
+            map.probeTarget((start.projection.forward * cos(angle) + start.projection.right * sin(angle)).normalized())
+            map.advanceCamera(0.04, SimulationSpeed.REALTIME, true)
+            delay(18)
+            cameras += checkNotNull(map.probeFlight())
+        }
+        repeat(35) { sample(0) }
+        for (distance in 4..440 step 4) sample(distance)
+        repeat(18) { sample(440) }
+        for (distance in 436 downTo 0 step 4) sample(distance)
+        val addresses = cameras.flatMap { camera -> camera.regions.pages.map { it.landscape.address } }.toSet()
+        val handoffs = cameras.zipWithNext().count { (a, b) ->
+            a.regions.pages.map { it.landscape.address } != b.regions.pages.map { it.landscape.address }
+        }
+        check(addresses.size > 9 && handoffs > 3)
+        println("GPU-ROUTE recorded frames=${cameras.size} routeLengthKm=880 uniquePages=${addresses.size} handoffs=$handoffs")
+        return cameras.dropWhile { camera -> camera.regions.pages.none { it.opacity > 0.0 } }
+    } finally {
+        map.close()
+        root.removeFromParent()
+    }
+}
+
 internal suspend fun Stage.probeFlightRoute(snapshot: WorldPresentationSnapshot, start: ScenicView) {
     val root = container()
     val map = GlobeMapView(root, snapshot.world.surface, CoroutineScope(coroutineContext)) {}
