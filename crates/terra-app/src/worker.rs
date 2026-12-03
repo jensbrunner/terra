@@ -262,3 +262,48 @@ fn simulation_thread(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_for(worker: &Worker, predicate: impl Fn(&Latest) -> bool) -> Latest {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let latest = worker.latest();
+            if predicate(&latest) {
+                return latest;
+            }
+            assert!(Instant::now() < until, "simulation state was not published");
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    #[test]
+    fn regenerating_during_max_replaces_epoch_and_pauses() {
+        let settings = WorldSettings {
+            frequency: 2,
+            ..Default::default()
+        };
+        let worker = Worker::start(settings, 0);
+        let initial = wait_for(&worker, |state| state.snapshot.is_some());
+        let id = initial.snapshot.unwrap().world_id;
+        worker.send(Command::Pace(Speed::Max)).unwrap();
+        wait_for(&worker, |state| {
+            state.snapshot.as_ref().is_some_and(|w| w.time.years() > 0)
+        });
+        worker
+            .send(Command::Generate(WorldSettings {
+                seed: 60821,
+                ..settings
+            }))
+            .unwrap();
+        let next = wait_for(&worker, |state| {
+            state.snapshot.as_ref().is_some_and(|w| w.world_id != id)
+        });
+        assert_eq!(next.speed, Speed::Paused);
+        let world = next.snapshot.unwrap();
+        assert_eq!(world.settings.seed, 60821);
+        assert_eq!(world.time, PlanetTime::default());
+    }
+}

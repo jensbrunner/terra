@@ -202,7 +202,10 @@ pub fn update(
         if motion != DVec3::ZERO {
             if rig.mode == Mode::Ground {
                 let candidate = terrain.ground_at(next, GROUND_LEVEL - 1);
-                if candidate.is_some_and(|point| point.normal.dot(next) >= 0.50) {
+                let blocked = rig
+                    .ground_anchor
+                    .is_some_and(|anchor| inside_shelter(next, anchor));
+                if !blocked && candidate.is_some_and(|point| point.normal.dot(next) >= 0.50) {
                     ground = candidate;
                     rig.direction = next;
                 }
@@ -278,4 +281,16 @@ pub fn rotate_front(rig: &mut CameraRig, direction: DVec3) {
 
 pub fn marker_rotation(radial: DVec3) -> Quat {
     DQuat::from_rotation_arc(DVec3::Y, radial).as_quat()
+}
+
+pub fn shelter_direction(anchor: DVec3) -> DVec3 {
+    let (east, north) = tangent(anchor);
+    (anchor + (4.5 * east + 3.5 * north) / PLANET_RADIUS_M).normalize()
+}
+
+fn inside_shelter(direction: DVec3, anchor: DVec3) -> bool {
+    let shelter = shelter_direction(anchor);
+    let offset = (direction - shelter) * PLANET_RADIUS_M;
+    let local = DQuat::from_rotation_arc(DVec3::Y, shelter).conjugate() * offset;
+    local.x.abs() < 1.47 && local.z.abs() < 1.37
 }

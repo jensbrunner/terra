@@ -33,6 +33,17 @@ use worker::{Latest, Speed, Worker};
 const SUN_DIRECTION: DVec3 = DVec3::new(0.7, -0.48, 0.53);
 
 #[derive(Resource)]
+struct SunPosition(DVec3);
+
+fn update_sun(sun: Res<SunPosition>, mut light: Single<&mut Transform, With<DirectionalLight>>) {
+    if sun.is_changed() {
+        light.rotation = Transform::IDENTITY
+            .looking_to((-sun.0).as_vec3(), Vec3::Z)
+            .rotation;
+    }
+}
+
+#[derive(Resource)]
 struct Atlas {
     latest: Latest,
     overlay: Overlay,
@@ -123,6 +134,7 @@ fn main() {
     .init_resource::<Atlas>()
     .init_resource::<CameraRig>()
     .init_resource::<Origin>()
+    .insert_resource(SunPosition(SUN_DIRECTION))
     .add_systems(Startup, setup)
     .add_systems(EguiPrimaryContextPass, ui::controls)
     .add_systems(
@@ -139,7 +151,7 @@ fn main() {
         )
             .chain(),
     )
-    .add_systems(Update, play_marker);
+    .add_systems(Update, (play_marker, update_sun));
     embedded_asset!(app, "survey-marker.gltf");
     if std::env::args().any(|argument| argument == "--check-gpu") {
         app.add_systems(Startup, gpu_check::verify_height_texture);
@@ -153,6 +165,8 @@ fn main() {
             samples: Vec::new(),
             stage: 0,
             started: None,
+            site: argument_value("--site"),
+            audit: std::env::args().any(|arg| arg == "--audit"),
         })
         .add_systems(Update, capture.after(terrain_render::move_origin));
     }
@@ -292,13 +306,10 @@ fn place_fixture(
             continue;
         };
         let radial = world.marker.direction;
-        let (east, north) = camera::tangent(radial);
         let position = match kind {
             LocalObject::Marker if !world.marker.deployed => continue,
             LocalObject::Marker => radial,
-            LocalObject::Shelter => {
-                (radial + (4.5 * east + 3.5 * north) / PLANET_RADIUS_M).normalize()
-            }
+            LocalObject::Shelter => camera::shelter_direction(radial),
         };
         if let Some(ground) = terrain.ground_at(position, 16) {
             transform.translation = (ground.position_m - origin.0).as_vec3();
@@ -327,6 +338,14 @@ struct Capture {
     samples: Vec<f32>,
     stage: usize,
     started: Option<f64>,
+    site: Option<String>,
+    audit: bool,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct CaptureScene<'w, 's> {
+    window: Single<'w, 's, &'static mut Window>,
+    sun: ResMut<'w, SunPosition>,
 }
 
 fn capture(
@@ -335,7 +354,7 @@ fn capture(
     mut rig: ResMut<CameraRig>,
     terrain: Res<TerrainView>,
     clock: Res<Time<Real>>,
-    mut window: Single<&mut Window>,
+    mut scene: CaptureScene,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = clock.elapsed_secs_f64();
@@ -360,20 +379,53 @@ fn capture(
                 rig.ground_ready,
                 rig.altitude_m
             );
+            if capture.audit && capture.stage == 2 {
+                audit_flight_geometry(&terrain, &rig);
+            }
             let name = ["orbit", "", "flight", "", "ground", "", "rebased", ""][capture.stage];
             shots.write(Photo(capture.directory.join(format!("{name}.png"))));
         }
         1 => {
             rig.mode = Mode::Flight;
             if let Some(world) = terrain.world() {
-                rig.direction = mountain_flight_start(world);
+                let scenic = capture.site.as_deref();
+                rig.direction = match scenic {
+                    Some("glacier") => {
+                        let id = world
+                            .climate
+                            .iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.grounded_ice_m.total_cmp(&b.1.grounded_ice_m))
+                            .unwrap()
+                            .0;
+                        world.surface.cells()[id].center
+                    }
+                    Some("alpine") => {
+                        let id = world
+                            .bed_m
+                            .iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.total_cmp(b.1))
+                            .unwrap()
+                            .0;
+                        world.surface.cells()[id].center
+                    }
+                    _ => mountain_flight_start(world),
+                };
+                if matches!(scenic, Some("glacier" | "alpine")) {
+                    let (east, north) = camera::tangent(rig.direction);
+                    scene.sun.0 = (0.42 * rig.direction - 0.86 * east + 0.26 * north).normalize();
+                    rig.direction =
+                        (rig.direction - 16_000.0 * north / PLANET_RADIUS_M).normalize();
+                }
                 rig.heading = 0.12;
             }
-            window.resolution.set(1080.0, 760.0);
+            scene.window.resolution.set(1080.0, 760.0);
         }
         3 => {
             rig.mode = Mode::Ground;
-            window.resolution.set(960.0, 640.0);
+            scene.sun.0 = SUN_DIRECTION;
+            scene.window.resolution.set(960.0, 640.0);
         }
         5 => rig.force_rebase = true,
         _ => {
@@ -407,4 +459,54 @@ fn mountain_flight_start(world: &terra_core::simulation::WorldSnapshot) -> DVec3
 
 fn argument_value(name: &str) -> Option<String> {
     std::env::args().skip_while(|arg| arg != name).nth(1)
+}
+
+fn audit_flight_geometry(terrain: &TerrainView, rig: &CameraRig) {
+    let Some(snapshot) = terrain.snapshot() else {
+        return;
+    };
+    let landscape = terra_landscape::Landscape::new(snapshot);
+    let right = rig.forward.cross(rig.up).normalize();
+    let slope = (27.0_f64.to_radians()).tan();
+    let focal = 760.0 / (2.0 * slope);
+    let mut error = Vec::new();
+    let mut misses = 0;
+    for row in 0..11 {
+        let y = 1.0 - f64::from(row) * 0.2;
+        for col in 0..15 {
+            let x = (f64::from(col) / 7.0 - 1.0) * 1080.0 / 760.0;
+            let ray = (rig.forward + slope * (x * right + y * rig.up)).normalize();
+            let Some(hit) = terrain.hit(rig.eye_m, ray) else {
+                misses += 1;
+                continue;
+            };
+            if hit.is_water || hit.distance_m > 45_000.0 {
+                continue;
+            }
+            let p = hit.point.position_m.normalize();
+            let bed = landscape.bed_m(p);
+            let ice = landscape
+                .snapshot
+                .surface
+                .interpolate(p, |i| landscape.snapshot.climate[i].grounded_ice_m)
+                .unwrap_or(0.0);
+            let canonical =
+                p * (PLANET_RADIUS_M + landscape.snapshot.sea_level_m + bed + ice) - rig.eye_m;
+            let depth = canonical.dot(rig.forward);
+            if depth > 0.0 {
+                let dx = focal * (canonical.dot(right) / depth - x * slope);
+                let dy = focal * (canonical.dot(rig.up) / depth - y * slope);
+                error.push(dx.hypot(dy));
+            }
+        }
+    }
+    error.sort_by(f64::total_cmp);
+    if let Some(&maximum) = error.last() {
+        let n = error.len();
+        println!(
+            "Flight solid reprojection at ≤45 km: {n} samples, p50 {:.3} px, p95 {:.3} px, max {maximum:.3} px, {misses} sky/miss rays",
+            error[n / 2],
+            error[n * 95 / 100]
+        );
+    }
 }

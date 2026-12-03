@@ -199,7 +199,7 @@ struct Transition {
 }
 
 #[derive(Component)]
-struct Refine {
+pub(crate) struct Refine {
     start: Option<Instant>,
 }
 
@@ -271,6 +271,10 @@ impl TerrainView {
 
     pub fn world(&self) -> Option<&WorldSnapshot> {
         self.active.world.as_deref()
+    }
+
+    pub fn snapshot(&self) -> Option<Arc<WorldSnapshot>> {
+        self.active.world.clone()
     }
 
     pub fn ground_at(&self, direction: DVec3, minimum_level: u8) -> Option<SurfacePoint> {

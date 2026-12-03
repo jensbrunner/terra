@@ -118,13 +118,26 @@ queries from replay and have a different measurement boundary. Metal
 device timestamps were available, but Bevy did not supply per-pass GPU
 timings for this Metal run.
 
-A cut swap is atomic. Geometric changes can still be visible when the
-approximation changes, especially at the horizon or on a rapid descent.
-CPU tests confirm stitched edges and reconstruction identity. A general
-1–2 pixel error bound and smooth geometric morphing remain open.
-Regional channels and lakes are inferred terrain products. The global
-drainage graph is conserved, but continuous fine river crossings and
-lake shoreline quality across every page still need validation.
+A cut swap is atomic. Newly refined dry interiors can morph from
+the resident parent triangles using Bevy mesh morph weights. The shared
+edge stays sewn while those interiors move. Coarsening, wet leaves
+and coarse-horizon changes publish as coherent cuts. CPU tests check
+stitched edges, rendered-triangle queries and reconstruction identity.
+A general 1–2 pixel bound at the horizon remains unverified. The solid
+material uses rebase-stable, filtered normal and color variation.
+Regional water is inferred from the reconstructed terrain. Continuous
+fine river crossings and lake outlines across every page still need
+validation.
+
+Matched 64 km hillshades at 250 m spacing are in
+`build/plan7-dem/alpine-comparison.png`. The Copernicus Alpine crop has
+3,795 m relief, with p50 and p90 slopes of 26.13° and 38.73°. The
+initial seed-31742 mountain survey has 1,765 m relief and 8.01° / 16.58°
+slopes. Seed 60821 at 45 Myr reaches 3,065 m relief and 9.37° / 19.74°
+slopes in its mountain crop. The reconstructed ranges remain smoother
+than the Swiss Alps, with particularly subdued lowland and arid relief.
+Coastal, humid hills, arid, floodplain and glaciated raw terrain samples
+are also in the survey output. [Copernicus DEM](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM)
 
 Regional reconstruction draws on the published approaches for fluvial,
 thermal and depositional refinement and the quadtree LOD literature.
@@ -139,12 +152,31 @@ The ground fixture uses the same solid mesh as the walking camera and
 ray picking. The view reaches a standing height of 1.68 m above that
 mesh. An original animated glTF survey marker and a shelter share its
 lighting, shadows, depth and planet-fixed positions. The marker's
-deployment state belongs to the world save. Rebased, orbit, aircraft and
-ground captures are under `build/plan7-delivery`. Native runtime screenshots
+deployment state belongs to the world save. The walking camera collides
+with both the terrain and shelter. Rebased, orbit, aircraft and ground
+captures are under `build/plan7-release-preview` and
+`build/plan7-release-60821`. Native runtime screenshots
 use a dedicated offscreen target and async texture readback. On this model
 of Mac the Bevy window screenshot path sometimes returned only black
 pixels despite a correct live image.
 
-Rust formatting, workspace tests, Clippy and a native macOS run passed.
+Rust formatting, workspace tests, Clippy and native macOS runs passed.
+The Kotlin/KorGE entrypoint, Gradle files, and old OpenGL probes are
+preserved in Git at `f79fc43`. The legacy exporter reproduced the
+archived fixtures after their removal from the active tree.
 The Linux and Windows graphics runtime, GPU frame timestamps on Metal and
 the visual acceptance bar for all requested biomes remain unverified.
+
+The optimized desktop build verified Metal compute and captured the
+mountain view at 10 km altitude. Its 105 sampled solid hits within 45 km
+had p50 reprojection error of 0.376 px and p95 of 1.638 px against the
+canonical surface. The maximum was 4.468 px. The audit excludes water and
+does not bound grazing-horizon error. The optimized orbit-to-ground
+capture sequence measured 16.60 ms p50 and 18.28 ms p95 in display frame
+deltas. After an origin shift, 99.04% of 574,450 non-marker ground pixels
+were identical, with p95 maximum-channel difference of 0/255.
+
+At seed 60821 and 45 Myr, the glacier capture's 111 foreground solid
+samples measured 0.433 px p50, 2.233 px p95 and 3.042 px maximum.
+The optimized native sequence measured 18.06 ms p95. The release
+mountain and glacier captures are in `build/plan7-native-final/`.
