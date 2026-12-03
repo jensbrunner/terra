@@ -1,7 +1,7 @@
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
-    window::PrimaryWindow,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use glam::{DQuat, DVec3};
 use terra_core::PLANET_RADIUS_M;
@@ -105,7 +105,7 @@ pub struct NavigationInput<'w, 's> {
     motion: Res<'w, AccumulatedMouseMotion>,
     scroll: Res<'w, AccumulatedMouseScroll>,
     time: Res<'w, Time>,
-    window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
+    window: Single<'w, 's, (&'static Window, &'static mut CursorOptions), With<PrimaryWindow>>,
 }
 
 pub fn update(
@@ -113,10 +113,24 @@ pub fn update(
     terrain: Res<TerrainView>,
     mut rig: ResMut<CameraRig>,
     mut origin: ResMut<Origin>,
-    input: NavigationInput,
+    mut input: NavigationInput,
     mut camera: Single<(&mut Transform, &mut Projection), With<PlayerCamera>>,
 ) {
-    let window = &*input.window;
+    let (window, cursor) = &mut *input.window;
+    if window.focused && rig.mode == Mode::Flight && input.keys.just_pressed(KeyCode::Escape) {
+        rig.mode = Mode::Orbit;
+    }
+    let aircraft = rig.mode == Mode::Flight;
+    let mouse_look = aircraft && window.focused;
+    let grab_mode = if mouse_look {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != grab_mode || cursor.visible == mouse_look {
+        cursor.grab_mode = grab_mode;
+        cursor.visible = !mouse_look;
+    }
     rig.viewport = Vec2::new(
         window.physical_width() as f32,
         window.physical_height() as f32,
@@ -166,9 +180,10 @@ pub fn update(
     }
 
     let (east, north) = tangent(rig.direction);
-    if !atlas.cancel_pointer {
-        if input.mouse.pressed(MouseButton::Right) {
-            rig.heading -= 0.004 * f64::from(input.motion.delta.x);
+    if window.focused && (aircraft || !atlas.cancel_pointer) {
+        if aircraft || input.mouse.pressed(MouseButton::Right) {
+            let horizontal_sensitivity = if aircraft { 0.004 } else { -0.004 };
+            rig.heading += horizontal_sensitivity * f64::from(input.motion.delta.x);
             rig.tilt = (rig.tilt + 0.004 * f64::from(input.motion.delta.y)).clamp(0.0, 1.70);
         } else if input.mouse.pressed(MouseButton::Left) && rig.mode != Mode::Ground {
             let motion = input.motion.delta;
@@ -179,7 +194,7 @@ pub fn update(
         }
         if rig.mode != Mode::Ground && input.scroll.delta.y != 0.0 {
             let wheel = f64::from(input.scroll.delta.y);
-            rig.altitude_m = (rig.altitude_m * (-wheel * 0.14).exp()).clamp(12.0, 35_000_000.0);
+            rig.altitude_m = (rig.altitude_m * (-wheel * 0.028).exp()).clamp(12.0, 35_000_000.0);
         }
     }
     if !atlas.cancel_keyboard {
@@ -293,4 +308,63 @@ fn inside_shelter(direction: DVec3, anchor: DVec3) -> bool {
     let offset = (direction - shelter) * PLANET_RADIUS_M;
     let local = DQuat::from_rotation_arc(DVec3::Y, shelter).conjugate() * offset;
     local.x.abs() < 1.47 && local.z.abs() < 1.37
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aircraft_looks_without_a_button_and_releases_cursor_on_escape() {
+        let mut app = App::new();
+        app.init_resource::<Atlas>()
+            .init_resource::<TerrainView>()
+            .init_resource::<CameraRig>()
+            .init_resource::<Origin>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(AccumulatedMouseMotion {
+                delta: Vec2::new(20.0, 10.0),
+            })
+            .add_systems(Update, update);
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+                CursorOptions::default(),
+            ))
+            .id();
+        app.world_mut()
+            .spawn((PlayerCamera, Transform::default(), Projection::default()));
+        app.world_mut().resource_mut::<Atlas>().cancel_pointer = true;
+        app.world_mut().resource_mut::<CameraRig>().mode = Mode::Flight;
+
+        app.update();
+        let rig = app.world().resource::<CameraRig>();
+        assert_eq!((rig.heading, rig.tilt), (0.08, 0.04));
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        app.update();
+        assert_eq!(app.world().resource::<CameraRig>().heading, 0.08);
+        assert!(app.world().get::<CursorOptions>(window).unwrap().visible);
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert_eq!(app.world().resource::<CameraRig>().mode, Mode::Orbit);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+    }
 }

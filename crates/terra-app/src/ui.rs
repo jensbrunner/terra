@@ -25,10 +25,12 @@ pub fn controls(
     diagnostics: Res<DiagnosticsStore>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
+    let aircraft = camera.mode == Mode::Flight;
     if atlas.panel_open {
         let snapshot = atlas.latest.snapshot.clone();
         let speed = atlas.latest.speed;
         egui::Window::new("Terra")
+            .interactable(!aircraft)
             .default_pos([16.0, 16.0]).default_width(248.0).resizable(false)
             .show(ctx, |ui| {
                 if let Some(world) = &snapshot {
@@ -41,6 +43,9 @@ pub fn controls(
                     ui.selectable_value(&mut camera.mode, Mode::Flight, "Aircraft");
                     ui.selectable_value(&mut camera.mode, Mode::Ground, "Ground");
                 });
+                if aircraft {
+                    ui.small("Move the mouse to look around. Esc returns to Orbit.");
+                }
                 let mut pace = speed;
                 egui::ComboBox::from_label("Time speed").selected_text(speed.label()).show_ui(ui, |ui| {
                     for speed in [Speed::Paused, Speed::Realtime, Speed::Years, Speed::Millennium, Speed::Max] {
@@ -138,7 +143,7 @@ pub fn controls(
                     ui.small(status);
                 }
                 ui.collapsing("Controls and diagnostics", |ui| {
-                    ui.small("Scroll to zoom. Left drag pans. Right drag looks around. WASD moves. Shift-click inspects. Space pauses or resumes. Tab toggles the atlas. F11 toggles fullscreen. F12 captures.");
+                    ui.small("Scroll to zoom. In Aircraft, move the mouse to look around and press Esc to return to Orbit. In other views, right drag looks around. Left drag pans in Orbit. WASD moves. Shift-click inspects. Space pauses or resumes. Tab toggles the atlas. F11 toggles fullscreen. F12 captures.");
                     if let Some(frame) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME).and_then(|d| d.smoothed()) {
                         ui.small(format!("{frame:.1} ms/frame · {} terrain patches", terrain.tiles()));
                     }
@@ -158,6 +163,7 @@ pub fn controls(
                     sample.position_m.length() - terra_core::PLANET_RADIUS_M - world.sea_level_m
                 });
             egui::Window::new("Surface inspection")
+                .interactable(!aircraft)
                 .default_pos([320.0, 16.0])
                 .show(ctx, |ui| {
                     ui.label(format!(
