@@ -41,6 +41,8 @@ internal class SurfaceWater(
             BooleanArray(count) { topology.isLandTile(it) }, topology.downstreamIndex,
             topology.upstreamLandTileCount, topology.upstreamLandFraction,
             BooleanArray(count) { topology.isVirtualSpillLink(it) }, lakeIds,
+            IntArray(basins.size) { basins[it].bottomTile },
+            DoubleArray(basins.size) { basins[it].candidate.spillElevation },
             world.surface)
         // Time-zero baseflow and channel inventories are funded by the initial
         // groundwater store, just as soil/lake inventories are initial conditions.
@@ -215,6 +217,7 @@ internal class SurfaceWater(
         initialFraction: Double
     ) {
         private val sortedTiles = candidate.tileIndices.sortedBy { elevation[it] }.toIntArray()
+        val bottomTile get() = sortedTiles.first()
         private val heights = DoubleArray(sortedTiles.size) { elevation[sortedTiles[it]] }
         private val areas = DoubleArray(sortedTiles.size) { tileArea[sortedTiles[it]] }
         private val prefix = DoubleArray(heights.size + 1)
@@ -256,6 +259,7 @@ internal data class DrainageState(
 internal class SurfaceWaterGeography(
     val width: Int, val height: Int, val land: BooleanArray, val downstream: IntArray,
     val upstream: IntArray, val upstreamLandFraction: DoubleArray, val virtualSpill: BooleanArray, val lakeIds: IntArray,
+    val lakeBottomTiles: IntArray, val lakeSpillLevels: DoubleArray,
     val surface: IcosphereSurface
 )
 {
@@ -276,6 +280,10 @@ class SurfaceWaterSnapshot internal constructor(
     internal fun isLakeSurfaceTileWet(tile: Int) = wet[tile]
     internal fun isLakeSurfaceTileCandidate(tile: Int) = geography.lakeIds[tile] >= 0
     internal fun lakeIdAtSurfaceTile(tile: Int) = geography.lakeIds[tile]
+    internal val lakeCount get() = lakeLevels.size
+    internal fun lakeLevelMetres(id: Int) = lakeLevels[id]
+    internal fun lakeBottomTile(id: Int) = geography.lakeBottomTiles[id]
+    internal fun lakeSpillMetres(id: Int) = geography.lakeSpillLevels[id]
     internal fun lakeLevelMetresAtSurfaceTile(tile: Int) = lakeLevels.getOrNull(geography.lakeIds[tile])
     internal fun upstreamLandSurfaceTileCount(tile: Int) = geography.upstream[tile]
     internal fun dischargeSurfaceTileMmTilesPerDay(tile: Int) = discharge[tile] * 86400.0

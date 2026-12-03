@@ -10,7 +10,19 @@ internal const val PLANET_RADIUS_KM = PlanetScale.RADIUS_METRES / 1000
 internal const val TERRAIN_CEILING_KM = 22.0
 internal const val FLIGHT_CLEARANCE_KM = 10.0
 internal const val TRACE_STEPS = 72
+internal const val TRACE_NEAR_STEPS = 384
+internal const val TRACE_NEAR_SLOPE = 0.75
+internal const val TRACE_NEAR_LIMIT_KM = 75.0
+internal const val TRACE_NEAR_MAX_DESCENT = 0.20
+internal const val TRACE_NEAR_MIN_CAP_KM = 0.06
+internal const val TRACE_NEAR_GAP_CAP_FACTOR = 1.1
+internal const val TRACE_RIDGE_PROBES = 12
+internal const val TRACE_RIDGE_WINDOW_KM = 0.12
 internal const val TRACE_EPSILON_KM = 0.0015
+// Shore displacement is at most 91 m. The approximate deep-water GPU lookup can
+// round filtered RGBA8 height bytes by up to 64.25 m before the shoreline check.
+internal const val OCEAN_BOUND_MARGIN_KM = 0.160
+internal const val APPEARANCE_BANDS = 5
 
 internal fun phaseForSeed(seed: Long): Double {
     val mixed = (seed xor (seed ushr 33)) * -49064778989728563L
@@ -92,6 +104,25 @@ internal class PhysicalGlobeFields(val terrain: Bitmap32, val appearance: Bitmap
 
     fun coarse(p: Vector3) = sample(p, terrain, 0)
 
+    fun safeOceanStep(point: Vector3, radius: Double, maxResidual: Double): Double {
+        val longitudeCells = terrain.width - 2
+        val latitudeCells = terrain.height - 1
+        val horizontal = hypot(point.x, point.y)
+        val x = 1 + (0.5 + atan2(point.y, point.x) / (2 * PI)) * longitudeCells
+        val y = (0.5 - atan2(point.z, horizontal) / PI) * latitudeCells
+        val left = floor(x).toInt().coerceIn(0, terrain.width - 2)
+        val top = floor(y).toInt().coerceIn(0, terrain.height - 2)
+        for (dy in 0..1) for (dx in 0..1) {
+            val node = RGBA(terrain.ints[(top + dy) * terrain.width + left + dx])
+            val height = (((node.r shl 8) or node.g) - 32768) * 0.0005
+            if (height + OCEAN_BOUND_MARGIN_KM + maxResidual >= 0.0) return 0.0
+        }
+        val eastWest = minOf(x - left, left + 1 - x) * (2 * PI / longitudeCells)
+        val northSouth = minOf(y - top, top + 1 - y) * (PI / latitudeCells)
+        // Euclidean distances to the nearest meridian plane and latitude cone.
+        return (0.98 * radius * minOf(horizontal * sin(eastWest), sin(northSouth)) - 0.005).coerceAtLeast(0.0)
+    }
+
     fun coast(p: Vector3, base: Double, ruggedness: Double) =
         base + shoreDisplacement(base, ruggedness, p * PLANET_RADIUS_KM, seed)
 
@@ -108,34 +139,41 @@ internal class PhysicalGlobeFields(val terrain: Bitmap32, val appearance: Bitmap
         return visualBed(coast, ruggedness, detail * strength)
     }
 
-    fun height(p: Vector3, distance: Double, region: RegionalLandscape? = null, refinement: Double = 0.0): Double {
+    fun referenceHeight(p: Vector3, distance: Double): Double {
+        val (base, ruggedness) = coarse(p)
+        val shore = coast(p, base, ruggedness)
+        if (shore <= 0.0) return 0.0
+        return resolvedLandscapeBed(shore, channels.bed(p, proceduralBed(p, shore, ruggedness, distance), distance), 0.0)
+    }
+
+    fun height(p: Vector3, distance: Double, regions: RegionalCoverage = RegionalCoverage.Empty): Double {
         val (base, ruggedness) = coarse(p)
         val coast = coast(p, base, ruggedness)
-        val regional = region?.sample(p, refinement)
+        val regional = regions.sample(p)
         val weight = regional?.weight ?: 0.0
-        if (coast <= 0.0) return maxOf(0.0, coast + ((regional?.height ?: coast) - coast) * weight)
-        val grain = if (regional != null && distance < 300.0) {
-            val metric = p * PLANET_RADIUS_KM
-            val ridgeSignal = PlanetNoise.sample(Vector3(metric.x + 0.28 * metric.y,
-                metric.y * 0.88 + 0.32 * metric.z, metric.z * 1.2) * REGIONAL_RIDGE_FREQUENCY + seed)
-            val ridge = (reliefProfile(ridgeSignal) - 0.13) * REGIONAL_RIDGE_AMPLITUDE_KM *
-                (1 - smoothRange(95.0, 300.0, distance))
-            val fine = if (distance < 90.0) {
-                PlanetNoise.sample(metric * REGIONAL_GRAIN_FREQUENCY + seed).y * REGIONAL_GRAIN_AMPLITUDE_KM *
-                    (1 - smoothRange(25.0, 90.0, distance))
-            } else 0.0
-            (ridge + fine) * (1 - regional.alluvium) * smoothRange(0.06, 0.6, coast) *
-                (0.30 + 1.1 * smoothRange(0.02, 0.40, ruggedness))
-        } else 0.0
-        val refined = maxOf(coast * 0.04, (regional?.height ?: coast) + grain)
-        val bed = if (weight >= 1.0) refined else {
-            val fallback = proceduralBed(p, coast, ruggedness, distance)
-            fallback + (refined - fallback) * weight
-        }
-        val channelBed = channels.bed(p, bed, distance, weight)
+        val residual = (regional?.height ?: 0.0) * weight
+        if (coast <= 0.0) return maxOf(0.0, coast + residual)
+        val channelBed = channels.bed(p, proceduralBed(p, coast, ruggedness, distance), distance)
+        val bed = resolvedLandscapeBed(coast, channelBed, residual)
         val (weightedLevel, coverage) = sample(p, appearance, 1)
-        return lakeSurface(channelBed, weightedLevel, coverage)
+        val fallbackLake = lakeSurface(bed, weightedLevel, coverage) - bed
+        val lake = regional?.lake
+        val localDepth = if (lake == null || lake.id < 0 || lake.coverage <= 0.0) 0.0 else {
+            val level = RGBA(appearance.ints[terrain.height * APPEARANCE_BANDS * appearance.width + lake.id])
+            val water = (((level.r shl 8) or level.g) - 32768) * 0.0005 - bed
+            maxOf(0.0, water) * smoothRange(0.0, 0.0005, water - lake.gate / lake.coverage) *
+                smoothRange(0.0, 0.75, lake.coverage)
+        }
+        val lakeWeight = regional?.lakeWeight ?: 0.0
+        val lakeDepth = fallbackLake + (localDepth - fallbackLake) * lakeWeight
+        return bed + maxOf(lakeDepth, regional?.visibleChannelDepth ?: 0.0)
     }
+}
+
+internal fun resolvedLandscapeBed(shore: Double, reference: Double, residual: Double): Double {
+    if (shore <= 0.0) return shore + residual
+    val landFloor = shore * 0.04
+    return maxOf(landFloor, maxOf(landFloor, reference) + residual)
 }
 
 internal fun sampleTerrainTexels(bitmap: Bitmap32, x: Double, y: Double, maxTop: Int): Pair<Double, Double> {

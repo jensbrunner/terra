@@ -3,7 +3,7 @@ package terra.render
 import korlibs.image.bitmap.Bitmap32
 import korlibs.image.color.RGBA
 import terra.climate.snowCoverFraction
-import terra.hydrology.SurfaceWaterSnapshot
+import terra.climate.ClimateNormals
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.IcosphereSurface
 import terra.world.PhysicalGeography
@@ -46,7 +46,8 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
     private val rivers = ByteArray(tiles.size)
     private var terrain: Bitmap32? = null
     private var channels: PlanetChannels? = null
-    private var riverWater: SurfaceWaterSnapshot? = null
+    private var riverClimate: ClimateNormals? = null
+    private val slopeStencil by lazy { SlopeStencil(surface) }
 
     init {
         corners.forEach { counts[it]++ }
@@ -114,7 +115,8 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
         seaIce.update(weather::seaIceFractionAtSurfaceTile)
         val channels = updateChannels(snapshot)
         val band = stride * rows
-        val appearance = Bitmap32(stride, rows * 5, premultiplied = true).apply {
+        val lakeRows = (water.lakeCount + stride - 1) / stride
+        val appearance = Bitmap32(stride, rows * APPEARANCE_BANDS + lakeRows, premultiplied = true).apply {
             for (index in tiles.indices) {
                 val tile = tiles[index]
                 val patch = weights[index]
@@ -134,6 +136,10 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
                     channel(snowfallSupply.sample(tile, patch)), channel(ice.sample(tile, patch)), 255).value
             }
             wrapLongitude(this)
+            for (id in 0 until water.lakeCount) {
+                val level = encodeHeight(water.lakeLevelMetres(id).toFloat())
+                ints[APPEARANCE_BANDS * band + id] = RGBA(level ushr 8, level and 255, 0, 255).value
+            }
         }
         return PhysicalGlobeFields(geometry, appearance, phaseForSeed(world.seed.toLong()), channels)
     }
@@ -187,36 +193,7 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
         terrain = null
         channels = null
         heights.update(snapshot.world::heightMetres)
-        val pole = Vector3(0.0, 0.0, 1.0)
-        for (tile in heights.centres.indices) {
-            val point = surface.unitPosition(tile)
-            val east = pole.cross(point)
-            val north = point.cross(east)
-            val horizontal = east.length().coerceAtLeast(1e-8)
-            var xx = 0.0
-            var xy = 0.0
-            var yy = 0.0
-            var xh = 0.0
-            var yh = 0.0
-            for (edge in 0..2) {
-                val neighbour = surface.neighbor(tile, edge)
-                val delta = surface.unitPosition(neighbour) - point
-                val x = delta.dot(east) / horizontal
-                val y = delta.dot(north) / horizontal
-                // Use above-water relief for the land hillshade. Shelves have a separate optical depth ramp.
-                val h = (heights.centres[neighbour].coerceAtLeast(0f) -
-                    heights.centres[tile].coerceAtLeast(0f)) / (PLANET_RADIUS_KM * 1000)
-                xx += x * x
-                xy += x * y
-                yy += y * y
-                xh += x * h
-                yh += y * h
-            }
-            val determinant = xx * yy - xy * xy
-            val eastSlope = (yy * xh - xy * yh) / determinant.coerceAtLeast(1e-16)
-            val northSlope = (xx * yh - xy * xh) / determinant.coerceAtLeast(1e-16)
-            relief.centres[tile] = hypot(eastSlope, northSlope).toFloat()
-        }
+        slopeStencil.update(heights.centres, relief.centres)
         // A mountain belt should taper into connected foothills. Spread the
         // measured roughness through its land neighbours before interpolation.
         repeat(2) {
@@ -233,11 +210,11 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
     }
 
     private fun updateChannels(snapshot: WorldPresentationSnapshot): PlanetChannels {
-        val water = snapshot.drainage
-        channels?.let { if (riverWater === water) return it }
+        val climate = snapshot.weather.normals
+        channels?.let { if (riverClimate === climate) return it }
         val network = PlanetChannels.build(snapshot, columns, rows)
         channels = network
-        riverWater = water
+        riverClimate = climate
         rivers.fill(0)
         for (reach in network.reaches) {
             val radius = 0.27 + 0.69 * reach.width
@@ -288,4 +265,59 @@ internal class GlobeFields(private val surface: IcosphereSurface) {
     }
 
     private fun channel(value: Float) = (value.coerceIn(0f, 1f) * 255).roundToInt()
+}
+
+
+/** Fixed least-squares weights for terrain slope on each simulation triangle. */
+private class SlopeStencil(private val surface: IcosphereSurface) {
+    private val eastWeight = DoubleArray(3 * surface.tileCount)
+    private val northWeight = DoubleArray(eastWeight.size)
+
+    init {
+        val pole = Vector3(0.0, 0.0, 1.0)
+        val eastOffset = DoubleArray(3)
+        val northOffset = DoubleArray(3)
+        for (tile in 0 until surface.tileCount) {
+            val point = surface.unitPosition(tile)
+            val east = pole.cross(point)
+            val north = point.cross(east)
+            val horizontal = east.length().coerceAtLeast(1e-8)
+            var xx = 0.0
+            var xy = 0.0
+            var yy = 0.0
+            for (edge in 0..2) {
+                val delta = surface.unitPosition(surface.neighbor(tile, edge)) - point
+                val x = delta.dot(east) / horizontal
+                val y = delta.dot(north) / horizontal
+                eastOffset[edge] = x
+                northOffset[edge] = y
+                xx += x * x
+                xy += x * y
+                yy += y * y
+            }
+            val determinant = (xx * yy - xy * xy).coerceAtLeast(1e-16)
+            for (edge in 0..2) {
+                val x = eastOffset[edge]
+                val y = northOffset[edge]
+                eastWeight[tile * 3 + edge] = (yy * x - xy * y) / determinant
+                northWeight[tile * 3 + edge] = (xx * y - xy * x) / determinant
+            }
+        }
+    }
+
+    fun update(elevation: FloatArray, slope: FloatArray) {
+        for (tile in slope.indices) {
+            val height = elevation[tile].coerceAtLeast(0f)
+            var east = 0.0
+            var north = 0.0
+            for (edge in 0..2) {
+                val neighbour = surface.neighbor(tile, edge)
+                // Shelves have a separate optical depth ramp.
+                val h = (elevation[neighbour].coerceAtLeast(0f) - height) / (PLANET_RADIUS_KM * 1000)
+                east += h * eastWeight[tile * 3 + edge]
+                north += h * northWeight[tile * 3 + edge]
+            }
+            slope[tile] = hypot(east, north).toFloat()
+        }
+    }
 }

@@ -3,135 +3,155 @@ package terra.render
 import korlibs.image.bitmap.Bitmap32
 import korlibs.image.color.RGBA
 import terra.IntHeap
-import terra.simulation.WorldPresentationSnapshot
-import terra.world.IcosphereSurface
 import terra.world.Vector3
 import kotlin.math.*
 
-internal const val REGIONAL_SIZE = 481
-internal const val REGIONAL_HALF_WIDTH_KM = 180.0
-internal const val REGIONAL_CORE = 0.72
-internal const val REGIONAL_RIDGE_FREQUENCY = 0.82
-internal const val REGIONAL_RIDGE_AMPLITUDE_KM = 0.22
-internal const val REGIONAL_NORMAL_STRIDE_KM = 0.45
-internal const val REGIONAL_GRAIN_FREQUENCY = 2.8
-internal const val REGIONAL_GRAIN_AMPLITUDE_KM = 0.036
+internal const val REGIONAL_SIZE = 241
+internal const val AERIAL_SIZE = 481
+internal const val REGION_ATLAS_COLUMNS = 3
+internal const val REGION_ATLAS_CAPACITY = 9
 
-/** One gnomonic patch with a guard area. Rows sit after the global terrain in the
- * same texture, so rendering still fits the existing three texture slots. */
+/** Signed bed residual, alluvial cover, and water data on an owned cube cell. */
 internal class RegionalLandscape(
-    val projection: GlobeProjection, val texture: Bitmap32, private val globalRows: Int
+    val address: LandscapeAddress, val texture: Bitmap32, val lakeIds: IntArray = IntArray(0),
+    val maxPositiveResidual: Double = 16.3835
 ) {
-    data class Sample(val height: Double, val weight: Double, val alluvium: Double)
+    fun heightAt(u: Double, v: Double): Double {
+        val size = texture.width
+        val x = u.coerceIn(0.0, 1.0) * (size - 1)
+        val y = v.coerceIn(0.0, 1.0) * (size - 1)
+        val left = x.toInt().coerceAtMost(size - 2)
+        val top = y.toInt().coerceAtMost(size - 2)
+        val fx = x - left
+        val fy = y - top
+        val index = top * size + left
+        val a = regionalHeight(RGBA(texture.ints[index])) * (1 - fx) + regionalHeight(RGBA(texture.ints[index + 1])) * fx
+        val b = regionalHeight(RGBA(texture.ints[index + size])) * (1 - fx) + regionalHeight(RGBA(texture.ints[index + size + 1])) * fx
+        return a * (1 - fy) + b * fy
+    }
 
-    fun sample(p: Vector3, opacity: Double): Sample? {
-        if (opacity <= 0.0) return null
-        val facing = p.dot(projection.forward)
-        if (facing <= 0.0) return null
-        val scale = PLANET_RADIUS_KM / (facing * REGIONAL_HALF_WIDTH_KM)
-        val east = p.dot(projection.right) * scale
-        val north = p.dot(projection.up) * scale
-        val edge = max(abs(east), abs(north))
-        if (edge >= 1.0) return null
-        val half = (REGIONAL_SIZE - 1) * 0.5
-        val (height, alluvium) = sampleTerrainTexels(texture, (1 + east) * half, globalRows + (1 - north) * half,
-            globalRows + REGIONAL_SIZE - 2)
-        return Sample(height, opacity * (1 - smoothRange(REGIONAL_CORE, 1.0, edge)), alluvium)
+    data class Sample(
+        val height: Double, val weight: Double, val alluvium: Double, val wet: Double, val channelDepth: Double,
+        val lake: LakeSample, val lakeWeight: Double
+    ) {
+        val visibleChannelDepth get() = channelDepth * weight * smoothRange(0.48, 0.82, wet)
+    }
+
+    data class LakeSample(val id: Int, val gate: Double, val coverage: Double) {
+        fun blend(other: LakeSample, amount: Double): LakeSample {
+            val previous = 1.0 - amount
+            if (id == other.id) return LakeSample(id, gate * previous + other.gate * amount,
+                coverage * previous + other.coverage * amount)
+            return if (coverage * previous >= other.coverage * amount) {
+                copy(gate = gate * previous, coverage = coverage * previous)
+            } else other.copy(gate = other.gate * amount, coverage = other.coverage * amount)
+        }
+
+        companion object {
+            val Dry = LakeSample(-1, 0.0, 0.0)
+        }
+    }
+
+    fun sample(point: Vector3, opacity: Double): Sample? {
+        if (opacity <= 0.0 || LandscapeAddress.at(point) != address) return null
+        return sampleInChart(point, opacity)
+    }
+
+    fun sampleInChart(point: Vector3, opacity: Double): Sample {
+        val face = address.face
+        val invFacing = 1.0 / point.dot(face.normal)
+        val size = texture.width
+        val segments = size - 1.0
+        val u = ((point.dot(face.uAxis) * invFacing - address.minU) / LANDSCAPE_TILE_SPAN).coerceIn(0.0, 1.0)
+        val v = ((point.dot(face.vAxis) * invFacing - address.minV) / LANDSCAPE_TILE_SPAN).coerceIn(0.0, 1.0)
+        val x = u * segments
+        val y = v * segments
+        val left = x.toInt().coerceAtMost(size - 2)
+        val top = y.toInt().coerceAtMost(size - 2)
+        val fx = x - left
+        val fy = y - top
+        var height = 0.0
+        var alluvium = 0.0
+        var wet = 0.0
+        var channelDepth = 0.0
+        var lakeCode = 0
+        var lakeVote = 0.0
+        for (dy in 0..1) for (dx in 0..1) {
+            val weight = (if (dx == 0) 1 - fx else fx) * (if (dy == 0) 1 - fy else fy)
+            val texel = RGBA(texture.ints[(top + dy) * size + left + dx])
+            height += regionalHeight(texel) * weight
+            val water = 255 - texel.a
+            if (water >= FIRST_LAKE_CODE) {
+                if (weight > lakeVote) {
+                    lakeCode = water
+                    lakeVote = weight
+                }
+                continue
+            }
+            val river = (texel.b and 15) / 15.0
+            alluvium += ((texel.b ushr 4) / 15.0) * weight
+            wet += river * river * weight
+            channelDepth += water * CHANNEL_DEPTH_STEP_KM * weight
+        }
+        var lake = LakeSample.Dry
+        if (lakeCode >= FIRST_LAKE_CODE) {
+            var gate = 0.0
+            var coverage = 0.0
+            for (dy in 0..1) for (dx in 0..1) {
+                val texel = RGBA(texture.ints[(top + dy) * size + left + dx])
+                if (255 - texel.a != lakeCode) continue
+                val weight = (if (dx == 0) 1 - fx else fx) * (if (dy == 0) 1 - fy else fy)
+                gate += weight * decodeLakeGate(texel.b)
+                coverage += weight
+            }
+            lake = LakeSample(lakeIds[lakeCode - FIRST_LAKE_CODE], gate, coverage)
+        }
+        val lakeWeight = if (lakeIds.isEmpty()) 0.0 else opacity *
+            smoothRange(0.0, LOCAL_WATER_FEATHER, minOf(u, v, 1 - u, 1 - v))
+        return Sample(height, opacity, alluvium, wet, channelDepth, lake, lakeWeight)
     }
 }
 
-internal fun buildRegionalLandscape(
-    projection: GlobeProjection, fields: PhysicalGlobeFields, snapshot: WorldPresentationSnapshot,
-    anchor: Int, checkCancelled: () -> Unit
-): RegionalLandscape {
-    val surface = snapshot.world.surface
-    val rotation = snapshot.tectonics?.materialRotation(anchor)
-    val size = REGIONAL_SIZE
-    val half = (size - 1) * 0.5
-    val spacing = REGIONAL_HALF_WIDTH_KM / half
-    val heights = DoubleArray(size * size)
-    val coast = DoubleArray(heights.size)
-    val runoff = DoubleArray(heights.size)
-    val erodibility = DoubleArray(heights.size)
-    val sampleTiles = IntArray(IcosphereSurface.MAX_SAMPLES)
-    val sampleWeights = DoubleArray(IcosphereSurface.MAX_SAMPLES)
-    for (y in 0 until size) {
-        checkCancelled()
-        for (x in 0 until size) {
-            val index = y * size + x
-            val p = (projection.forward + projection.right * ((x - half) * spacing / PLANET_RADIUS_KM) +
-                projection.up * ((half - y) * spacing / PLANET_RADIUS_KM)).normalized()
-            val (base, ruggedness) = fields.coarse(p)
-            val shore = fields.coast(p, base, ruggedness)
-            coast[index] = shore
-            heights[index] = shore
-            if (shore <= 0.0) continue
-            val samples = surface.sample(p, sampleTiles, sampleWeights)
-            var annualRunoff = 0.0
-            var ice = 0.0
-            for (i in 0 until samples) {
-                val tile = sampleTiles[i]
-                annualRunoff += snapshot.weather.annualRunoffAtSurfaceTile(tile) * sampleWeights[i]
-                ice += snapshot.weather.landIceFractionAtSurfaceTile(tile) * sampleWeights[i]
-            }
-            val wetness = smoothRange(30.0, 650.0, annualRunoff)
-            runoff[index] = (0.04 + 1.8 * wetness * wetness) * (1 - 0.76 * ice)
-            erodibility[index] = smoothRange(0.015, 0.65, shore) *
-                (0.40 + 0.60 * smoothRange(0.015, 0.32, ruggedness)) * (1 - 0.65 * ice)
-            val material = (rotation?.inverse(p) ?: p) * PLANET_RADIUS_KM
-            val roughness = PlanetNoise.sample(material * 0.235 + Vector3(fields.phase, 0.0, 0.0))
-            val texture = (roughness.x + 0.3 * roughness.y) * 0.22 * erodibility[index]
-            heights[index] = max(shore * 0.16, fields.proceduralBed(p, shore, ruggedness, 0.0, bandCount = 3) + texture)
-        }
+private fun regionalHeight(texel: RGBA) = (((texel.r shl 8) or texel.g) - 32768) * 0.0005
+
+internal data class RegionalPage(
+    val landscape: RegionalLandscape, val opacity: Double,
+    val aerial: RegionalLandscape? = null, val aerialWeight: Double = 0.0
+)
+
+internal data class RegionalCoverage(val pages: List<RegionalPage> = emptyList()) {
+    val maxPositiveResidual = pages.maxOfOrNull { maxOf(it.landscape.maxPositiveResidual, it.aerial?.maxPositiveResidual ?: 0.0) } ?: 0.0
+    companion object {
+        val Empty = RegionalCoverage()
     }
 
-    // Solve a wider drainage pattern first. Prolongate only its elevation change
-    // so the finer pass can start new tributaries in the seeded relief.
-    val parentSize = (size + 1) / 2
-    fun restrict(field: DoubleArray) = DoubleArray(parentSize * parentSize) { i ->
-        field[2 * (i / parentSize * size + i % parentSize)]
+    fun sample(point: Vector3): RegionalLandscape.Sample? {
+        if (pages.isEmpty()) return null
+        val address = LandscapeAddress.at(point)
+        val page = pages.firstOrNull { it.landscape.address == address && it.opacity > 0.0 } ?: return null
+        val finer = page.aerial?.takeIf { page.aerialWeight > 0.0 }
+        if (finer != null && page.aerialWeight >= 1.0) return finer.sampleInChart(point, page.opacity)
+        val coarse = page.landscape.sampleInChart(point, page.opacity)
+        if (finer == null) return coarse
+        val fine = finer.sampleInChart(point, page.opacity)
+        return coarse.copy(height = coarse.height + (fine.height - coarse.height) * page.aerialWeight,
+            alluvium = coarse.alluvium + (fine.alluvium - coarse.alluvium) * page.aerialWeight,
+            wet = coarse.wet + (fine.wet - coarse.wet) * page.aerialWeight,
+            channelDepth = coarse.channelDepth + (fine.channelDepth - coarse.channelDepth) * page.aerialWeight,
+            lake = coarse.lake.blend(fine.lake, page.aerialWeight))
     }
-    val parent = restrict(heights)
-    val parentResult = erodeLandscape(parentSize, 2 * spacing, parent, restrict(coast), restrict(runoff),
-        restrict(erodibility), checkCancelled)
-    for (y in 1 until size - 1) {
-        checkCancelled()
-        for (x in 1 until size - 1) {
-            val i = y * size + x
-            if (coast[i] <= 0) continue
-            val a = y / 2 * parentSize + x / 2
-            val b = a + x % 2
-            val c = a + y % 2 * parentSize
-            val d = c + x % 2
-            val residual = (parentResult.height[a] - parent[a] + parentResult.height[b] - parent[b] +
-                parentResult.height[c] - parent[c] + parentResult.height[d] - parent[d]) * 0.25
-            heights[i] = max(coast[i] * 0.08, heights[i] + residual)
-        }
-    }
-    val solved = erodeLandscape(size, spacing, heights, coast, runoff, erodibility, checkCancelled)
-    val global = fields.terrain
-    val bitmap = Bitmap32(global.width, global.height + size, premultiplied = true)
-    global.ints.copyInto(bitmap.ints)
-    for (y in 0 until size) {
-        checkCancelled()
-        for (x in 0 until size) {
-            val i = y * size + x
-            val h = (solved.height[i] * 2000).roundToInt().coerceIn(-32768, 32767) + 32768
-            val sediment = (255 * solved.alluvium[i]).roundToInt()
-            bitmap.ints[(y + global.height) * bitmap.width + x] = RGBA(h ushr 8, h and 255, sediment, 255).value
-        }
-    }
-    return RegionalLandscape(projection, bitmap, global.height)
 }
 
 internal class LandscapePass(val height: DoubleArray, val alluvium: DoubleArray)
 
-/** Depression-aware D8 routing followed by a downstream-first incision pass.
- * Closed depressions can collect sediment. Virtual uphill links carry no incision. */
-internal fun erodeLandscape(
+internal data class LandscapeDrainage(
+    val order: IntArray, val receiver: IntArray, val flow: DoubleArray, val length: DoubleArray
+)
+
+internal fun routeLandscape(
     size: Int, spacing: Double, height: DoubleArray, coast: DoubleArray,
-    runoff: DoubleArray, erodibility: DoubleArray, checkCancelled: () -> Unit
-): LandscapePass {
+    runoff: DoubleArray, exteriorFlow: DoubleArray? = null, checkCancelled: () -> Unit
+): LandscapeDrainage {
     val filled = height.copyOf()
     val order = IntArray(height.size)
     val receiver = IntArray(height.size) { -2 }
@@ -166,7 +186,7 @@ internal fun erodeLandscape(
         }
     }
     val length = DoubleArray(height.size)
-    val flow = DoubleArray(height.size) { runoff[it] * spacing * spacing }
+    val flow = DoubleArray(height.size) { runoff[it] * spacing * spacing + (exteriorFlow?.get(it) ?: 0.0) }
     for (position in order.indices.reversed()) {
         if (position % size == 0) checkCancelled()
         val i = order[position]
@@ -190,6 +210,16 @@ internal fun erodeLandscape(
         flow[next] += flow[i]
     }
 
+    return LandscapeDrainage(order, receiver, flow, length)
+}
+
+/** Depression-aware D8 routing followed by a downstream-first incision pass.
+ * Closed depressions can collect sediment. Virtual uphill links carry no incision. */
+internal fun erodeLandscape(
+    size: Int, spacing: Double, height: DoubleArray, coast: DoubleArray,
+    runoff: DoubleArray, erodibility: DoubleArray, exteriorFlow: DoubleArray? = null, checkCancelled: () -> Unit
+): LandscapePass {
+    val (order, receiver, flow, length) = routeLandscape(size, spacing, height, coast, runoff, exteriorFlow, checkCancelled)
     val bed = height.copyOf()
     val alluvium = DoubleArray(height.size)
     val looseMaterial = DoubleArray(height.size)

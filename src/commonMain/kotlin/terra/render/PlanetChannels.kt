@@ -2,7 +2,9 @@ package terra.render
 
 import korlibs.image.bitmap.Bitmap32
 import korlibs.image.color.RGBA
+import terra.climate.YEAR_SECONDS
 import terra.simulation.WorldPresentationSnapshot
+import terra.world.PlanetScale
 import terra.world.Vector3
 import terra.world.coordinate
 import kotlin.math.*
@@ -11,9 +13,8 @@ internal const val CHANNEL_LOOKUPS = 3
 internal const val CHANNEL_RECORD_SIZE = 6
 internal const val CHANNEL_RANGE_KM = 340.0
 internal const val CHANNEL_VALLEY_KM = 10.0
-internal const val REGIONAL_CHANNEL_VALLEY_KM = 5.0
 internal const val CHANNEL_WIDTH_KM = 0.64
-internal const val CHANNEL_BED_DEPTH_KM = 0.009
+internal const val CHANNEL_BED_DEPTH_KM = 0.004
 
 /** A coarse spatial index of inferred reaches. Segment endpoints are shared by
  * the receiver graph. The texture also stores their monotone water levels.
@@ -23,26 +24,35 @@ internal class PlanetChannels(
     val noiseTop: Int, val reaches: List<Reach>
 ) {
     internal class Reach(
-        val start: Vector3, val end: Vector3, val sourceLevel: Double, val outletLevel: Double, val width: Double
+        val start: Vector3, val end: Vector3, val sourceLevel: Double, val outletLevel: Double,
+        val width: Double, val discharge: Double, val sourceContribution: Double
     ) {
         val tangent = end - start
         val transverse = start.cross(end).normalized()
         private val lengthSquared = tangent.dot(tangent)
+        private val lengthKm = sqrt(lengthSquared) * PLANET_RADIUS_KM
         private val bend = (0.25 + 0.75 * (1 - smoothRange(0.07, 1.4, sourceLevel - outletLevel))) *
             cos(start.x * 19 + start.y * 23 + start.z * 31) * 3.1
+        private val meander = width * 0.85 * smoothRange(0.12, 0.32, width) *
+            (1 - smoothRange(0.0008, 0.003, (sourceLevel - outletLevel) / lengthKm))
+        private val wavelength = maxOf(5.0, 25.0 * width)
+        private val phase = start.dot(Vector3(51.0, -17.0, 36.0))
 
         fun position(p: Vector3): Double = ((p - start).dot(tangent) / lengthSquared).coerceIn(0.0, 1.0)
-        fun pointAt(t: Double): Vector3 = (start + tangent * t +
-            transverse * (bend * sin(PI * t) * sin(7.5 * t) / PLANET_RADIUS_KM)).normalized()
+        fun pointAt(t: Double): Vector3 {
+            val envelope = sin(PI * t)
+            val broad = bend * envelope * sin(7.5 * t)
+            val bends = meander * envelope * envelope * sin(2 * PI * lengthKm * t / wavelength + phase)
+            return (start + tangent * t + transverse * ((broad + bends) / PLANET_RADIUS_KM)).normalized()
+        }
 
         fun distance(p: Vector3, t: Double): Double = (p - pointAt(t)).length() * PLANET_RADIUS_KM
     }
 
-    fun bed(p: Vector3, bed: Double, distance: Double, refinement: Double = 0.0): Double {
+    fun bed(p: Vector3, bed: Double, distance: Double): Double {
         if (distance >= CHANNEL_RANGE_KM) return bed
         val x = (1 + (0.5 + atan2(p.y, p.x) / (2 * PI)) * columns).roundToInt()
         val y = ((0.5 - asin(p.z.coerceIn(-1.0, 1.0)) / PI) * (rows - 1)).roundToInt()
-        val valleyWidth = CHANNEL_VALLEY_KM + (REGIONAL_CHANNEL_VALLEY_KM - CHANNEL_VALLEY_KM) * refinement
         var result = bed
         var strongest = 0.0
         for (candidate in 0 until CHANNEL_LOOKUPS) {
@@ -50,14 +60,14 @@ internal class PlanetChannels(
             val reach = reaches.getOrNull(((texel.r shl 8) or texel.g) - 1) ?: break
             val t = reach.position(p)
             val lateral = reach.distance(p, t)
-            val weight = (1 - smoothRange(reach.width * 0.58, valleyWidth, lateral)) *
+            val weight = (1 - smoothRange(reach.width * 0.58, CHANNEL_VALLEY_KM, lateral)) *
                 (1 - smoothRange(175.0, CHANNEL_RANGE_KM, distance))
             val level = reach.sourceLevel + (reach.outletLevel - reach.sourceLevel) * t
             if (weight <= strongest) continue
             strongest = weight
-            val depth = CHANNEL_BED_DEPTH_KM * smoothRange(reach.width * 0.36, reach.width * 0.84, lateral)
+            val depth = CHANNEL_BED_DEPTH_KM * (1 - smoothRange(reach.width * 0.36, reach.width * 0.84, lateral))
             val bank = maxOf(level - depth, 0.0)
-            result = bed + (bank - bed) * weight
+            result = bed + (minOf(bank, bed) - bed) * weight
         }
         return result
     }
@@ -67,24 +77,42 @@ internal class PlanetChannels(
             val world = snapshot.world
             val surface = world.surface
             val water = snapshot.drainage
-            val levels = DoubleArray(surface.tileCount) { tile ->
-                val lake = if (water.isLakeSurfaceTileWet(tile)) water.lakeLevelMetresAtSurfaceTile(tile) else null
-                maxOf(0.0, (lake ?: (world.heightMetres(tile) - 95)) / 1000)
+            val normals = snapshot.weather.normals
+            val levels = DoubleArray(surface.tileCount) { tile -> maxOf(0.0, (world.heightMetres(tile) - 95) / 1000) }
+            // Representative runoff in cubic metres per second conditions the stable render network.
+            val flow = DoubleArray(surface.tileCount) { tile ->
+                if (!water.isLandSurfaceTile(tile)) 0.0 else {
+                    val rainfall = normals.annualPrecipitationMm(tile)
+                    val runoffFraction = 0.16 + 0.36 * smoothRange(260.0, 1700.0, rainfall)
+                    val runoffMetres = (rainfall - 140.0).coerceAtLeast(0.0) * runoffFraction * 0.001
+                    runoffMetres * surface.areaFraction(tile) * PlanetScale.SURFACE_SQUARE_METRES / YEAR_SECONDS
+                }
             }
-            // A receiver has more upstream land than its inputs. The sort propagates the
-            // limiting upstream level through confluences without a recursive search.
+            // A receiver has more upstream land than its inputs. Keep the same reaches between weather ticks.
             val tiles = levels.indices.sortedBy(water::upstreamLandSurfaceTileCount)
-            val drainageReaches = ArrayList<Reach>()
+            val widthByTile = DoubleArray(surface.tileCount)
             for (tile in tiles) {
                 val next = water.downstreamSurfaceTile(tile)
                 if (next < 0 || !water.isLandSurfaceTile(tile)) continue
-                if (water.isVirtualSpillSurfaceTile(tile) && water.isLakeSurfaceTileCandidate(tile) &&
-                    !water.isLakeSurfaceTileWet(tile)) continue
-                val flow = water.dischargeCubicMetresPerSecond(tile)
-                if (flow < 100 || water.contributingAreaSquareKilometres(tile) < 72_000) continue
+                if (water.isVirtualSpillSurfaceTile(tile) && water.isLakeSurfaceTileCandidate(tile)) continue
+                val discharge = flow[tile]
+                flow[next] += discharge
+                if (discharge < 100 || water.contributingAreaSquareKilometres(tile) < 72_000) continue
                 levels[next] = minOf(levels[next], maxOf(0.0, levels[tile] - 0.0005))
-                val halfWidth = (0.0038 * sqrt(flow)).coerceIn(0.032, CHANNEL_WIDTH_KM)
-                drainageReaches += Reach(surface.unitPosition(tile), surface.unitPosition(next), levels[tile], levels[next], halfWidth)
+                widthByTile[tile] = (0.0038 * sqrt(discharge)).coerceIn(0.032, CHANNEL_WIDTH_KM)
+            }
+            val drainageReaches = ArrayList<Reach>()
+            val represented = DoubleArray(surface.tileCount)
+            for (tile in tiles) if (widthByTile[tile] > 0.0) {
+                represented[water.downstreamSurfaceTile(tile)] += flow[tile]
+            }
+            for (tile in tiles) {
+                val width = widthByTile[tile]
+                if (width == 0.0) continue
+                val next = water.downstreamSurfaceTile(tile)
+                val packedWidth = (width * 255 / CHANNEL_WIDTH_KM).roundToInt() * CHANNEL_WIDTH_KM / 255
+                drainageReaches += Reach(surface.unitPosition(tile), surface.unitPosition(next),
+                    levels[tile], levels[next], packedWidth, flow[tile], (flow[tile] - represented[tile]).coerceAtLeast(0.0))
             }
             val reaches = if (drainageReaches.size <= 65535) drainageReaches
                 else drainageReaches.sortedByDescending(Reach::width).take(65535)
