@@ -180,3 +180,17 @@ At seed 60821 and 45 Myr, the glacier capture's 111 foreground solid
 samples measured 0.433 px p50, 2.233 px p95 and 3.042 px maximum.
 The optimized native sequence measured 18.06 ms p95. The release
 mountain and glacier captures are in `build/plan7-native-final/`.
+
+The headless release build also completed a full frequency-35 run
+to 1 Gyr, including 2,560 geological steps. The final world had 30.71%
+land, a −608.805 m sea datum, a 15.91 °C area-weighted mean temperature,
+and 215.1 ppm CO₂. It took 337.5 s while other verification work was
+running. The 20–80 Myr isolated window above is the paired throughput
+measurement.
+
+Final release replays repeated the 440 km out-and-back at 10 km on both
+reference seeds. The seed-31742 run covered 955/955 sampled nadirs and
+measured 17.80 ms p95 frame delta. Seed 60821 covered 960/960 with
+18.12 ms p95. Both sets of fixed captures are in
+`build/plan7-native-final/route-31742/` and
+`build/plan7-native-final/route-60821/`.
