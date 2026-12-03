@@ -152,8 +152,8 @@ pub fn verify_height_texture(
         .expect("map height check");
     {
         let values = slice.get_mapped_range().expect("height data range");
-        for (bytes, sample) in values.chunks_exact(4).zip(samples) {
-            let gpu = f32::from_le_bytes(bytes.try_into().unwrap());
+        for (bytes, sample) in values.as_chunks::<4>().0.iter().zip(samples) {
+            let gpu = f32::from_le_bytes(*bytes);
             assert_eq!(gpu, sample * 0.5 + 2.0);
         }
     }

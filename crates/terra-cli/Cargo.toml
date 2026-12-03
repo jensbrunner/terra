@@ -1,0 +1,10 @@
+[package]
+name = "terra-cli"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+terra-core.workspace = true
+terra-landscape = { path = "../terra-landscape" }
+glam.workspace = true

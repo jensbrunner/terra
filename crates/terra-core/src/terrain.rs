@@ -1,6 +1,7 @@
 use std::f64::consts::{PI, TAU};
 
 use glam::DVec3;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     PLANET_RADIUS_M,
@@ -14,7 +15,7 @@ const METRES_PER_TERRAIN_UNIT: f64 = 10_000.0;
 const LEGACY_CIRCUMFERENCE: f64 = 283.0;
 const LEGACY_RADIUS: f64 = LEGACY_CIRCUMFERENCE / TAU;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainSettings {
     pub base_elevation: f64,
     pub continent_scale: f64,

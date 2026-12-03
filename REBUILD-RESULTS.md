@@ -45,3 +45,106 @@ unverified.
 The headless crate already passes the calendar and mesh invariants and
 two Kotlin fixtures for topology, initial terrain and drainage routing.
 The new plate-local solver still requires coupled parity validation.
+
+## M2 · Native scientific core
+
+The Rust implementation preserves the Kotlin icosphere ordering, seeded
+initial terrain, material-frame tectonics, conserved sediment transfer,
+sea-level solve, Priority-Flood routing, connected lakes, seasonal heat and
+vapor transport, soil and snow, vegetation, grounded ice, slower CO₂
+feedback, and geological event order. Heat still uses a multigrid
+preconditioner for its annual mean and harmonic balance. The Rust heat
+solver evaluates dot products in cell order, and surface water uses cubic
+metres for transfers. These can change numerical rounding. Native saves
+use versioned atomic checkpoints with a separate magic and slot.
+
+| Verification | Result |
+| --- | --- |
+| Frequency 35, seed 31742, initial and one geological event | 100% agreement in plate assignments and drainage receivers. Bed, air temperature, runoff and ice errors round to zero at six decimal places. |
+| Frequency 35, seed 31742, first erosion event | 100% agreement in plates and drainage receivers. Largest precipitation error below 0.00001 mm/yr. |
+| Frequency 35, seed 60821, first erosion event | 100% agreement in plates and drainage receivers. Bed RMSE 0.000214 m, maximum 0.021568 m. Precipitation RMSE 0.042525 mm/yr and maximum 3.964139 mm/yr. |
+| Frequency 8, seed −17, 100 Myr | Plate and receiver assignments agree in every cell. Bed and annual temperature errors round to zero at six decimals. |
+| Frequency 8, seed −17, 1 Gyr | Plate and receiver assignments agree in every cell. Bed RMSE 0.462 m, maximum 13.9 m. Temperature RMSE 0.00105 °C. Land fraction 37.27% in both. |
+| Save and continue | Weather and representative stepping reproduced bed, soil, CO₂ and temperature after reload on the tested world. Corrupt input was rejected. A stowed survey marker kept its identity and location. |
+| Geographic independence | Generating and recoloring terrain before evolution produced the same headless bed and CO₂ as evolving without terrain. |
+
+The matched warmed headless run at frequency 35 and seed 31742 advanced
+from 20 to 80 Myr in 12.055 s, or 4.977 Myr/s, with a Rust release build.
+The legacy synchronous median was 4.172 Myr/s on the same machine. The
+comparison used the same integration horizon and fidelity. Frozen
+frequency-35 fixtures and the frequency-8 long run checked the underlying
+workload. Reproduce the headless CLI benchmark with the following command.
+
+```sh
+cargo run --release -p terra-cli -- simulate --seed 31742 --frequency 35 --warmup-years 20000000 --years 60000000
+```
+
+## M3 · Interactive native planet
+
+The Bevy application reads immutable snapshots owned by a dedicated
+simulation thread. The bounded command channel carries pacing, regeneration,
+save, load and survey marker actions. Geography and geology arrays are
+shared across snapshots at the same geological revision. Orbit and aircraft
+navigation, pause/realtime/paced/Max time, seed and terrain settings, nine map
+layers, inspection against rendered triangles, fullscreen and screenshots
+are available in the desktop build.
+
+On the M5 Pro at 1080 × 760, live Max over the 20–80 Myr publication
+window reached 3.896 Myr/s in orbit and 3.806 Myr/s in the aircraft
+view. Frame-delta p95 was 22.72 and 23.09 ms respectively. These
+are the integrated native build's measurements with the debug Bevy
+profile and optimized scientific kernels. Plan 6's interactive Max
+measurements are the historical comparison. Publication granularity
+and desktop scheduling affect both measurements.
+
+## M4 · Landscape and graphics
+
+The cube-sphere selects a balanced cut of standard depth-tested meshes.
+Siblings share dyadic samples. A fine edge follows the coarser edge's
+triangles. New cuts publish only after GPU mesh preparation and each
+cut covers the sphere. Six roots provide initial and Max coverage.
+An immutable regional heightfield uses a bounded cache, fixed halos,
+drainage-weighted incision, downhill sediment movement, talus transport,
+and finer terrain-conditioned detail. Sea and inferred inland water
+are explicit surfaces clipped against the same bed used by picking.
+Grounded ice contributes to solid terrain height.
+
+The 440 km out-and-back Mountain route at 10 km altitude had terrain
+under the nadir on all 889 sampled frames. Display frame deltas were
+16.55 ms p50 and 22.68 ms p95, including scheduling and presentation.
+This run exercised stationary captures and continuous motion with the
+native async terrain worker. The Plan 6 OpenGL timings are GPU elapsed
+queries from replay and have a different measurement boundary. Metal
+device timestamps were available, but Bevy did not supply per-pass GPU
+timings for this Metal run.
+
+A cut swap is atomic. Geometric changes can still be visible when the
+approximation changes, especially at the horizon or on a rapid descent.
+CPU tests confirm stitched edges and reconstruction identity. A general
+1–2 pixel error bound and smooth geometric morphing remain open.
+Regional channels and lakes are inferred terrain products. The global
+drainage graph is conserved, but continuous fine river crossings and
+lake shoreline quality across every page still need validation.
+
+Regional reconstruction draws on the published approaches for fluvial,
+thermal and depositional refinement and the quadtree LOD literature.
+The implementation and the glTF survey marker were authored in this
+repository. [Schott et al.](https://h-schott.github.io/p/mserosion/) ·
+[Tzathas et al.](https://www-sop.inria.fr/reves/Basilic/2024/TGSC24/) ·
+[CDLOD](https://github.com/fstrugar/CDLOD)
+
+## M5 · Ground integration
+
+The ground fixture uses the same solid mesh as the walking camera and
+ray picking. The view reaches a standing height of 1.68 m above that
+mesh. An original animated glTF survey marker and a shelter share its
+lighting, shadows, depth and planet-fixed positions. The marker's
+deployment state belongs to the world save. Rebased, orbit, aircraft and
+ground captures are under `build/plan7-delivery`. Native runtime screenshots
+use a dedicated offscreen target and async texture readback. On this model
+of Mac the Bevy window screenshot path sometimes returned only black
+pixels despite a correct live image.
+
+Rust formatting, workspace tests, Clippy and a native macOS run passed.
+The Linux and Windows graphics runtime, GPU frame timestamps on Metal and
+the visual acceptance bar for all requested biomes remain unverified.

@@ -9,3 +9,5 @@ bevy = { version = "=0.20.0", default-features = false, features = ["3d", "wayla
 bevy_egui = "=0.43.1"
 glam.workspace = true
 terra-core.workspace = true
+terra-landscape = { path = "../terra-landscape" }
+uuid = "=1.29.3"

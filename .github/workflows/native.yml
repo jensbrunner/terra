@@ -8,8 +8,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
-      - run: cargo test --locked -p terra-core
-      - run: cargo clippy --locked -p terra-core --all-targets -- -D warnings
+      - run: cargo test --locked -p terra-core -p terra-landscape -p terra-cli
+      - run: cargo clippy --locked -p terra-core -p terra-landscape -p terra-cli --all-targets -- -D warnings
 
   desktop-check:
     strategy:

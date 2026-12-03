@@ -88,11 +88,40 @@ pub struct Tectonics {
 impl Tectonics {
     pub fn new(mesh: Arc<Icosphere>, seed: i32, terrain: InitialTerrain) -> Self {
         let count = mesh.cells().len();
-        let mean_spacing = (4.0 * PI / count as f64).sqrt();
         assert_eq!(terrain.height_m.len(), count);
         assert_eq!(terrain.continental_fraction.len(), count);
         let plates = initialize_plates(&mesh, seed, terrain);
         let next_plate_id = 1 + plates.iter().map(|plate| plate.id).max().unwrap();
+        let mut state = Self::from_columns(
+            mesh,
+            seed,
+            GeologyCheckpoint {
+                plates,
+                next_plate_id,
+                tick: 0,
+                sea_level_m: 0.0,
+                ocean_volume_m3: 0.0,
+            },
+        );
+        state.ocean_volume_m3 = state
+            .bed_elevations()
+            .iter()
+            .zip(state.mesh.cells())
+            .map(|(&bed, cell)| (-bed).max(0.0) * cell.area_m2)
+            .sum();
+        state
+    }
+
+    fn from_columns(mesh: Arc<Icosphere>, seed: i32, checkpoint: GeologyCheckpoint) -> Self {
+        let count = mesh.cells().len();
+        let mean_spacing = (4.0 * PI / count as f64).sqrt();
+        let GeologyCheckpoint {
+            plates,
+            tick,
+            next_plate_id,
+            sea_level_m,
+            ocean_volume_m3,
+        } = checkpoint;
         let mut max_cell_chord: f64 = 0.0;
         let edges = mesh
             .cells()
@@ -122,7 +151,7 @@ impl Tectonics {
             seed,
             plates,
             next_plate_id,
-            tick: 0,
+            tick,
             edges,
             view: vec![
                 Footprint {
@@ -138,20 +167,14 @@ impl Tectonics {
             boundary_strength: vec![0.0; count],
             vertical_m: vec![0.0; count],
             uplift_m_per_myr: vec![0.0; count],
-            sea_level_m: 0.0,
-            ocean_volume_m3: 0.0,
+            sea_level_m,
+            ocean_volume_m3,
             max_cell_chord,
             crust_queue: Vec::with_capacity(count),
             visited: vec![0; count],
             visit: 0,
         };
         state.refresh_view();
-        state.ocean_volume_m3 = state
-            .bed_elevations()
-            .iter()
-            .zip(state.mesh.cells())
-            .map(|(&bed, cell)| (-bed).max(0.0) * cell.area_m2)
-            .sum();
         state
     }
 
@@ -644,5 +667,71 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct GeologyCheckpoint {
+    plates: Vec<Plate>,
+    tick: u64,
+    next_plate_id: u32,
+    sea_level_m: f64,
+    ocean_volume_m3: f64,
+}
+
+impl Tectonics {
+    pub(crate) fn checkpoint(&self) -> GeologyCheckpoint {
+        GeologyCheckpoint {
+            plates: self.plates.clone(),
+            tick: self.tick,
+            next_plate_id: self.next_plate_id,
+            sea_level_m: self.sea_level_m,
+            ocean_volume_m3: self.ocean_volume_m3,
+        }
+    }
+
+    pub(crate) fn restore(
+        mesh: Arc<Icosphere>,
+        seed: i32,
+        years: u64,
+        checkpoint: GeologyCheckpoint,
+    ) -> Option<Self> {
+        let mut ids = std::collections::HashSet::new();
+        let count = mesh.cells().len();
+        if checkpoint.plates.is_empty()
+            || checkpoint.plates.len() > count
+            || checkpoint.tick != years / mesh.geological_step_years()
+            || !checkpoint.sea_level_m.is_finite()
+            || !checkpoint.ocean_volume_m3.is_finite()
+            || checkpoint.ocean_volume_m3 < 0.0
+            || !checkpoint.plates.iter().all(|p| {
+                p.id < checkpoint.next_plate_id
+                    && ids.insert(p.id)
+                    && p.rotation.is_finite()
+                    && p.rotation.is_normalized()
+                    && p.omega.is_finite()
+                    && p.born_myr.is_finite()
+                    && p.columns.len() == count
+                    && p.columns.iter().any(Option::is_some)
+                    && p.columns.iter().flatten().all(|c| {
+                        c.continental_m >= 0.0
+                            && c.sediment_m >= 0.0
+                            && [
+                                c.continental_m,
+                                c.sediment_m,
+                                c.ocean_formed_myr,
+                                c.continent_formed_myr,
+                                c.relief_m,
+                                c.arc_m,
+                                c.overlap_myr,
+                            ]
+                            .into_iter()
+                            .all(f64::is_finite)
+                    })
+            })
+        {
+            return None;
+        }
+        Some(Self::from_columns(mesh, seed, checkpoint))
     }
 }

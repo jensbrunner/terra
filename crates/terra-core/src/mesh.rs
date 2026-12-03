@@ -309,19 +309,30 @@ impl Icosphere {
 
     /// Sample an intensive cell field through cell centers and shared corner averages.
     pub fn interpolate(&self, direction: DVec3, cell_value: impl Fn(usize) -> f64) -> Option<f64> {
+        let mut value = 0.0;
+        self.visit_samples(direction, |i, weight| value += cell_value(i) * weight)?;
+        Some(value)
+    }
+
+    pub(crate) fn visit_samples(
+        &self,
+        direction: DVec3,
+        mut visit: impl FnMut(usize, f64),
+    ) -> Option<()> {
         let (id, weights) = self.locate(direction)?;
-        let center_weight = weights.into_iter().fold(f64::INFINITY, f64::min).max(0.0);
-        let mut height = 3.0 * center_weight * cell_value(id);
+        let center = weights.into_iter().fold(f64::INFINITY, f64::min).max(0.0);
+        visit(id, 3.0 * center);
         for (weight, corner) in weights.into_iter().zip(self.cells[id].corners) {
-            let share = (weight - center_weight).max(0.0);
+            let share = (weight - center).max(0.0);
             if share > 0.0 {
                 let cells = &self.incident[corner as usize];
-                let average =
-                    cells.iter().map(|&i| cell_value(i as usize)).sum::<f64>() / cells.len() as f64;
-                height += share * average;
+                let weight = share / cells.len() as f64;
+                for &i in cells {
+                    visit(i as usize, weight);
+                }
             }
         }
-        Some(height)
+        Some(())
     }
 }
 

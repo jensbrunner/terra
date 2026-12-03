@@ -1,56 +1,71 @@
+mod camera;
 mod gpu_check;
+mod material;
+mod photo;
+mod replay;
+mod terrain_render;
+mod ui;
+mod worker;
+
+use std::path::PathBuf;
 
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset},
-    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
-    mesh::{Indices, PrimitiveTopology},
+    asset::embedded_asset,
+    camera::{Exposure, Hdr},
+    core_pipeline::tonemapping::Tonemapping,
+    diagnostic::FrameTimeDiagnosticsPlugin,
+    light::{Atmosphere, CascadeShadowConfigBuilder, SunDisk, atmosphere::ScatteringMedium},
+    pbr::AtmosphereSettings,
     prelude::*,
-    render::view::screenshot::{Screenshot, save_to_disk},
+    render::diagnostic::RenderDiagnosticsPlugin,
     window::PresentMode,
 };
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
+use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use glam::DVec3;
-use terra_core::{PLANET_RADIUS_M, mesh::Icosphere};
+use terra_core::{PLANET_RADIUS_M, simulation::WorldSettings};
+use terra_landscape::Overlay;
+
+use camera::{CameraRig, Mode, Origin, PlayerCamera};
+use photo::{Photo, PhotoPlugin};
+use terrain_render::{PlanetPosition, TerrainPlugin, TerrainView};
+use worker::{Latest, Speed, Worker};
+
+const SUN_DIRECTION: DVec3 = DVec3::new(0.7, -0.48, 0.53);
 
 #[derive(Resource)]
-struct View {
-    local: bool,
-    yaw: f64,
-    pitch: f64,
-    altitude_m: f64,
-    origin_m: DVec3,
-    rebase_requested: bool,
-    pointer_over_ui: bool,
-    keyboard_in_ui: bool,
+struct Atlas {
+    latest: Latest,
+    overlay: Overlay,
+    cancel_pointer: bool,
+    cancel_keyboard: bool,
+    selected: Option<DVec3>,
+    panel_open: bool,
+    settings: WorldSettings,
+    save_path: String,
+    status: Option<String>,
 }
 
-impl Default for View {
+impl Default for Atlas {
     fn default() -> Self {
         Self {
-            local: false,
-            yaw: 0.45,
-            pitch: 0.28,
-            altitude_m: 13_000_000.0,
-            origin_m: DVec3::ZERO,
-            rebase_requested: false,
-            pointer_over_ui: false,
-            keyboard_in_ui: false,
+            latest: Latest::default(),
+            overlay: Overlay::Natural,
+            cancel_pointer: false,
+            cancel_keyboard: false,
+            selected: None,
+            panel_open: true,
+            settings: WorldSettings::default(),
+            save_path: String::from("terra-world.checkpoint"),
+            status: None,
         }
     }
 }
 
 #[derive(Component)]
-struct Anchor {
-    position_m: DVec3,
-    rotation: Quat,
+enum LocalObject {
+    Marker,
+    Shelter,
 }
-
-#[derive(Component)]
-struct OrbitalSurface;
-
-#[derive(Component)]
-struct LocalFixture;
 
 #[derive(Resource)]
 struct MarkerAnimation {
@@ -58,42 +73,92 @@ struct MarkerAnimation {
     node: AnimationNodeIndex,
 }
 
+#[derive(Component)]
+struct PlanetAtmosphere;
+
 fn main() {
     let mut app = App::new();
+    let mut settings = WorldSettings::default();
+    if let Some(seed) = argument_value("--seed") {
+        settings.seed = seed.parse().expect("--seed must be a signed integer");
+    }
+    if let Some(frequency) = argument_value("--frequency") {
+        settings.frequency = frequency
+            .parse()
+            .expect("--frequency must be a positive integer");
+    }
+    let start_year = argument_value("--age").map_or(0, |value| {
+        value
+            .parse()
+            .expect("--age must be a nonnegative number of years")
+    });
+    let capture_resolution = std::env::args().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--capture" | "--flight-replay" | "--benchmark-window"
+        )
+    });
+    let mut resolution = bevy::window::WindowResolution::new(1080, 760);
+    if capture_resolution {
+        resolution = resolution.with_scale_factor_override(1.0);
+    }
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Terra".into(),
-                resolution: (1080, 760).into(),
+                resolution,
                 present_mode: PresentMode::AutoVsync,
                 ..default()
             }),
             ..default()
         }),
         EguiPlugin::default(),
+        material::GroundMaterialPlugin,
+        TerrainPlugin,
+        PhotoPlugin,
         FrameTimeDiagnosticsPlugin::default(),
     ))
-    .insert_resource(ClearColor(Color::srgb(0.017, 0.024, 0.043)))
-    .init_resource::<View>()
+    .insert_resource(ClearColor(Color::linear_rgb(0.0, 0.0, 0.002)))
+    .insert_resource(Worker::start(settings, start_year))
+    .init_resource::<Atlas>()
+    .init_resource::<CameraRig>()
+    .init_resource::<Origin>()
     .add_systems(Startup, setup)
-    .add_systems(EguiPrimaryContextPass, controls)
+    .add_systems(EguiPrimaryContextPass, ui::controls)
     .add_systems(
         Update,
-        (navigation, apply_camera_and_origin, play_marker).chain(),
-    );
+        (
+            receive_snapshot,
+            ui::shortcuts,
+            camera::update,
+            terrain_render::animate_refinement,
+            terrain_render::update_terrain,
+            place_fixture,
+            terrain_render::move_origin,
+            material::update_material_origin,
+        )
+            .chain(),
+    )
+    .add_systems(Update, play_marker);
     embedded_asset!(app, "survey-marker.gltf");
     if std::env::args().any(|argument| argument == "--check-gpu") {
         app.add_systems(Startup, gpu_check::verify_height_texture);
+        app.add_plugins(RenderDiagnosticsPlugin);
     }
     if let Some(directory) = std::env::args().skip_while(|arg| arg != "--capture").nth(1) {
-        let directory = std::path::PathBuf::from(directory);
+        let directory = PathBuf::from(directory);
         std::fs::create_dir_all(&directory).expect("create capture directory");
         app.insert_resource(Capture {
             directory,
-            frames: Vec::new(),
+            samples: Vec::new(),
             stage: 0,
+            started: None,
         })
-        .add_systems(Update, capture.after(apply_camera_and_origin));
+        .add_systems(Update, capture.after(terrain_render::move_origin));
+    }
+    if let Some(replay) = replay::Replay::parse() {
+        app.insert_resource(replay)
+            .add_systems(Update, replay::drive.after(terrain_render::move_origin));
     }
     app.run();
 }
@@ -103,71 +168,54 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
+    mut medium: ResMut<Assets<ScatteringMedium>>,
     assets: Res<AssetServer>,
 ) {
-    let surface = Icosphere::new(96).expect("valid presentation mesh frequency");
-    let mut globe = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    let positions: Vec<_> = surface
-        .vertices()
-        .iter()
-        .map(|&p| {
-            let height = preview_relief(p);
-            (p * (PLANET_RADIUS_M + height.max(0.0)))
-                .as_vec3()
-                .to_array()
-        })
-        .collect();
-    let colors: Vec<_> = surface
-        .vertices()
-        .iter()
-        .map(|&p| {
-            let height = preview_relief(p);
-            if height < 0.0 {
-                LinearRgba::from(Color::srgb(0.035, 0.23, 0.36)).to_f32_array()
-            } else {
-                Color::srgb(0.34 + (height / 25_000.0) as f32, 0.43, 0.22)
-                    .to_linear()
-                    .to_f32_array()
-            }
-        })
-        .collect();
-    globe.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    globe.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    globe.insert_indices(Indices::U32(
-        surface
-            .cells()
-            .iter()
-            .flat_map(|cell| cell.corners)
-            .collect(),
-    ));
-    globe.compute_smooth_normals();
     commands.spawn((
-        Mesh3d(meshes.add(globe)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            perceptual_roughness: 0.92,
+        Camera3d::default(),
+        PlayerCamera,
+        Hdr,
+        Tonemapping::AgX,
+        Exposure { ev100: 15.0 },
+        AtmosphereSettings {
+            aerial_view_lut_max_distance: 140_000.0,
             ..default()
-        })),
-        Anchor {
-            position_m: DVec3::ZERO,
-            rotation: Quat::IDENTITY,
         },
-        OrbitalSurface,
+        Msaa::Off,
     ));
-
-    let anchor_m = DVec3::Y * PLANET_RADIUS_M;
+    let atmosphere = Atmosphere {
+        inner_radius: PLANET_RADIUS_M as f32 - 9000.0,
+        outer_radius: PLANET_RADIUS_M as f32 + 92_000.0,
+        ground_albedo: Vec3::new(0.20, 0.24, 0.16),
+        ..Atmosphere::earth(medium.add(ScatteringMedium::earth(128, 128)))
+    };
     commands.spawn((
-        Mesh3d(meshes.add(local_patch())),
-        MeshMaterial3d(materials.add(Color::srgb(0.29, 0.42, 0.22))),
-        Anchor {
-            position_m: anchor_m,
-            rotation: Quat::IDENTITY,
-        },
-        Visibility::Hidden,
-        LocalFixture,
+        atmosphere,
+        PlanetAtmosphere,
+        PlanetPosition(DVec3::ZERO),
+        Transform::IDENTITY,
     ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 82_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        CascadeShadowConfigBuilder {
+            first_cascade_far_bound: 32.0,
+            maximum_distance: 2000.0,
+            ..default()
+        }
+        .build(),
+        Transform::IDENTITY.looking_to((-SUN_DIRECTION).as_vec3(), Vec3::Z),
+        SunDisk::EARTH,
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.64, 0.78, 1.0),
+        brightness: 170.0,
+        ..default()
+    });
+
     let (graph, node) =
         AnimationGraph::from_clip(assets.load(
             GltfAssetLabel::Animation(0).from_asset("embedded://terra_app/survey-marker.gltf"),
@@ -182,60 +230,82 @@ fn setup(
                 GltfAssetLabel::Scene(0).from_asset("embedded://terra_app/survey-marker.gltf"),
             ),
         ),
-        Anchor {
-            position_m: anchor_m + DVec3::new(0.0, 0.32, 0.0),
-            rotation: Quat::IDENTITY,
-        },
+        LocalObject::Marker,
+        Transform::IDENTITY,
         Visibility::Hidden,
-        LocalFixture,
     ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 13_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::IDENTITY.looking_to(Vec3::new(-1.0, -0.8, -0.45), Vec3::Y),
-    ));
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.72, 0.83, 1.0),
-        brightness: 180.0,
-        ..default()
-    });
-    commands.spawn(Camera3d::default());
+    let timber = materials.add(Color::srgb(0.38, 0.26, 0.18));
+    let roof = materials.add(Color::srgb(0.15, 0.19, 0.17));
+    commands
+        .spawn((
+            LocalObject::Shelter,
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Mesh3d(meshes.add(Cuboid::new(2.4, 1.9, 2.2))),
+                MeshMaterial3d(timber),
+                Transform::from_xyz(0.0, 0.8, 0.0),
+            ));
+            parent.spawn((
+                Mesh3d(meshes.add(Cuboid::new(2.85, 0.18, 2.65))),
+                MeshMaterial3d(roof),
+                Transform::from_xyz(0.0, 1.83, 0.0).with_rotation(Quat::from_rotation_z(0.11)),
+            ));
+        });
 }
 
-fn preview_relief(p: DVec3) -> f64 {
-    let medium = (p.x * 11.0 + p.y * 3.0).sin() * (p.z * 13.0).cos();
-    let broad = (p.x * 4.0 + p.z * 1.2).cos() * (p.y * 5.0).sin();
-    1600.0 * (broad + 0.33 * medium - 0.16)
+fn receive_snapshot(mut atlas: ResMut<Atlas>, worker: Res<Worker>) {
+    let status = worker.latest();
+    if let Some(new) = &status.snapshot
+        && atlas
+            .latest
+            .snapshot
+            .as_ref()
+            .is_none_or(|old| old.world_id != new.world_id)
+    {
+        atlas.selected = None;
+        atlas.settings = new.settings;
+    }
+    atlas.latest = status;
 }
 
-fn local_patch() -> Mesh {
-    let side = 65_u32;
-    let positions: Vec<_> = (0..side * side)
-        .map(|i| {
-            let x = f64::from(i % side) * 0.4 - 12.8;
-            let z = f64::from(i / side) * 0.4 - 12.8;
-            let curve_m = -(x * x + z * z) / (2.0 * PLANET_RADIUS_M);
-            let mound_m = 1.05 * (-((x - 1.6).powi(2) + (z - 2.0).powi(2)) / 4.4).exp();
-            [x as f32, (curve_m + mound_m) as f32, z as f32]
-        })
-        .collect();
-    let indices: Vec<_> = (0..(side - 1) * (side - 1))
-        .flat_map(|i| {
-            let p = i / (side - 1) * side + i % (side - 1);
-            [p, p + side, p + 1, p + 1, p + side, p + side + 1]
-        })
-        .collect();
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_indices(Indices::U32(indices));
-    mesh.compute_smooth_normals();
-    mesh
+fn place_fixture(
+    atlas: Res<Atlas>,
+    rig: Res<CameraRig>,
+    origin: Res<Origin>,
+    terrain: Res<TerrainView>,
+    mut objects: Query<(&LocalObject, &mut Transform, &mut Visibility)>,
+) {
+    let world = atlas.latest.snapshot.as_ref();
+    for (kind, mut transform, mut visible) in &mut objects {
+        *visible = Visibility::Hidden;
+        if rig.mode != Mode::Ground || !rig.ground_ready || atlas.latest.speed == Speed::Max {
+            continue;
+        }
+        let Some(world) = world.filter(|world| {
+            terrain
+                .world()
+                .is_some_and(|shown| shown.world_id == world.world_id)
+        }) else {
+            continue;
+        };
+        let radial = world.marker.direction;
+        let (east, north) = camera::tangent(radial);
+        let position = match kind {
+            LocalObject::Marker if !world.marker.deployed => continue,
+            LocalObject::Marker => radial,
+            LocalObject::Shelter => {
+                (radial + (4.5 * east + 3.5 * north) / PLANET_RADIUS_M).normalize()
+            }
+        };
+        if let Some(ground) = terrain.ground_at(position, 16) {
+            transform.translation = (ground.position_m - origin.0).as_vec3();
+            transform.rotation = camera::marker_rotation(position);
+            *visible = Visibility::Visible;
+        }
+    }
 }
 
 fn play_marker(
@@ -251,161 +321,90 @@ fn play_marker(
     }
 }
 
-fn controls(
-    mut contexts: EguiContexts,
-    mut view: ResMut<View>,
-    diagnostics: Res<DiagnosticsStore>,
-) -> Result {
-    let ctx = contexts.ctx_mut()?;
-    egui::Window::new("Terra")
-        .resizable(false)
-        .default_pos([16.0, 16.0])
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut view.local, false, "Orbit");
-                ui.selectable_value(&mut view.local, true, "Ground fixture");
-            });
-            if view.local && ui.button("Rebase origin").clicked() {
-                view.rebase_requested = true;
-            }
-            if let Some(frame) = diagnostics
-                .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-                .and_then(|value| value.smoothed())
-            {
-                ui.label(format!("{frame:.1} ms per frame"));
-            }
-            ui.label("Drag to orbit · Scroll to zoom · F12 to capture");
-        });
-    view.pointer_over_ui = ctx.egui_wants_pointer_input();
-    view.keyboard_in_ui = ctx.egui_wants_keyboard_input();
-    Ok(())
-}
-
-fn navigation(
-    mut commands: Commands,
-    mut view: ResMut<View>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    keys: Res<ButtonInput<KeyCode>>,
-) {
-    if !view.keyboard_in_ui && keys.just_pressed(KeyCode::F12) {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk("terra.png"));
-    }
-    if view.pointer_over_ui {
-        return;
-    }
-    if buttons.pressed(MouseButton::Left) || buttons.pressed(MouseButton::Right) {
-        view.yaw -= f64::from(motion.delta.x) * 0.004;
-        view.pitch = (view.pitch + f64::from(motion.delta.y) * 0.004).clamp(-1.52, 1.52);
-    }
-    if !view.local {
-        view.altitude_m = (view.altitude_m * (-f64::from(scroll.delta.y) * 0.15).exp())
-            .clamp(100_000.0, 35_000_000.0);
-    }
-}
-
-fn apply_camera_and_origin(
-    mut view: ResMut<View>,
-    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut anchors: Query<
-        (&Anchor, &mut Transform, &mut Visibility, Has<LocalFixture>),
-        Without<Camera3d>,
-    >,
-) {
-    let (sin_yaw, cos_yaw) = view.yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = view.pitch.sin_cos();
-    let radial = DVec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
-    let (eye, target, near) = if view.local {
-        let target = DVec3::new(0.0, PLANET_RADIUS_M + 0.65, 0.0);
-        (target + radial * 5.0 + DVec3::Y * 1.4, target, 0.03)
-    } else {
-        (
-            radial * (PLANET_RADIUS_M + view.altitude_m),
-            DVec3::ZERO,
-            100.0,
-        )
-    };
-    if view.rebase_requested {
-        let alternate_origin = DVec3::new(64.0, PLANET_RADIUS_M, -64.0);
-        view.origin_m = if view.origin_m == alternate_origin {
-            DVec3::Y * PLANET_RADIUS_M
-        } else {
-            alternate_origin
-        };
-        view.rebase_requested = false;
-    } else if !view.local {
-        view.origin_m = DVec3::ZERO;
-    } else if view.origin_m == DVec3::ZERO {
-        view.origin_m = DVec3::Y * PLANET_RADIUS_M;
-    }
-    let (transform, projection) = &mut *camera;
-    **transform = Transform::from_translation((eye - view.origin_m).as_vec3())
-        .looking_to((target - eye).as_vec3(), Vec3::Y);
-    if let Projection::Perspective(perspective) = projection.as_mut() {
-        perspective.near = near;
-        perspective.far = 60_000_000.0;
-    }
-    for (anchor, mut transform, mut visibility, is_local) in &mut anchors {
-        transform.translation = (anchor.position_m - view.origin_m).as_vec3();
-        transform.rotation = anchor.rotation;
-        *visibility = if is_local == view.local {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-    }
-}
-
 #[derive(Resource)]
 struct Capture {
-    directory: std::path::PathBuf,
-    frames: Vec<f32>,
+    directory: PathBuf,
+    samples: Vec<f32>,
     stage: usize,
+    started: Option<f64>,
 }
 
 fn capture(
-    mut commands: Commands,
+    mut shots: MessageWriter<Photo>,
     mut capture: ResMut<Capture>,
-    mut view: ResMut<View>,
+    mut rig: ResMut<CameraRig>,
+    terrain: Res<TerrainView>,
     clock: Res<Time<Real>>,
     mut window: Single<&mut Window>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let elapsed = clock.elapsed_secs();
-    let stage_time = [2.0, 4.0, 6.0, 8.0, 9.5, 11.5];
-    if elapsed < stage_time[capture.stage] {
+    let now = clock.elapsed_secs_f64();
+    if terrain.tiles() == 0 {
+        return;
+    }
+    let started = *capture.started.get_or_insert(now);
+    let elapsed = now - started;
+    let stages = [1.8, 3.0, 5.6, 7.0, 9.8, 11.0, 12.8, 14.2];
+    if elapsed < stages[capture.stage] {
         if capture.stage > 0 {
-            capture.frames.push(clock.delta_secs() * 1000.0);
+            capture.samples.push(clock.delta_secs() * 1000.0);
         }
         return;
     }
     match capture.stage {
-        0 | 2 | 4 => {
-            let image = ["orbit", "unused", "ground", "unused", "rebased"][capture.stage];
-            commands
-                .spawn(Screenshot::primary_window())
-                .observe(save_to_disk(capture.directory.join(format!("{image}.png"))));
+        0 | 2 | 4 | 6 => {
+            println!(
+                "capture stage {}: {} patches, ground ready {}, altitude {:.1} m",
+                capture.stage,
+                terrain.tiles(),
+                rig.ground_ready,
+                rig.altitude_m
+            );
+            let name = ["orbit", "", "flight", "", "ground", "", "rebased", ""][capture.stage];
+            shots.write(Photo(capture.directory.join(format!("{name}.png"))));
         }
         1 => {
-            view.local = true;
+            rig.mode = Mode::Flight;
+            if let Some(world) = terrain.world() {
+                rig.direction = mountain_flight_start(world);
+                rig.heading = 0.12;
+            }
+            window.resolution.set(1080.0, 760.0);
+        }
+        3 => {
+            rig.mode = Mode::Ground;
             window.resolution.set(960.0, 640.0);
         }
-        3 => view.rebase_requested = true,
+        5 => rig.force_rebase = true,
         _ => {
-            capture.frames.sort_by(f32::total_cmp);
-            let samples = capture.frames.len();
-            if samples > 0 {
+            capture.samples.sort_by(f32::total_cmp);
+            let n = capture.samples.len();
+            if n > 0 {
                 println!(
-                    "display frames {samples}, p50 {:.2} ms, p95 {:.2} ms",
-                    capture.frames[samples / 2],
-                    capture.frames[(samples * 95 / 100).min(samples - 1)]
+                    "display frames {n}, p50 {:.2} ms, p95 {:.2} ms",
+                    capture.samples[n / 2],
+                    capture.samples[n * 95 / 100]
                 );
             }
             exit.write(AppExit::Success);
         }
     }
-    capture.stage = (capture.stage + 1).min(stage_time.len() - 1);
+    capture.stage = (capture.stage + 1).min(stages.len() - 1);
+}
+
+fn mountain_flight_start(world: &terra_core::simulation::WorldSnapshot) -> DVec3 {
+    let suitable = world
+        .surface
+        .cells()
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell.center.dot(SUN_DIRECTION) > 0.48)
+        .max_by(|(i, _), (j, _)| world.bed_m[*i].total_cmp(&world.bed_m[*j]));
+    let peak = suitable.map_or(world.marker.direction, |(_, cell)| cell.center);
+    let (east, north) = camera::tangent(peak);
+    (peak - (28_000.0 * north + 3_000.0 * east) / PLANET_RADIUS_M).normalize()
+}
+
+fn argument_value(name: &str) -> Option<String> {
+    std::env::args().skip_while(|arg| arg != name).nth(1)
 }

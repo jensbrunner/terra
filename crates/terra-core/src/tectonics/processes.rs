@@ -322,7 +322,7 @@ impl Tectonics {
         let source_m2 = self.mesh.cells()[source].area_m2;
         let stamp = self.start_walk(source);
         let mut head = 0;
-        while head < self.crust_queue.len() && column.buoyant_m() > 65_000.0001 {
+        while head < self.crust_queue.len() && column.buoyant_m() > 65_000.000_1 {
             let i = self.crust_queue[head] as usize;
             head += 1;
             if i != source {
@@ -330,13 +330,13 @@ impl Tectonics {
             }
             self.enqueue_neighbors(i, stamp, Some(plate));
         }
-        if column.buoyant_m() <= 65_000.0001 {
+        if column.buoyant_m() <= 65_000.000_1 {
             return;
         }
         let center = self.tile_at(self.plates[plate].rotation * self.center(source));
         let stamp = self.start_walk(center);
         let mut head = 0;
-        while head < self.crust_queue.len() && column.buoyant_m() > 65_000.0001 {
+        while head < self.crust_queue.len() && column.buoyant_m() > 65_000.000_1 {
             let tile = self.crust_queue[head] as usize;
             head += 1;
             let target = self.view[tile];

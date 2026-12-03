@@ -1,6 +1,7 @@
 use glam::{DQuat, DVec3};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Column {
     pub continental_m: f64,
     pub sediment_m: f64,
@@ -64,6 +65,7 @@ fn continental_elevation(thickness_m: f64) -> f64 {
     580.0 + 0.19 * buoyant
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Plate {
     pub id: u32,
     pub rotation: DQuat,

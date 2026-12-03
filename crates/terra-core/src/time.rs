@@ -1,10 +1,11 @@
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub const MILLIS_PER_YEAR: u64 = 31_536_000_000;
 const MILLIS_PER_DAY: u64 = 86_400_000;
 
 /// Elapsed time since the world was generated, in a fixed 365-day calendar.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct PlanetTime {
     years: u64,
     millis_of_year: u64,

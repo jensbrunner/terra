@@ -1,3 +1,5 @@
+mod basins;
+
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -11,7 +13,15 @@ pub struct Drainage {
     pub upstream_first: Vec<u32>,
     pub land_area_m2: Vec<f64>,
     pub upstream_land_cells: Vec<u32>,
+    pub basins: Vec<Basin>,
     pub closed_root: Option<u32>,
+}
+
+#[derive(Debug)]
+pub struct Basin {
+    pub members: Vec<u32>,
+    pub spill_m: f64,
+    pub outlet: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +99,7 @@ impl Drainage {
                 }
             }
         }
-        let mut incoming = vec![0_u8; count];
+
         for (i, outlet) in receiver.iter_mut().enumerate() {
             if let Some(flood_receiver) = *outlet {
                 let mut chosen = flood_receiver;
@@ -106,8 +116,20 @@ impl Drainage {
                     }
                 }
                 *outlet = Some(chosen);
-                incoming[chosen as usize] += 1;
             }
+        }
+        let basins = if let Some(outlet) = closed_root {
+            vec![Basin {
+                members: (0..count as u32).collect(),
+                spill_m: f64::INFINITY,
+                outlet,
+            }]
+        } else {
+            basins::find(mesh, bed_m, &filled_m, &mut receiver)
+        };
+        let mut incoming = vec![0_u8; count];
+        for &receiver in receiver.iter().flatten() {
+            incoming[receiver as usize] += 1;
         }
         let mut ready: VecDeque<_> = incoming
             .iter()
@@ -147,6 +169,7 @@ impl Drainage {
             land_area_m2,
             upstream_land_cells,
             closed_root,
+            basins,
         })
     }
 }

@@ -5,4 +5,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-glam.workspace = true
+glam = { workspace = true, features = ["serde"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+bincode = { version = "=2.0.1", features = ["serde"] }
+uuid = { version = "=1.29.3", features = ["serde", "v4"] }
