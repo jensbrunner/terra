@@ -26,6 +26,8 @@ import kotlin.time.TimeSource
 import kotlin.time.measureTime
 
 private const val GL_DEPTH24_STENCIL8 = 0x88F0
+private const val GL_RGBA16 = 0x805B
+private const val GL_RGBA32F = 0x8814
 private const val GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS = 0x8B4C
 private const val GL_TIME_ELAPSED = 0x88BF
 private const val GL_QUERY_RESULT = 0x8866
@@ -35,14 +37,14 @@ private val standardGridSteps = intArrayOf(120, 240, 480)
 
 internal suspend fun Stage.auditGpuTerrain(
     fields: PhysicalGlobeFields, preset: ScenicView, regions: RegionalCoverage, sun: Vector3,
-    route: List<PlanetCamera> = emptyList()
+    route: List<GpuRouteFrame> = emptyList()
 ) {
     val width = 1080
     val height = 760
     val camera = PlanetCamera(preset.projection, width.toDouble(), height.toDouble(), preset.range, preset.tilt,
         fields, preset.heading, regions = regions)
     val supersample = System.getenv("FLIGHT_GPU_SUPERSAMPLE") == "1"
-    val probe = GpuTerrainView(fields, route.firstOrNull() ?: camera, sun, width, height, supersample, route)
+    val probe = GpuTerrainView(fields, route.firstOrNull()?.camera ?: camera, sun, width, height, supersample, route)
     addChild(probe)
     probe.renderToBitmap(region = Rectangle(0, 0, 1, 1))
     probe.failure?.let {
@@ -64,7 +66,7 @@ internal suspend fun Stage.auditGpuTerrain(
 private class GpuTerrainView(
     private val fields: PhysicalGlobeFields, private val camera: PlanetCamera, private val sun: Vector3,
     private val targetWidth: Int, private val targetHeight: Int, private val supersample: Boolean,
-    private val route: List<PlanetCamera>
+    private val route: List<GpuRouteFrame>
 ) : View() {
     var captures: Map<String, Bitmap32>? = null
         private set
@@ -161,7 +163,24 @@ private class GpuTerrainBench(
     )
     private data class IndexBuffer(val name: Int, val count: Int)
     private data class Timings(val gpu: List<Double>, val cpu: List<Double>)
-    private val atlas = RegionalTerrainAtlas()
+    private val extraLimit = (System.getenv("FLIGHT_GPU_EXTRA_PAGES")?.toInt() ?: 0).also {
+        require(it in 0..9 && it % REGION_ATLAS_COLUMNS == 0)
+    }
+    private val extraBounds = System.getenv("FLIGHT_GPU_EXTRA_BOUNDS") == "1"
+    private val bakeSize = (System.getenv("FLIGHT_GPU_BAKE_SIZE")?.toInt() ?: 0).also { require(it in listOf(0, 241, 481)) }
+    private val bakeTerms = (System.getenv("FLIGHT_GPU_BAKE_TERMS") == "1").also {
+        require(!it || bakeSize == AERIAL_SIZE && !supersample) { "Terms require the native 481-sample grid" }
+    }
+    private val compactTerms = bakeTerms && System.getenv("FLIGHT_GPU_BAKE_COMPACT") == "1"
+    private val bakeGrazingGuard = System.getenv("FLIGHT_GPU_BAKE_GRAZING") == "1"
+    private val bakeSlopeGuard = System.getenv("FLIGHT_GPU_BAKE_SLOPE") == "1"
+    private data class BakedPage(
+        val address: LandscapeAddress, val terrain: RegionalLandscape? = null, val aerial: RegionalLandscape? = null
+    )
+    private val bakedPages = HashMap<Int, BakedPage>()
+    private var bakeActive = false
+    private val capacity = REGION_ATLAS_CAPACITY + extraLimit
+    private val atlas = RegionalTerrainAtlas(capacity)
     private val buffers = ArrayList<Int>()
     private val textures = ArrayList<Int>()
     private val target = gl.genFramebuffer()
@@ -183,9 +202,10 @@ private class GpuTerrainBench(
     }
     private lateinit var patches: List<Patch>
     private var regions = camera.regions
+    private var rasterRegions = regions
 
     private fun refreshPatches() {
-        patches = regions.pages.mapNotNull { page ->
+        patches = rasterRegions.pages.mapNotNull { page ->
             val opacity = rasterOpacity(page)
             if (opacity > 0.0) patch(page.landscape.address, opacity) else null
         }
@@ -193,22 +213,37 @@ private class GpuTerrainBench(
 
     private fun rasterOpacity(page: RegionalPage) = minOf(page.opacity, rasterWeights[page.landscape.address] ?: 1.0)
 
-    fun run(route: List<PlanetCamera>): Map<String, Bitmap32> {
+    private fun bakedKey(page: RegionalPage): BakedPage? {
+        val address = page.landscape.address
+        // The noise terms depend on the chart and the seed, while the vertex shader reads the live page and water state.
+        if (bakeTerms) return BakedPage(address)
+        if (rasterOpacity(page) != 1.0 || (page.aerialWeight != 0.0 && page.aerialWeight != 1.0)) return null
+        return BakedPage(address, page.landscape, page.aerial.takeIf { page.aerialWeight == 1.0 })
+    }
+
+    fun run(route: List<GpuRouteFrame>): Map<String, Bitmap32> {
         val result = linkedMapOf<String, Bitmap32>()
-        val original = planetFragment(regionalDetail = true)
+        val original = planetFragment(regionalDetail = true, capacity = capacity)
         val colorProgram: TerrainProgram
         val meshProgram: TerrainProgram
         val skyProgram: TerrainProgram
         val horizonProgram: TerrainProgram
         val shaderMs = measureTime {
             colorProgram = TerrainProgram(gl, quadVertex, rasterFragment(original, null))
-            meshProgram = TerrainProgram(gl, meshVertex(original, morph), rasterFragment(original, "length(probeRelative)"))
+            meshProgram = TerrainProgram(gl, meshVertex(original, morph, bakeSize > 0, bakeGrazingGuard, bakeSlopeGuard, bakeTerms, compactTerms),
+                rasterFragment(original, "length(probeRelative)"))
             skyProgram = TerrainProgram(gl, quadVertex, rasterFragment(original, "-1.0"))
             horizonProgram = TerrainProgram(gl, horizonVertex(original), rasterFragment(original, "length(probeRelative)"))
         }.inWholeNanoseconds / 1e6
         colorProgram.use {
             meshProgram.use {
                 skyProgram.use {
+                    val bakeProgram = when {
+                        bakeTerms -> TerrainProgram(gl, termsVertex(original, compactTerms), termsFragment)
+                        bakeSize > 0 -> TerrainProgram(gl, bakeVertex, bakeFragment(original))
+                        else -> null
+                    }
+                    val bakeTarget = if (bakeProgram != null) gl.genFramebuffer() else 0
                     try {
                         val packed: Bitmap32
                         val atlasMs = measureTime {
@@ -249,6 +284,7 @@ private class GpuTerrainBench(
                             gl.activeTexture(KmlGl.TEXTURE0 + index)
                             gl.bindTexture(KmlGl.TEXTURE_2D, id)
                         }
+                        val bakeTexture = if (bakeTarget != 0) createBakeTarget(bakeTarget) else 0
                         println("GPU-MESH horizon radiusKm=${horizonRadius()} triangles=${horizonIndices.count / 3} " +
                             "buffersBytes=${(horizonSectors + 1L) * (horizonRings + 1) * 8 + horizonIndices.count * 4L}")
                         val programs = listOf(colorProgram, meshProgram, skyProgram, horizonProgram)
@@ -260,6 +296,37 @@ private class GpuTerrainBench(
                                 program.set("probeHorizonUp", camera.zenith.cross(camera.right))
                                 program.set("probeHorizonGrid", horizonSectors.toDouble(), horizonRings.toDouble(), 0.0, 0.0)
                             }
+                        }
+                        fun prepareHeights(currentPacked: Bitmap32): Int {
+                            if (!bakeActive || bakeProgram == null) return 0
+                            val changed = ArrayList<Pair<Int, RegionalPage>>()
+                            for (slot in 0 until capacity) {
+                                val page = atlas.page(slot) ?: continue
+                                val key = bakedKey(page) ?: continue
+                                if (bakedPages[slot] != key) changed += slot to page
+                            }
+                            if (changed.isEmpty()) return 0
+                            gl.bindFramebuffer(KmlGl.FRAMEBUFFER, bakeTarget)
+                            gl.disable(KmlGl.STENCIL_TEST)
+                            gl.disable(KmlGl.DEPTH_TEST)
+                            gl.disable(KmlGl.BLEND)
+                            gl.disable(KmlGl.SCISSOR_TEST)
+                            gl.disable(KmlGl.DITHER)
+                            setScene(bakeProgram, currentPacked, raster = true)
+                            bakeProgram.set("probeBakeSize", bakeSize.toDouble())
+                            bindVertices(if (bakeTerms) vertices else quad)
+                            for ((slot, page) in changed) {
+                                val address = page.landscape.address
+                                gl.viewport(slot % REGION_ATLAS_COLUMNS * bakeSize, slot / REGION_ATLAS_COLUMNS * bakeSize,
+                                    bakeSize, bakeSize)
+                                bakeProgram.set("probeU", address.face.uAxis, address.minU)
+                                bakeProgram.set("probeV", address.face.vAxis, address.minV)
+                                bakeProgram.set("probeFace", address.face.normal, LANDSCAPE_TILE_SPAN)
+                                if (bakeTerms) gl.drawArrays(KmlGl.POINTS, 0, bakeSize * bakeSize)
+                                else gl.drawArrays(KmlGl.TRIANGLE_STRIP, 0, 4)
+                                bakedPages[slot] = checkNotNull(bakedKey(page))
+                            }
+                            return changed.size
                         }
                         uniforms(packed)
                         var visible = patches.filter { it.visible }
@@ -285,6 +352,18 @@ private class GpuTerrainBench(
                                 meshProgram.set("probeFace", address.face.normal, LANDSCAPE_TILE_SPAN)
                                 meshProgram.set("probeCentre", address.centre)
                                 meshProgram.set("probeOrigin", p.origin, p.opacity)
+                                if (bakeSize > 0) {
+                                    val slot = if (bakeActive) (0 until capacity).firstOrNull {
+                                        val page = atlas.page(it)
+                                        page?.landscape?.address == address && bakedKey(page) == bakedPages[it] && bakedPages[it] != null
+                                    } else null
+                                    meshProgram.set("probeBakedSlot", slot?.toDouble() ?: -1.0)
+                                    meshProgram.set("probeBaked", 3)
+                                    meshProgram.set("probeBakeLayout", bakeSize.toDouble(), REGION_ATLAS_COLUMNS.toDouble(),
+                                        (capacity / REGION_ATLAS_COLUMNS).toDouble(), 0.0)
+                                    gl.activeTexture(KmlGl.TEXTURE0 + 3)
+                                    gl.bindTexture(KmlGl.TEXTURE_2D, bakeTexture)
+                                }
                                 val index = indices.getValue(if (lod == 0) lod(p) else lod)
                                 gl.bindBuffer(KmlGl.ELEMENT_ARRAY_BUFFER, index.name)
                                 gl.drawElements(KmlGl.TRIANGLES, index.count, KmlGl.UNSIGNED_INT, 0)
@@ -329,18 +408,38 @@ private class GpuTerrainBench(
                             val scratch = Buffer(AERIAL_SIZE * AERIAL_SIZE * 4, direct = true)
                             var currentPacked = packed
                             println("GPU-ROUTE morph=$morph cachedFade=$fadeCached depthJoin=$depthJoin")
-                            return replayRoute(route, renderers.getValue("ray"), renderers.getValue("horizon")) { next, coverage, weights ->
+                            var extras = emptyList<RegionalPage>()
+                            fun update(next: PlanetCamera, coverage: RegionalCoverage, weights: Map<LandscapeAddress, Double>): Long {
                                 camera = next
                                 regions = coverage
+                                val resident = regions.pages.map { it.landscape.address }.toSet()
+                                rasterRegions = RegionalCoverage(regions.pages + extras.filter { it.landscape.address !in resident })
                                 rasterWeights = weights
                                 refreshPatches()
                                 visible = patches.filter { it.visible }
-                                val updated = atlas.update(fields.terrain, regions.pages)
+                                val updated = atlas.update(fields.terrain, rasterRegions.pages)
                                 val transfer = transferAtlas(currentPacked, updated, terrainTextures.first(), scratch)
                                 currentPacked = updated
                                 uniforms(currentPacked)
-                                transfer
+                                return transfer
                             }
+                            val cameras = route.map { it.camera }
+                            val ray = renderers.getValue("ray")
+                            val mesh = renderers.getValue("horizon")
+                            if (extraLimit > 0) {
+                                val cached = planCachedCoverage(route)
+                                fun cachedUpdate(next: PlanetCamera, active: RegionalCoverage, cachedPages: List<RegionalPage>): Long {
+                                    extras = cachedPages
+                                    return update(next, active, emptyMap())
+                                }
+                                if (bakeSize > 0) {
+                                    println("GPU-BAKE configuration size=$bakeSize terms=$bakeTerms compact=$compactTerms " +
+                                        "grazingGuard=$bakeGrazingGuard slopeGuard=$bakeSlopeGuard")
+                                    return replayBakedCoverage(cameras, cached, ray, mesh, ::cachedUpdate) { prepareHeights(currentPacked) }
+                                }
+                                return replayCachedCoverage(cameras, cached, ray, mesh, ::cachedUpdate)
+                            }
+                            return replayRoute(cameras, ray, mesh, ::update)
                         }
                         val activeTriangles = visible.sumOf { 2 * lod(it) * lod(it) }
                         println("GPU-MESH dynamic pixelsPerQuad=$pixelsPerQuad " +
@@ -378,6 +477,8 @@ private class GpuTerrainBench(
                         buffers.forEach(gl::deleteBuffer)
                         gl.deleteRenderbuffer(depth)
                         gl.deleteFramebuffer(target)
+                        if (bakeTarget != 0) gl.deleteFramebuffer(bakeTarget)
+                        bakeProgram?.close()
                         horizonProgram.close()
                     }
                 }
@@ -577,6 +678,275 @@ private class GpuTerrainBench(
         return captures
     }
 
+    private fun planCachedCoverage(route: List<GpuRouteFrame>): List<List<RegionalPage>> {
+        var previous = emptySet<LandscapeAddress>()
+        lateinit var plans: List<List<RegionalPage>>
+        val elapsed = measureTime {
+            plans = route.map { record ->
+                camera = record.camera
+                val resident = camera.regions.pages.map { it.landscape.address }.toSet()
+                val candidates = record.cached.mapNotNull { page ->
+                    if (page.landscape.address in resident) null else {
+                        val bounds = patch(page.landscape.address)
+                        if (bounds.visible) page to bounds else null
+                    }
+                }
+                val scores = HashMap<LandscapeAddress, Int>()
+                if (candidates.isNotEmpty()) {
+                    for (y in 3..8) for (x in 0..14) {
+                        val point = camera.pointAt((x + 0.5) * width / 15, (y + 0.5) * height / 10) ?: continue
+                        val address = LandscapeAddress.at(point)
+                        scores[address] = (scores[address] ?: 0) + 1
+                    }
+                }
+                val selected = candidates.filter { (page, _) ->
+                    extraBounds || page.landscape.address in scores || page.landscape.address in previous
+                }.sortedWith(compareByDescending<Pair<RegionalPage, Patch>> { (page, bounds) ->
+                    val address = page.landscape.address
+                    val stable = if (address in previous) 1.0 else 0.0
+                    val angularSize = bounds.size / max(bounds.size, bounds.origin.length())
+                    2.0 * (scores[address] ?: 0) + stable + angularSize
+                }.thenBy { it.first.landscape.address.index }).take(extraLimit).map { it.first }
+                previous = selected.map { it.landscape.address }.toSet()
+                selected
+            }
+        }
+        val addresses = plans.map { pages -> pages.map { it.landscape.address }.toSet() }
+        var arrivals = 0
+        var covered = 0
+        for (i in 1 until route.size) {
+            val entering = cachedArrivals(route[i - 1].camera, route[i].camera)
+            arrivals += entering.size
+            covered += entering.count { it in addresses[i - 1] }
+            if (entering.any { it.index == 88939 }) println("GPU-CACHE page88939 admission frame=$i early=${addresses[i - 1].any { it.index == 88939 }}")
+        }
+        println("GPU-CACHE limit=$extraLimit projectedBounds=$extraBounds activatedFrames=${plans.count { it.isNotEmpty() }} maxDrawn=${plans.maxOf { it.size }} " +
+            "extraChanges=${addresses.zipWithNext().count { (a, b) -> a != b }} cachedArrivals=$arrivals drawnBeforeArrival=$covered " +
+            "plannerMeanMs=${elapsed.inWholeNanoseconds / 1e6 / route.size}")
+        return plans
+    }
+
+    private fun replayBakedCoverage(
+        route: List<PlanetCamera>, cached: List<List<RegionalPage>>, ray: (Boolean) -> Unit, mesh: (Boolean) -> Unit,
+        update: (PlanetCamera, RegionalCoverage, List<RegionalPage>) -> Long, prepare: () -> Int
+    ): Map<String, Bitmap32> {
+        fun statistics(values: List<Double>): String {
+            val sorted = values.sorted()
+            return "p50=${percentile(sorted, 0.50)} p95=${percentile(sorted, 0.95)} max=${sorted.lastOrNull()}"
+        }
+        update(route.first(), route.first().regions, emptyList())
+        repeat(4) { frame { ray(false) } }
+        gl.finish()
+        val rayTimes = GpuTimer(route.size).use { timer ->
+            for ((i, pose) in route.withIndex()) {
+                update(pose, pose.regions, emptyList())
+                timer.begin(i)
+                frame { ray(false) }
+                timer.end()
+            }
+            gl.flush()
+            List(route.size, timer::milliseconds)
+        }
+        println("GPU-BAKE rayLiveMs ${statistics(rayTimes)}")
+        for (enabled in listOf(false, true)) {
+            bakeActive = enabled
+            bakedPages.clear()
+            update(route.first(), route.first().regions, cached.first())
+            repeat(4) { frame { mesh(false) } }
+            gl.finish()
+            val batch = IntArray(route.size)
+            val gpuTimes = GpuTimer(route.size * 2).use { timer ->
+                for ((i, pose) in route.withIndex()) {
+                    update(pose, pose.regions, cached[i])
+                    timer.begin(i * 2)
+                    batch[i] = prepare()
+                    timer.end()
+                    timer.begin(i * 2 + 1)
+                    frame { mesh(false) }
+                    timer.end()
+                }
+                gl.flush()
+                List(route.size) { timer.milliseconds(2 * it) to timer.milliseconds(2 * it + 1) }
+            }
+            val draws = gpuTimes.map { it.second }
+            val prepares = batch.indices.filter { batch[it] > 0 }.map { gpuTimes[it].first }
+            val steady = batch.indices.filter { batch[it] == 0 }.map(draws::get)
+            val totals = batch.indices.map { i -> draws[i] + if (batch[i] > 0) gpuTimes[i].first else 0.0 }
+            println("GPU-BAKE enabled=$enabled drawMs ${statistics(draws)} steadyDrawMs ${statistics(steady)} totalMs ${statistics(totals)}")
+            if (prepares.isNotEmpty()) println("GPU-BAKE updates=${prepares.size} pages=${batch.sum()} maxBatch=${batch.max()} " +
+                "prepareMs ${statistics(prepares)}")
+        }
+        val differences = ArrayList<Double>()
+        val residentDifferences = ArrayList<Double>()
+        val grazingDifferences = ArrayList<Double>()
+        data class ErrorSample(val index: Int, val x: Int, val y: Int, val live: Double, val baked: Double, val incidence: Double)
+        val largest = ArrayList<ErrorSample>()
+        val coverageChanges = IntArray(2)
+        val captures = linkedMapOf<String, Bitmap32>()
+        for (i in route.indices step 10) {
+            val camera = route[i]
+            update(camera, camera.regions, cached[i])
+            bakeActive = false
+            val reference = readFrame(true, mesh).first
+            if (i == 130) captures["bake-live"] = readFrame(false, mesh).first
+            bakeActive = true
+            prepare()
+            val baked = readFrame(true, mesh).first
+            if (i == 130) captures["bake-prepared"] = readFrame(false, mesh).first
+            for (y in 4 until height step 8) for (x in 4 until width step 8) {
+                val pixel = y * width + x
+                val a = depthKm(reference.ints[pixel])
+                val b = depthKm(baked.ints[pixel])
+                if (a != null && b != null) {
+                    val error = abs(a - b)
+                    differences += error
+                    val ray = camera.ray(x + 0.5, y + 0.5)
+                    val point = (camera.eye + ray * a).normalized()
+                    val address = LandscapeAddress.at(point)
+                    if (a <= 220.0 && rasterRegions.pages.any { it.landscape.address == address && bakedKey(it) != null }) {
+                        val incidence = abs(ray.dot(point))
+                        residentDifferences += error
+                        if (incidence < 0.12) grazingDifferences += error
+                        if (error > if (bakeTerms) 0.02 else 0.25) largest += ErrorSample(i, x, y, a, b, incidence)
+                    }
+                } else if (a != b) coverageChanges[if (a != null) 0 else 1]++
+            }
+        }
+        println("GPU-BAKE accuracy shared=${differences.size} preparedMisses=${coverageChanges[0]} preparedOnly=${coverageChanges[1]} " +
+            "depthKm ${statistics(differences)} over100m=${differences.count { it > 0.1 }}")
+        println("GPU-BAKE eligible shared=${residentDifferences.size} depthKm ${statistics(residentDifferences)} " +
+            "grazing=${grazingDifferences.size} grazingDepthKm ${statistics(grazingDifferences)}")
+        for (sample in largest.sortedByDescending { abs(it.live - it.baked) }.take(3)) {
+            val pose = route[sample.index]
+            val pages = (pose.regions.pages + cached[sample.index]).distinctBy { it.landscape.address }
+            val reference = denseHit(pose, fields, pose.ray(sample.x + 0.5, sample.y + 0.5), 0.005, RegionalCoverage(pages))
+            println("GPU-BAKE outlier frame=${sample.index} x=${sample.x} y=${sample.y} incidence=${sample.incidence} " +
+                "live=${sample.live} baked=${sample.baked} denseRasterCoverageKm=$reference")
+        }
+        return captures
+    }
+
+    private fun replayCachedCoverage(
+        route: List<PlanetCamera>, cached: List<List<RegionalPage>>, ray: (Boolean) -> Unit, mesh: (Boolean) -> Unit,
+        update: (PlanetCamera, RegionalCoverage, List<RegionalPage>) -> Long
+    ): Map<String, Bitmap32> {
+        val captures = linkedMapOf<String, Bitmap32>()
+        for (enabled in listOf(false, true)) {
+            val label = if (enabled) "extra" else "base"
+            var uploaded = 0L
+            update(route.first(), route.first().regions, if (enabled) cached.first() else emptyList())
+            repeat(4) { frame { mesh(false) } }
+            gl.finish()
+            val gpuMs = GpuTimer(route.size).use { timer ->
+                for ((index, pose) in route.withIndex()) {
+                    uploaded += update(pose, pose.regions, if (enabled) cached[index] else emptyList())
+                    timer.begin(index)
+                    frame { mesh(false) }
+                    timer.end()
+                }
+                gl.flush()
+                List(route.size, timer::milliseconds).sorted()
+            }
+            println("GPU-CACHE $label raster ms p50=${percentile(gpuMs, 0.50)} p95=${percentile(gpuMs, 0.95)} max=${gpuMs.last()} uploadedBytes=$uploaded")
+        }
+
+        val baseChanges = ArrayList<Double>()
+        val extraAtAdmission = ArrayList<Double>()
+        val baseRosterChange = ArrayList<Double>()
+        val extraRosterChange = ArrayList<Double>()
+        var largestBase = 0.0
+        var largestExtra = 0.0
+        var baseSkyChanges = 0
+        var extraSkyChanges = 0
+        var baseRosterSkyChanges = 0
+        var extraRosterSkyChanges = 0
+        var rayChangedPixels = 0
+        val residentIds = route.map { pose -> pose.regions.pages.filter { it.opacity > 0.0 }.map { it.landscape.address }.toSet() }
+        val extraIds = cached.map { pages -> pages.map { it.landscape.address }.toSet() }
+        val events = (1 until route.size).filter { i -> residentIds[i] != residentIds[i - 1] || extraIds[i] != extraIds[i - 1] }
+        for (i in events) {
+            val pose = route[i]
+            val admitted = cachedArrivals(route[i - 1], pose)
+            val fullBefore = residentIds[i - 1] + extraIds[i - 1]
+            val fullAfter = residentIds[i] + extraIds[i]
+            val roster = (fullBefore - fullAfter) + (fullAfter - fullBefore)
+            val baseRoster = (residentIds[i - 1] - residentIds[i]) + (residentIds[i] - residentIds[i - 1])
+            if (baseRoster.isEmpty() && roster.isEmpty()) continue
+            val beforeCoverage = route[i - 1].regions
+            val afterCoverage = pose.regions
+            fun capture(coverage: RegionalCoverage, extras: List<RegionalPage>): Bitmap32 {
+                update(pose, coverage, extras)
+                return readFrame(true, mesh).first
+            }
+            val extraBefore = capture(beforeCoverage, cached[i - 1])
+            val extraAfter = capture(afterCoverage, cached[i])
+            val baseBefore = if (baseRoster.isNotEmpty()) capture(beforeCoverage, emptyList()) else null
+            val baseAfter = if (baseRoster.isNotEmpty()) capture(afterCoverage, emptyList()) else null
+            if (i == events[events.size / 2] || admitted.any { it.index == 88939 }) {
+                update(pose, afterCoverage, emptyList())
+                val rawRay = readFrame(true, ray).first
+                update(pose, afterCoverage, cached[i])
+                val cacheRay = readFrame(true, ray).first
+                for (pixel in rawRay.ints.indices) if (rawRay.ints[pixel] != cacheRay.ints[pixel]) rayChangedPixels++
+            }
+            for (y in 2 until height step 4) for (x in 2 until width step 4) {
+                val pixel = y * width + x
+                val a = depthKm(extraBefore.ints[pixel])
+                val b = depthKm(extraAfter.ints[pixel])
+                val c = baseBefore?.let { depthKm(it.ints[pixel]) }
+                val d = baseAfter?.let { depthKm(it.ints[pixel]) }
+                val reference = d ?: b ?: a ?: c ?: continue
+                val point = (pose.eye + pose.ray(x + 0.5, y + 0.5) * reference).normalized()
+                val address = LandscapeAddress.at(point)
+                if (address in admitted) {
+                    if (c != null && d != null) {
+                        val delta = abs(c - d)
+                        baseChanges += delta
+                        if (delta > largestBase) {
+                            largestBase = delta
+                            println("GPU-CACHE base outlier frame=$i x=$x y=$y page=${address.index} before=$c after=$d cachedBefore=$a cachedAfter=$b")
+                        }
+                    } else if ((c == null) != (d == null)) baseSkyChanges++
+                    if (a != null && b != null) extraAtAdmission += abs(a - b)
+                    else if ((a == null) != (b == null)) extraSkyChanges++
+                }
+                if (address in baseRoster) {
+                    if (c != null && d != null) baseRosterChange += abs(c - d)
+                    else if ((c == null) != (d == null)) baseRosterSkyChanges++
+                }
+                if (address in roster) {
+                    if (a != null && b != null) {
+                        val delta = abs(a - b)
+                        extraRosterChange += delta
+                        if (delta > largestExtra) {
+                            largestExtra = delta
+                            println("GPU-CACHE full roster outlier frame=$i x=$x y=$y page=${address.index} before=$a after=$b")
+                        }
+                    } else if ((a == null) != (b == null)) {
+                        extraRosterSkyChanges++
+                    }
+                }
+            }
+            if (admitted.any { it.index == 88939 }) {
+                update(pose, beforeCoverage, emptyList())
+                captures["$i-base-before"] = readFrame(false, mesh).first
+                update(pose, beforeCoverage, cached[i - 1])
+                captures["$i-cache-before"] = readFrame(false, mesh).first
+                update(pose, afterCoverage, cached[i])
+                captures["$i-cache-after"] = readFrame(false, mesh).first
+            }
+        }
+        println("GPU-CACHE audit events=${events.size} rayChangedPixels=$rayChangedPixels skyChangesAtAdmission=$baseSkyChanges/$extraSkyChanges " +
+            "rosterSkyChanges=$baseRosterSkyChanges/$extraRosterSkyChanges")
+        val summaries = listOf("baseAdmission" to baseChanges, "cacheAdmission" to extraAtAdmission,
+            "baseRasterRoster" to baseRosterChange, "fullRasterRoster" to extraRosterChange)
+        for ((name, values) in summaries) {
+            val sorted = values.sorted()
+            println("GPU-CACHE $name samples=${sorted.size} depthChangeKmP95=${percentile(sorted, 0.95)} max=${sorted.lastOrNull()}")
+        }
+        return captures
+    }
+
     private fun auditHandoffs(
         route: List<PlanetCamera>, ray: (Boolean) -> Unit, mesh: (Boolean) -> Unit,
         update: (PlanetCamera, RegionalCoverage) -> Long
@@ -743,6 +1113,28 @@ private class GpuTerrainBench(
         check(gl.checkFramebufferStatus(KmlGl.FRAMEBUFFER) == KmlGl.FRAMEBUFFER_COMPLETE)
     }
 
+    private fun createBakeTarget(framebuffer: Int): Int {
+        gl.activeTexture(KmlGl.TEXTURE0 + 3)
+        val output = texture()
+        val cols = bakeSize * REGION_ATLAS_COLUMNS
+        val rows = bakeSize * (capacity / REGION_ATLAS_COLUMNS)
+        val floatTerms = bakeTerms && !compactTerms
+        val format = if (floatTerms) GL_RGBA32F else GL_RGBA16
+        val dataType = if (floatTerms) KmlGl.FLOAT else KmlGl.UNSIGNED_SHORT
+        gl.texImage2D(KmlGl.TEXTURE_2D, 0, format, cols, rows, 0, KmlGl.RGBA, dataType, null)
+        if (bakeTerms) {
+            gl.texParameteri(KmlGl.TEXTURE_2D, KmlGl.TEXTURE_MIN_FILTER, KmlGl.NEAREST)
+            gl.texParameteri(KmlGl.TEXTURE_2D, KmlGl.TEXTURE_MAG_FILTER, KmlGl.NEAREST)
+        }
+        gl.bindFramebuffer(KmlGl.FRAMEBUFFER, framebuffer)
+        gl.framebufferTexture2D(KmlGl.FRAMEBUFFER, KmlGl.COLOR_ATTACHMENT0, KmlGl.TEXTURE_2D, output, 0)
+        check(gl.checkFramebufferStatus(KmlGl.FRAMEBUFFER) == KmlGl.FRAMEBUFFER_COMPLETE)
+        gl.activeTexture(KmlGl.TEXTURE0)
+        println("GPU-BAKE atlas=${cols}x$rows format=${if (floatTerms) "RGBA32F" else "RGBA16"} " +
+            "bytes=${cols * rows * if (floatTerms) 16L else 8L}")
+        return output
+    }
+
     private fun texture(): Int = gl.genTexture().also {
         textures += it
         gl.bindTexture(KmlGl.TEXTURE_2D, it)
@@ -819,12 +1211,19 @@ private class GpuTerrainBench(
             regions.maxPositiveResidual)
         val channels = fields.channels
         set("detailInfo", channels.bitmap.width.toDouble(), channels.bitmap.height.toDouble(), channels.noiseTop.toDouble(),
-            if (regions.pages.any { (if (raster) rasterOpacity(it) else it.opacity) > 0.0 && it.aerialWeight > 0.0 }) 1.0 else 0.0)
+            if ((if (raster) rasterRegions else regions).pages.any {
+                    (if (raster) rasterOpacity(it) else it.opacity) > 0.0 && it.aerialWeight > 0.0
+                }) 1.0 else 0.0)
         set("probeClip", 2 * camera.focal / width, 2 * camera.focal / height, (far + near) / (far - near),
             -2 * far * near / (far - near))
-        for (i in 0 until REGION_ATLAS_CAPACITY) {
+        for (i in 0 until capacity) {
             val page = atlas.page(i)
-            val opacity = if (page == null) 0.0 else if (raster) rasterOpacity(page) else page.opacity
+            val opacity = when {
+                page == null -> 0.0
+                raster -> rasterOpacity(page)
+                extraLimit == 0 || regions.pages.any { it.landscape === page.landscape } -> page.opacity
+                else -> 0.0
+            }
             set("regionPage$i", page?.landscape?.address?.index?.toDouble() ?: -1.0, opacity,
                 page?.aerialWeight ?: 0.0, if (page?.landscape?.lakeIds?.isNotEmpty() == true) 1.0 else 0.0)
         }
@@ -1022,8 +1421,11 @@ private val quadVertex = """
     }
 """.trimIndent()
 
-private fun meshVertex(source: String, morph: Boolean) = source.substringBefore("float heightAlong") + "\n" +
-    (if (morph) "$horizonGeometry\n$horizonMorph\n" else "") + """
+private fun meshVertex(source: String, morph: Boolean, baked: Boolean, guard: Boolean, slopeGuard: Boolean,
+    terms: Boolean, compact: Boolean) =
+    source.substringBefore("float heightAlong") + "\n" +
+    (if (morph) "$horizonGeometry\n$horizonMorph\n" else "") +
+    (if (terms) sampleBakedTerms(source, compact) else if (baked) "$sampleBakedHeight\n" else "") + """
     attribute vec2 a_Grid;
     uniform vec4 probeU, probeV, probeFace, probeCentre, probeOrigin, probeClip;
     varying vec3 probeRelative;
@@ -1038,13 +1440,181 @@ private fun meshVertex(source: String, morph: Boolean) = source.substringBefore(
         vec3 direction = q / magnitude;
         float normDelta = dot(offset, 2.0 * anchor + offset) / (magnitude + length(anchor));
         vec3 relative = probeOrigin.xyz + (offset - probeCentre.xyz * normDelta) * (R / magnitude);
-        float h = terrainAt(direction, length(relative)).x;
-        h = terrainAt(direction, length(relative + direction * h)).x;
+        ${if (terms) termDisplacement else if (baked) bakeDisplacement(guard, slopeGuard) else ""}
+        float h = 0.0;
+        ${if (baked) "if (bakeWeight < 1.0)" else ""} {
+            h = terrainAt(direction, length(relative)).x;
+            h = terrainAt(direction, length(relative + direction * h)).x;
+        }
+        ${if (baked) "if (bakeWeight > 0.0) h = mix(h, preparedHeight, bakeWeight);" else ""}
         ${if (morph) "if (probeMorph != 0 && probeOrigin.w < 1.0) h = mix(horizonHeight(direction, relative, h), h, probeOrigin.w);" else ""}
         probeRelative = relative + direction * h;
         float z = dot(probeRelative, look.xyz);
         gl_Position = vec4(dot(probeRelative, right.xyz) * probeClip.x,
             dot(probeRelative, up.xyz) * probeClip.y, z * probeClip.z + probeClip.w, z);
+    }
+""".trimIndent()
+
+private fun bakeDisplacement(guard: Boolean, slopeGuard: Boolean): String = """
+    float range = length(relative);
+    float bakeWeight = probeBakedSlot < 0.0 ? 0.0 : 1.0 - smoothstep(200.0, 220.0, range);
+    float preparedHeight = 0.0;
+    if (bakeWeight > 0.0) {
+        preparedHeight = sampledHeight(a_Grid, relative, direction);
+        ${if (guard) """
+            vec3 surface = relative + direction * preparedHeight;
+            float incidence = abs(dot(surface, direction)) / max(length(surface), 0.001);
+            float guard = smoothstep(0.16, 0.22, incidence);
+            ${if (slopeGuard) """
+                if (guard < 1.0) {
+                    vec3 along = surface - direction * dot(surface, direction);
+                    vec2 step = vec2(dot(along, probeU.xyz), dot(along, probeV.xyz));
+                    step *= 1.0 / (max(max(abs(step.x), abs(step.y)), 0.001) * (probeBakeLayout.x - 1.0));
+                    float before = bakedAt(clamp(a_Grid - step, 0.0, 1.0), length(surface));
+                    float after = bakedAt(clamp(a_Grid + step, 0.0, 1.0), length(surface));
+                    vec3 move = probeU.xyz * step.x + probeV.xyz * step.y;
+                    vec3 tangent = move - direction * dot(move, direction);
+                    float stepKm = max(R * probeFace.w * length(tangent) / magnitude, 0.001);
+                    float slope = max(abs(before - preparedHeight), abs(after - preparedHeight)) / stepKm;
+                    guard = mix(1.0, guard, smoothstep(0.025, max(0.05, incidence * 0.45), slope));
+                }
+            """.trimIndent() else ""}
+            bakeWeight *= guard;
+        """.trimIndent() else ""}
+    }
+""".trimIndent()
+
+private val bakeVertex = """
+    attribute vec2 a_Grid;
+    varying vec2 v_Tex;
+    void main() {
+        v_Tex = a_Grid;
+        gl_Position = vec4(2.0 * a_Grid - 1.0, 0.0, 1.0);
+    }
+""".trimIndent()
+
+private fun bakeFragment(source: String) = source.substringBefore("float heightAlong") + "\n" + """
+    uniform vec4 probeU, probeV, probeFace;
+    uniform float probeBakeSize;
+    void main() {
+        vec2 uv = floor(v_Tex * probeBakeSize) / (probeBakeSize - 1.0);
+        vec3 anchor = probeFace.xyz + probeU.xyz * (probeU.w + 0.5 * probeFace.w)
+            + probeV.xyz * (probeV.w + 0.5 * probeFace.w);
+        vec2 delta = (uv - 0.5) * probeFace.w;
+        vec3 q = anchor + (probeU.xyz * delta.x + probeV.xyz * delta.y);
+        vec3 p = q / length(q);
+        gl_FragColor = vec4(terrainAt(p, 10.0).x, terrainAt(p, 31.0).x,
+            terrainAt(p, 76.0).x, terrainAt(p, 220.0).x) / 32.7675;
+    }
+""".trimIndent()
+
+private fun noiseTermSpan(): String {
+    // The relief profile lies in [-1.472, 1.808], so ±2 times amplitude covers each term.
+    val span = listOf(terrainBands.take(3).sumOf { it.amplitude }) + terrainBands.drop(3).map { it.amplitude }
+    return "vec4(${span.joinToString { (it * 4.0).toString() }})"
+}
+
+private val termsFragment = """
+    varying vec4 v_Terms;
+    void main() { gl_FragColor = v_Terms; }
+""".trimIndent()
+
+private fun termsVertex(source: String, compact: Boolean): String {
+    check(terrainBands.size == 6)
+    val terms = terrainBands.mapIndexed { index, band ->
+        "float t$index = reliefProfile(terrainNoise((basis + warp * 24.0) * ${band.frequency} + offset)) * ${band.amplitude};"
+    }.joinToString("\n")
+    return source.substringBefore("float heightAlong") + "\n" + """
+        attribute vec2 a_Grid;
+        uniform vec4 probeU, probeV, probeFace;
+        uniform float probeBakeSize;
+        varying vec4 v_Terms;
+        void main() {
+            vec3 anchor = probeFace.xyz + probeU.xyz * (probeU.w + 0.5 * probeFace.w)
+                + probeV.xyz * (probeV.w + 0.5 * probeFace.w);
+            vec2 uv = (a_Grid - 0.5) * probeFace.w;
+            vec3 delta = probeU.xyz * uv.x + probeV.xyz * uv.y;
+            vec3 q = anchor + delta;
+            vec3 p = q / length(q);
+            vec3 metric = p * R;
+            vec3 offset = phase * vec3(1.0, 0.63, -0.47);
+            vec3 basis = vec3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22);
+            vec3 warp = terrainNoise(metric * 0.014 + offset);
+            $terms
+            vec4 terms = vec4((t0 + t1) + t2, t3, t4, t5);
+            v_Terms = ${if (compact) "terms / ${noiseTermSpan()} + 0.5" else "terms"};
+            vec2 target = (a_Grid * (probeBakeSize - 1.0) + 0.5) / probeBakeSize;
+            gl_Position = vec4(target * 2.0 - 1.0, 0.0, 1.0);
+            gl_PointSize = 1.0;
+        }
+    """.trimIndent()
+}
+
+private fun sampleBakedTerms(source: String, compact: Boolean): String {
+    val declaration = "vec4 terrainAt(vec3 p, float distance) {"
+    val body = source.substringAfter(declaration).substringBefore("float heightAlong")
+    val start = body.indexOf("    float detail = 0.0;")
+    val end = body.indexOf("    detail *= amount;")
+    check(start >= 0 && end > start)
+    val strength = body.substring(body.indexOf("    float amount ="), body.indexOf("    if (distance <", start))
+    check(terrainBands.take(3).all { it.fadesFrom >= 255.0 })
+    val sum = terrainBands.drop(3).zip("yzw".toList()).joinToString("\n") { (band, channel) ->
+        "detail += terms.$channel * (1.0 - smoothstep(${band.fadesFrom}, ${band.fadesBy}, distance));"
+    }
+    return """
+        uniform sampler2D probeBaked;
+        uniform vec4 probeBakeLayout;
+        uniform float probeBakedSlot;
+        vec4 sampledTerms(vec2 uv) {
+            vec2 tile = vec2(mod(probeBakedSlot, probeBakeLayout.y), floor(probeBakedSlot / probeBakeLayout.y));
+            vec2 pixel = tile * probeBakeLayout.x + 0.5 + uv * (probeBakeLayout.x - 1.0);
+            vec4 terms = texture2D(probeBaked, pixel / (probeBakeLayout.x * probeBakeLayout.yz));
+            return ${if (compact) "(terms - 0.5) * ${noiseTermSpan()}" else "terms"};
+        }
+        vec4 terrainWithTerms(vec3 p, float distance, vec4 terms) {
+        ${body.substring(0, start)}
+        $strength
+        float detail = terms.x;
+        $sum
+        ${body.substring(end)}
+    """.trimIndent() + "\n"
+}
+
+private val termDisplacement = """
+    float range = length(relative);
+    float bakeWeight = probeBakedSlot >= 0.0 && range < 220.0 ? 1.0 : 0.0;
+    float preparedHeight = 0.0;
+    if (bakeWeight > 0.0) {
+        vec4 terms = sampledTerms(a_Grid);
+        float h = terrainWithTerms(direction, range, terms).x;
+        float refinedRange = length(relative + direction * h);
+        if (refinedRange < 255.0) preparedHeight = terrainWithTerms(direction, refinedRange, terms).x;
+        else bakeWeight = 0.0;
+    }
+""".trimIndent()
+
+private val sampleBakedHeight = """
+    uniform sampler2D probeBaked;
+    uniform vec4 probeBakeLayout;
+    uniform float probeBakedSlot;
+    float interpolateHeight(vec4 h, float distance) {
+        if (distance < 31.0) return mix(h.x, h.y, smoothstep(11.0, 31.0, distance));
+        if (distance < 76.0) return mix(h.y, h.z, (smoothstep(14.0, 76.0, distance) - smoothstep(14.0, 76.0, 31.0))
+            / (1.0 - smoothstep(14.0, 76.0, 31.0)));
+        return mix(h.z, h.w, clamp((distance - 76.0) / 144.0, 0.0, 1.0));
+    }
+    vec4 bakedSamples(vec2 uv) {
+        vec2 tile = vec2(mod(probeBakedSlot, probeBakeLayout.y), floor(probeBakedSlot / probeBakeLayout.y));
+        vec2 pixel = tile * probeBakeLayout.x + 0.5 + uv * (probeBakeLayout.x - 1.0);
+        return texture2D(probeBaked, pixel / (probeBakeLayout.x * probeBakeLayout.yz)) * 32.7675;
+    }
+    float bakedAt(vec2 uv, float distance) {
+        return interpolateHeight(bakedSamples(uv), distance);
+    }
+    float sampledHeight(vec2 uv, vec3 relative, vec3 direction) {
+        vec4 heights = bakedSamples(uv);
+        float h = interpolateHeight(heights, length(relative));
+        return interpolateHeight(heights, length(relative + direction * h));
     }
 """.trimIndent()
 

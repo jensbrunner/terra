@@ -24,7 +24,7 @@ def main(mode, extra):
     valid = ("baseline", "fixed", "route", "route-footprint", "route-stress", "route-uncapped", "route-full-upload", "transitions", "water-audit", "benchmark-baseline", "benchmark",
              "interactive-baseline", "interactive", "dem", "cascade", "frame", "frame-uncapped",
              "frame-short", "frame-no-ocean-bound", "frame-no-ridge-guard", "rays", "rays-mesh", "rays-ridge", "rays-no-ocean-bound", "rays-legacy",
-             "rays-grazing", "rays-uncapped", "gpu-mesh", "gpu-route")
+             "rays-grazing", "rays-uncapped", "rays-hierarchy", "gpu-mesh", "gpu-route")
     if mode not in valid:
         raise SystemExit("Mode must be one of " + ", ".join(valid))
     baseline = mode.endswith("baseline")
@@ -39,6 +39,7 @@ def main(mode, extra):
     env.pop("FLIGHT_MESH", None)
     env.pop("FLIGHT_GPU_MESH", None)
     env.pop("FLIGHT_GPU_ROUTE", None)
+    env.pop("FLIGHT_HIERARCHY", None)
     env.pop("FLIGHT_REQUIRE_ACCURACY", None)
     if env.get("FLIGHT_LOG_RAY"):
         env.setdefault("FLIGHT_CHECK_PIXELS", env["FLIGHT_LOG_RAY"])
@@ -52,6 +53,8 @@ def main(mode, extra):
         env["FLIGHT_GPU_MESH"] = "1"
     if mode == "gpu-route":
         env["FLIGHT_GPU_ROUTE"] = "1"
+    if mode == "rays-hierarchy":
+        env["FLIGHT_HIERARCHY"] = "1"
     if mode.startswith("frame"):
         env["FLIGHT_RENDER_TIMES"] = "1"
     if mode.startswith("rays"):
@@ -221,9 +224,21 @@ def prepare_flight(project, baseline):
     if baseline:
         shutil.copyfile(TOOL / "BaselineFlight.kt", desktop / "FlightProbe.kt")
         return
-    for name in ("FlightProbe.kt", "FlightRouteProbe.kt", "FlightRayProbe.kt", "FlightMeshProbe.kt", "FlightGpuMeshProbe.kt"):
+    for name in ("FlightProbe.kt", "FlightRouteProbe.kt", "FlightRayProbe.kt", "FlightMeshProbe.kt", "FlightGpuMeshProbe.kt",
+                 "FlightHierarchyProbe.kt"):
         shutil.copyfile(TOOL / name, desktop / name)
-    replace(common / "PlanetSurfaceView.kt", "private class RegionalTerrainAtlas", "internal class RegionalTerrainAtlas")
+    surface = common / "PlanetSurfaceView.kt"
+    before, atlas = surface.read_text().split("private class RegionalTerrainAtlas", 1)
+    body, after = atlas.split("internal fun IcosphereSurface.selectionEdges", 1)
+    atlas_body = body.replace("REGION_ATLAS_CAPACITY", "capacity")
+    surface.write_text(before + "internal class RegionalTerrainAtlas(private val capacity: Int = REGION_ATLAS_CAPACITY)" +
+                       atlas_body + "internal fun IcosphereSurface.selectionEdges" + after)
+    fragment = common / "PlanetFragment.kt"
+    replace(fragment, "fun planetFragment(regionalDetail: Boolean)",
+            "fun planetFragment(regionalDetail: Boolean, capacity: Int = REGION_ATLAS_CAPACITY)")
+    contents = fragment.read_text()
+    first, rest = contents.split("capacity: Int = REGION_ATLAS_CAPACITY", 1)
+    fragment.write_text(first + "capacity: Int = REGION_ATLAS_CAPACITY" + rest.replace("REGION_ATLAS_CAPACITY", "capacity"))
     replace(common / "PlanetSurfaceView.kt", "    fun page(slot: Int) = slots[slot]", """    fun page(slot: Int) = slots[slot]
 
     fun probeTakeUploads(apply: (Bitmap32, Int, Int, Int, Int) -> Unit) {
@@ -235,6 +250,15 @@ def prepare_flight(project, baseline):
         render()
     }
     fun probeFlight() = displayed?.flight
+    fun probeCachedRegions(): List<RegionalPage> {
+        val revision = presentation?.let(::LandscapeRevision) ?: return emptyList()
+        return cachedRegions.entries.mapNotNull { (key, regional) ->
+            if (key.revision != revision) null else {
+                val aerial = cachedAerial[key]
+                RegionalPage(regional, 1.0, aerial, if (aerial != null) 1.0 else 0.0)
+            }
+        }
+    }
     fun probeTerrainJob() = regionalJob
     fun probeTerrainTarget() = "unmeasured"
     fun probeTerrainCache() = (cachedRegions.values + cachedAerial.values).sumOf { it.texture.area * 4L }

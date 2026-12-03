@@ -22,6 +22,10 @@ internal suspend fun auditFlightRays(
     val (depth, draw) = measureTimedValue { view.renderToBitmap(region = Rectangle(0, 0, width, height)) }
     println("RAY viewport=${depth.width}x${depth.height} gpuDrawAndRead=$draw firstDraw=$warmup")
     withContext(Dispatchers.Default) {
+        if (System.getenv("FLIGHT_HIERARCHY") != null) {
+            auditHeightHierarchy(camera, fields, depth)
+            return@withContext
+        }
         val mesh = if (System.getenv("FLIGHT_MESH") != null) FlightMeshProbe(camera, fields) else null
         val gpu = ErrorSummary()
         val cpu = ErrorSummary()
@@ -109,13 +113,19 @@ internal suspend fun auditFlightRays(
     }
 }
 
-private fun referenceGap(camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, distance: Double): Double {
+private fun referenceGap(
+    camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, distance: Double,
+    regions: RegionalCoverage = camera.regions
+): Double {
     val p = camera.eye + ray * distance
     val radius = p.length()
-    return radius - PLANET_RADIUS_KM - fields.height(p * (1 / radius), distance, camera.regions)
+    return radius - PLANET_RADIUS_KM - fields.height(p * (1 / radius), distance, regions)
 }
 
-internal fun denseHit(camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, step: Double = 0.04): Double? {
+internal fun denseHit(
+    camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, step: Double = 0.04,
+    regions: RegionalCoverage = camera.regions
+): Double? {
     val along = camera.eye.dot(ray)
     if (along >= 0.0) return null
     val bound = along * along - (camera.eye.dot(camera.eye) - PLANET_RADIUS_KM * PLANET_RADIUS_KM)
@@ -123,10 +133,10 @@ internal fun denseHit(camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Ve
     var previous = 0.0
     var t = step
     while (t <= last) {
-        if (referenceGap(camera, fields, ray, t) <= 0.0) {
+        if (referenceGap(camera, fields, ray, t, regions) <= 0.0) {
             repeat(9) {
                 val middle = (previous + t) * 0.5
-                if (referenceGap(camera, fields, ray, middle) > 0.0) previous = middle else t = middle
+                if (referenceGap(camera, fields, ray, middle, regions) > 0.0) previous = middle else t = middle
             }
             return (previous + t) * 0.5
         }
