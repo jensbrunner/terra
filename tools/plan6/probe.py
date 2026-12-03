@@ -24,7 +24,7 @@ def main(mode, extra):
     valid = ("baseline", "fixed", "route", "route-footprint", "route-stress", "route-uncapped", "route-full-upload", "transitions", "water-audit", "benchmark-baseline", "benchmark",
              "interactive-baseline", "interactive", "dem", "cascade", "frame", "frame-uncapped",
              "frame-short", "frame-no-ocean-bound", "frame-no-ridge-guard", "rays", "rays-mesh", "rays-ridge", "rays-no-ocean-bound", "rays-legacy",
-             "rays-grazing", "rays-uncapped")
+             "rays-grazing", "rays-uncapped", "gpu-mesh")
     if mode not in valid:
         raise SystemExit("Mode must be one of " + ", ".join(valid))
     baseline = mode.endswith("baseline")
@@ -37,6 +37,7 @@ def main(mode, extra):
     env.pop("FLIGHT_CASCADE", None)
     env.pop("FLIGHT_RAYS", None)
     env.pop("FLIGHT_MESH", None)
+    env.pop("FLIGHT_GPU_MESH", None)
     env.pop("FLIGHT_REQUIRE_ACCURACY", None)
     if env.get("FLIGHT_LOG_RAY"):
         env.setdefault("FLIGHT_CHECK_PIXELS", env["FLIGHT_LOG_RAY"])
@@ -44,8 +45,10 @@ def main(mode, extra):
     env.pop("FLIGHT_TRANSITIONS", None)
     if mode == "water-audit":
         env.setdefault("FLIGHT_SITE", "estuary")
-    if mode in ("cascade", "water-audit") or mode.startswith(("rays", "frame")):
+    if mode in ("cascade", "water-audit", "gpu-mesh") or mode.startswith(("rays", "frame")):
         env["FLIGHT_CASCADE"] = "1"
+    if mode == "gpu-mesh":
+        env["FLIGHT_GPU_MESH"] = "1"
     if mode.startswith("frame"):
         env["FLIGHT_RENDER_TIMES"] = "1"
     if mode.startswith("rays"):
@@ -215,8 +218,9 @@ def prepare_flight(project, baseline):
     if baseline:
         shutil.copyfile(TOOL / "BaselineFlight.kt", desktop / "FlightProbe.kt")
         return
-    for name in ("FlightProbe.kt", "FlightRouteProbe.kt", "FlightRayProbe.kt", "FlightMeshProbe.kt"):
+    for name in ("FlightProbe.kt", "FlightRouteProbe.kt", "FlightRayProbe.kt", "FlightMeshProbe.kt", "FlightGpuMeshProbe.kt"):
         shutil.copyfile(TOOL / name, desktop / name)
+    replace(common / "PlanetSurfaceView.kt", "private class RegionalTerrainAtlas", "internal class RegionalTerrainAtlas")
     replace(common / "GlobeMapView.kt", "    val hasFrame get()", """    fun probeTarget(point: Vector3) {
         target(point)
         render()

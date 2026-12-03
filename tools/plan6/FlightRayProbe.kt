@@ -115,7 +115,7 @@ private fun referenceGap(camera: PlanetCamera, fields: PhysicalGlobeFields, ray:
     return radius - PLANET_RADIUS_KM - fields.height(p * (1 / radius), distance, camera.regions)
 }
 
-private fun denseHit(camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, step: Double = 0.04): Double? {
+internal fun denseHit(camera: PlanetCamera, fields: PhysicalGlobeFields, ray: Vector3, step: Double = 0.04): Double? {
     val along = camera.eye.dot(ray)
     if (along >= 0.0) return null
     val bound = along * along - (camera.eye.dot(camera.eye) - PLANET_RADIUS_KM * PLANET_RADIUS_KM)

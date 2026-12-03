@@ -83,6 +83,10 @@ internal suspend fun Stage.captureFlight() {
             }
         }
     }
+    if (System.getenv("FLIGHT_GPU_MESH") != null) {
+        auditGpuTerrain(fields, preset, RegionalCoverage(tiles.take(4)), sun)
+        kotlin.system.exitProcess(0)
+    }
     val wetNodes = tiles.sumOf { page ->
         val texture = (page.aerial ?: page.landscape).texture
         texture.ints.count { color ->
