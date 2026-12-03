@@ -4,6 +4,9 @@ import terra.climate.ClimateNormals
 import terra.simulation.WorldPresentationSnapshot
 import terra.world.PhysicalGeography
 
+internal const val REGIONAL_CACHE_CAPACITY = 30
+internal const val AERIAL_CACHE_CAPACITY = 10
+
 internal data class LandscapeRevision(
     val generation: Long, val geography: PhysicalGeography, val climate: ClimateNormals
 ) {

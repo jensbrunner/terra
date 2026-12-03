@@ -20,9 +20,11 @@ import kotlin.time.measureTimedValue
 internal suspend fun Stage.captureFlight() {
     val seed = System.getenv("FLIGHT_SEED")?.toInt() ?: WorldRequest().seed
     val site = System.getenv("FLIGHT_SITE") ?: "mountain"
+    val ageMyr = System.getenv("FLIGHT_AGE_MYR")?.toLong() ?: if (site == "polar") 1L else 0L
+    require(ageMyr >= 0)
     val snapshot = withContext(Dispatchers.Default) {
         val simulation = WorldSimulation(WorldRequest(seed = seed))
-        if (site == "polar") simulation.advance(1_000_000.0 * YEAR_SECONDS)
+        if (ageMyr > 0) simulation.advance(ageMyr * 1_000_000.0 * YEAR_SECONDS)
         simulation.snapshot(SimulationProgress(0, simulation.completedSeconds, 0.0, 0.0, true, 0.0, false))
     }
     val surface = snapshot.world.surface
@@ -36,7 +38,8 @@ internal suspend fun Stage.captureFlight() {
         "estuary" -> estuaryAtCruise(fields)
         "outlet" -> riverOutletAtCruise()
         "lake" -> lakeAtCruise(snapshot)
-        "upland", "polar" -> broadTerrainAtCruise(snapshot, site)
+        "upland", "polar", "glacier" -> broadTerrainAtCruise(snapshot, site)
+        "glacier-margin" -> glacierMarginAtCruise(snapshot)
         "lowland", "lowland-oblique" -> lowlandAtCruise(snapshot, fields, across = site == "lowland-oblique")
         else -> error("Unknown FLIGHT_SITE $site")
     }
@@ -106,9 +109,11 @@ internal suspend fun Stage.captureFlight() {
         kotlin.system.exitProcess(0)
     }
     println("FLIGHT pose=${preset.projection.forward} altitude=${reference.altitude} heading=${preset.heading} tilt=${preset.tilt} sun=$sun")
+    if (site.startsWith("glacier")) reportVisibleGlacier(snapshot, camera(RegionalCoverage(tiles)))
     val version = if (System.getenv("FLIGHT_CASCADE") != null) "cascade" else "canonical"
     val scene = if (site == "mountain") "" else "-$site"
-    val prefix = "${checkNotNull(System.getenv("FLIGHT_OUT"))}/$version-$seed$scene${if (lowSun) "-low-sun" else ""}"
+    val age = if (System.getenv("FLIGHT_AGE_MYR") != null) "-${ageMyr}myr" else ""
+    val prefix = "${checkNotNull(System.getenv("FLIGHT_OUT"))}/$version-$seed$scene$age${if (lowSun) "-low-sun" else ""}"
     suspend fun capture(label: String, pages: List<RegionalPage>) =
         view.run {
             present(fields, camera(RegionalCoverage(pages)), null, false, sun)
@@ -150,10 +155,16 @@ private fun broadTerrainAtCruise(snapshot: WorldPresentationSnapshot, site: Stri
     }
     val land = (0 until surface.tileCount).filter { !world.isOcean(it) }
     val maxIce = land.maxOf(snapshot.weather::landIceFractionAtSurfaceTile)
-    val tile = land.maxBy {
+    val candidates = if (site == "glacier") land.filter { snapshot.weather.landIceMetresAtSurfaceTile(it) >= 5.0 } else land
+    check(candidates.isNotEmpty()) { "No simulated grounded ice at least 5 m thick. Maximum ice fraction=$maxIce" }
+    val tile = candidates.maxBy {
         val spread = relief(it)
         val height = world.heightMetres(it)
-        if (site == "polar") {
+        if (site == "glacier") {
+            val neighbors = (0 until surface.neighborCount(it)).map { edge -> surface.neighbor(it, edge) }
+            val margin = 1 - neighbors.minOf(snapshot.weather::landIceFractionAtSurfaceTile)
+            smoothRange(150.0, 900.0, spread) * smoothRange(200.0, 1600.0, height) * (0.3 + 0.7 * margin)
+        } else if (site == "polar") {
             val cold = 1 - smoothRange(-6.0, 8.0, normals.warmestSeasonC(it))
             val ice = snapshot.weather.landIceFractionAtSurfaceTile(it)
             if (maxIce > 0.05) ice * (0.3 + 0.7 * smoothRange(80.0, 650.0, spread))
@@ -170,6 +181,7 @@ private fun broadTerrainAtCruise(snapshot: WorldPresentationSnapshot, site: Stri
     println("FLIGHT $site tile=$tile elevation=${world.heightMetres(tile)} m, relief=${relief(tile)} m, " +
         "annual precipitation=${normals.annualPrecipitationMm(tile)} mm, " +
         "ice=${snapshot.weather.landIceFractionAtSurfaceTile(tile)}, max land ice=$maxIce, " +
+        "ice thickness=${snapshot.weather.landIceMetresAtSurfaceTile(tile)} m, " +
         "latitude=${surface.unitPosition(tile).coordinate().latitudeRadians * 180 / PI} degrees")
     val uphill = (0 until surface.neighborCount(tile)).map { surface.neighbor(tile, it) }.maxBy(world::heightMetres)
     return terrainLook(surface.unitPosition(tile), surface.unitPosition(uphill))
@@ -199,6 +211,49 @@ private fun terrainLook(target: Vector3, ahead: Vector3): ScenicView {
     val projection = GlobeProjection(eye.longitudeRadians, eye.latitudeRadians)
     return ScenicView(projection, 10.0, 55 * PI / 180,
         atan2(tangent.dot(projection.right), tangent.dot(projection.up)))
+}
+
+private fun glacierMarginAtCruise(snapshot: WorldPresentationSnapshot): ScenicView {
+    val surface = snapshot.world.surface
+    val world = snapshot.world
+    val weather = snapshot.weather
+    val edges = sequence {
+        for (tile in 0 until surface.tileCount) {
+            if (world.isOcean(tile) || weather.landIceMetresAtSurfaceTile(tile) < 5.0) continue
+            for (edge in 0 until surface.neighborCount(tile)) {
+                val neighbor = surface.neighbor(tile, edge)
+                if (!world.isOcean(neighbor) && weather.landIceFractionAtSurfaceTile(neighbor) < 0.05) yield(tile to neighbor)
+            }
+        }
+    }
+    val (frozen, dry) = checkNotNull(edges.maxByOrNull { (frozen, dry) ->
+        val high = maxOf(world.heightMetres(frozen), world.heightMetres(dry))
+        val relief = kotlin.math.abs(world.heightMetres(frozen) - world.heightMetres(dry))
+        smoothRange(220.0, 1250.0, high) * smoothRange(75.0, 550.0, relief) * (1 - smoothRange(700.0, 1600.0, relief))
+    }) { "No ice-to-land margin in this snapshot" }
+    val icePoint = surface.unitPosition(frozen)
+    val dryPoint = surface.unitPosition(dry)
+    val margin = (icePoint + dryPoint).normalized()
+    println("FLIGHT glacier margin ice tile=$frozen thickness=${weather.landIceMetresAtSurfaceTile(frozen)} m dry tile=$dry")
+    return terrainLook(margin, (margin + icePoint.cross(dryPoint).normalized()).normalized())
+}
+
+private fun reportVisibleGlacier(snapshot: WorldPresentationSnapshot, camera: PlanetCamera) {
+    val surface = snapshot.world.surface
+    val weather = snapshot.weather
+    var landSamples = 0
+    var iceSamples = 0
+    var maxThickness = 0.0
+    for (y in 10 until 760 step 20) for (x in 10 until 1080 step 20) {
+        val point = camera.pointAt(x.toDouble(), y.toDouble()) ?: continue
+        val tile = surface.tileAtVector(point.x, point.y, point.z)
+        if (snapshot.world.isOcean(tile)) continue
+        landSamples++
+        val thickness = weather.landIceMetresAtSurfaceTile(tile)
+        if (thickness >= 5.0) iceSamples++
+        maxThickness = maxOf(maxThickness, thickness)
+    }
+    println("FLIGHT glacier projected grid nearest-tile land samples=$landSamples thick ice samples=$iceSamples max thickness=$maxThickness m")
 }
 
 private fun reportAerialGeometry(tiles: List<RegionalPage>) {

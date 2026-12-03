@@ -94,6 +94,7 @@ internal class GlobeMapView(
     private var regionalRequest: LandscapeKey? = null
     private var regionalBuildSeconds = 0.45
     private var regionalCheckSeconds = 0.15
+    private var regionalPageReady = false
     private val geographyStepYears = IcosphereSurface.stepYears(surface.frequency)
     private var physicalAtlas: Atlas.Planet? = null
     private var analyticalAtlas: Atlas.Map? = null
@@ -339,9 +340,10 @@ internal class GlobeMapView(
 
         if (residentRegions.advance(revision, seconds * 6.0)) render()
         regionalCheckSeconds += seconds
-        if (regionalCheckSeconds < 0.075) return
+        if (regionalCheckSeconds <= 0.0 || regionalCheckSeconds < 0.075 && !regionalPageReady) return
         val elapsed = regionalCheckSeconds
         regionalCheckSeconds = 0.0
+        regionalPageReady = false
         val pose = displayed?.flight ?: return
         val ordered = visibleAddresses(pose, elapsed)
         neededRegions = ordered.toSet()
@@ -387,13 +389,15 @@ internal class GlobeMapView(
                 landscapeBuilder.build(address, atlas.fields, atlas.request.snapshot, aerial, basePage) { ensureActive() }
             }
             val secondsElapsed = start.elapsedNow().inWholeNanoseconds / 1e9
-            if (aerial) aerialBuildSeconds = secondsElapsed else regionalBuildSeconds = secondsElapsed
+            if (aerial) aerialBuildSeconds = secondsElapsed
+            else regionalBuildSeconds += (secondsElapsed - regionalBuildSeconds) * 0.30
             if (regionalRequest == request && presentation?.let(::LandscapeRevision) == revision) {
                 val cache = if (aerial) cachedAerial else cachedRegions
                 cache[request] = landscape
-                val capacity = if (aerial) 10 else 30
+                val capacity = if (aerial) AERIAL_CACHE_CAPACITY else REGIONAL_CACHE_CAPACITY
                 if (cache.size > capacity) cache.remove(cache.keys.first())
                 presentRegion(request, landscape, aerial)
+                regionalPageReady = true
             }
         }
     }
@@ -418,11 +422,6 @@ internal class GlobeMapView(
         val ahead = (eye + movement * lead).normalized()
         val origin = LandscapeAddress.at(eye)
         val candidates = linkedSetOf(origin)
-        // Queue cells in crossing order. A diagonal pan can enter several cells
-        // between the current point and the final forecast position.
-        if (lead > 0.0) for (step in 1..10) {
-            candidates += LandscapeAddress.at((eye + movement * (lead * step / 10)).normalized())
-        }
         val near = cos(maxOf(72.0, pose.altitude * 1.2) / PLANET_RADIUS_KM)
         val hits = buildList {
             for (y in 2..4) for (x in 0..4) {
@@ -430,7 +429,15 @@ internal class GlobeMapView(
                 if (point.dot(eye) >= near) add(point)
             }
         }
-        for (point in hits.sortedByDescending { it.dot(eye) }) candidates += LandscapeAddress.at(point)
+        val foreground = hits.sortedByDescending { it.dot(eye) }
+        for (point in foreground) candidates += LandscapeAddress.at(point)
+        // Forecast the visible foreground as well as the nadir. A leading corner can enter
+        // a different tile while the camera itself is still far from the shared edge.
+        if (lead > 0.0) for (step in 1..6) {
+            val offset = movement * (lead * step / 6)
+            candidates += LandscapeAddress.at((eye + offset).normalized())
+            for (point in foreground) candidates += LandscapeAddress.at((point + offset).normalized())
+        }
         val adjacent = buildList {
             for (y in -1..1) for (x in -1..1) add(origin.offset(x, y))
         }

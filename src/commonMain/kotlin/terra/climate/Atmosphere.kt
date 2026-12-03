@@ -66,7 +66,10 @@ internal class Atmosphere(private val world: World) {
             coldest[tile] = seasons.minOf { it.temperatureC[tile] }
             warmest[tile] = seasons.maxOf { it.temperatureC[tile] }
         }
-        normals = ClimateNormals(annualTemperature.copyOf(), annualPrecipitation.copyOf(), coldest.copyOf(), warmest.copyOf())
+        val groundedIceMetres = boundary.ice.takeIf { stores -> stores.any { it > 0.0 } }
+            ?.let { stores -> DoubleArray(count) { stores[it] / 900.0 } }
+        normals = ClimateNormals(annualTemperature.copyOf(), annualPrecipitation.copyOf(), coldest.copyOf(),
+            warmest.copyOf(), groundedIceMetres)
     }
 
     private fun solveSeason(index: Int, surface: ClimateSurface, seasonalBoundary: SeasonBoundary,

@@ -56,7 +56,7 @@ internal class CanonicalLandscapeBuilder {
         val intervals = pageSize - 1
         val halo = if (aerial) 2 * REGIONAL_HALO else REGIONAL_HALO
         val size = pageSize + 2 * halo
-        val grid = LandscapeInput(size, fields, snapshot)
+        val grid = LandscapeInput(size, fields, snapshot, aerial)
         val parentElevation = DoubleArray(size * size)
         val startX = (address.x % 2) * 0.5
         val startY = (address.y % 2) * 0.5
@@ -80,8 +80,13 @@ internal class CanonicalLandscapeBuilder {
         val solved = if (basePage == null) {
             erodeLandscape(size, spacing, grid.height, grid.coast, grid.runoff, grid.rock, incoming, checkCancelled)
         } else null
-        val refinement = if (basePage == null) null else {
-            val proposedChange = if (grid.coast.any { it > 0.08 }) amplify(grid, size, spacing, address, checkCancelled) else null
+        var fluvialDetail: DoubleArray? = null
+        var glacialContrast: DoubleArray? = null
+        if (basePage != null) {
+            val ice = grid.glacier
+            val proposedChange = if (grid.coast.indices.any { grid.coast[it] > 0.08 && (ice?.get(it) ?: 0f) < 1f })
+                amplify(grid, size, spacing, address, checkCancelled) else null
+            val inherited = if (ice != null && ice.any { it > 0f }) DoubleArray(size * size) else null
             for (y in 0 until size) {
                 checkCancelled()
                 val v = (y - halo).toDouble() / intervals
@@ -89,12 +94,15 @@ internal class CanonicalLandscapeBuilder {
                     val u = (x - halo).toDouble() / intervals
                     val i = y * size + x
                     if (u in 0.0..1.0 && v in 0.0..1.0) parentElevation[i] = basePage.heightAt(u, v)
-                    if (proposedChange != null) {
-                        proposedChange[i] -= resolvedLandscapeBed(grid.coast[i], grid.reference[i], parentElevation[i])
+                    if (proposedChange != null || inherited != null) {
+                        val bed = resolvedLandscapeBed(grid.coast[i], grid.reference[i], parentElevation[i])
+                        if (proposedChange != null) proposedChange[i] -= bed
+                        if (inherited != null) inherited[i] = bed
                     }
                 }
             }
-            proposedChange?.let { aerialHighPass(size, spacing, it, checkCancelled) }
+            fluvialDetail = proposedChange?.let { aerialHighPass(size, spacing, it, checkCancelled) }
+            glacialContrast = inherited?.let { aerialHighPass(size, spacing, it, checkCancelled) }
         }
         // Resolve the signed residual, edge contract, sea level and quantization before runoff.
         val finalBed = grid.reference.copyOf()
@@ -110,9 +118,13 @@ internal class CanonicalLandscapeBuilder {
                     val sample = sampleParent(parent.residual, startX + column * 0.5 / intervals, startY + row * 0.5 / intervals)
                     (sample * 1000.0).roundToInt().coerceIn(-16384, 16383) * 0.001
                 } else if (solved != null) parentElevation[i] + (solved.height[i] - grid.height[i]) * detail
-                else if (refinement != null && edge > 0.0) {
+                else if (edge > 0.0 && (fluvialDetail != null || glacialContrast != null)) {
                     val aerialWeight = smoothRange(0.0, 0.15, edge) * smoothRange(0.08, 0.55, grid.coast[i])
-                    parentElevation[i] + refinement[i].coerceIn(-0.24, 0.24) * aerialWeight
+                    val ice = grid.glacier?.get(i)?.toDouble() ?: 0.0
+                    val fluvial = fluvialDetail?.get(i)?.coerceIn(-0.24, 0.24) ?: 0.0
+                    // Round short-wavelength relief beneath thick ice while retaining the inherited basin and ridges.
+                    val glacial = -(glacialContrast?.get(i) ?: 0.0).coerceIn(-0.16, 0.16) * 0.75
+                    parentElevation[i] + (fluvial * (1 - ice) + glacial * ice) * aerialWeight
                 } else parentElevation[i]
                 val encodedResidual = (residualHeight * 2000).roundToInt()
                     .coerceIn(-32768, 32767)
@@ -356,13 +368,15 @@ internal fun transferExteriorRunoff(
 }
 
 private class LandscapeInput(
-    private val size: Int, private val fields: PhysicalGlobeFields, private val snapshot: WorldPresentationSnapshot
+    private val size: Int, private val fields: PhysicalGlobeFields, private val snapshot: WorldPresentationSnapshot,
+    aerial: Boolean = false
 ) {
     val height = DoubleArray(size * size)
     val coast = DoubleArray(height.size)
     val reference = DoubleArray(height.size)
     val runoff = DoubleArray(height.size)
     val rock = DoubleArray(height.size)
+    val glacier = if (aerial && snapshot.weather.normals.hasGroundedIce) FloatArray(height.size) else null
     val lakeOwner = IntArray(height.size) { -1 }
     private val tiles = IntArray(IcosphereSurface.MAX_SAMPLES)
     private val weights = DoubleArray(tiles.size)
@@ -377,13 +391,16 @@ private class LandscapeInput(
         val normals = snapshot.weather.normals
         var precipitation = 0.0
         var summer = 0.0
+        var iceMetres = 0.0
         var nearest = 0
         val count = snapshot.world.surface.sample(point, tiles, weights)
         for (j in 0 until count) {
             precipitation += normals.annualPrecipitationMm(tiles[j]) * weights[j]
             summer += normals.warmestSeasonC(tiles[j]) * weights[j]
+            if (glacier != null) iceMetres += normals.referenceGroundedIceMetres(tiles[j]) * weights[j]
             if (weights[j] > weights[nearest]) nearest = j
         }
+        if (glacier != null) glacier[i] = smoothRange(20.0, 200.0, iceMetres).toFloat()
         if (count > 0) lakeOwner[i] = snapshot.drainage.lakeIdAtSurfaceTile(tiles[nearest])
         val wetness = smoothRange(140.0, 1600.0, precipitation)
         val ice = 1 - smoothRange(-8.0, 3.0, summer)

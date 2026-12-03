@@ -18,10 +18,13 @@ internal class ClimateNormals(
     private val annualTemperature: DoubleArray,
     private val annualPrecipitation: DoubleArray,
     private val coldestSeason: DoubleArray,
-    private val warmestSeason: DoubleArray
+    private val warmestSeason: DoubleArray,
+    private val groundedIceMetres: DoubleArray?
 ) {
+    val hasGroundedIce get() = groundedIceMetres != null
     fun annualTemperatureC(tile: Int) = annualTemperature[tile]
     fun annualPrecipitationMm(tile: Int) = annualPrecipitation[tile]
     fun coldestSeasonC(tile: Int) = coldestSeason[tile]
     fun warmestSeasonC(tile: Int) = warmestSeason[tile]
+    fun referenceGroundedIceMetres(tile: Int) = groundedIceMetres?.get(tile) ?: 0.0
 }

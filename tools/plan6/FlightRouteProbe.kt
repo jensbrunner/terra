@@ -4,6 +4,8 @@ import korlibs.korge.view.Stage
 import korlibs.korge.view.container
 import korlibs.korge.view.renderToBitmap
 import korlibs.math.geom.Rectangle
+import jdk.jfr.Configuration
+import jdk.jfr.Recording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -11,7 +13,10 @@ import kotlinx.coroutines.withContext
 import terra.render.*
 import terra.simulation.*
 import terra.world.Vector3
+import java.nio.file.Path
 import kotlin.coroutines.coroutineContext
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.time.TimeSource
 
 internal suspend fun Stage.probeFlightRoute(snapshot: WorldPresentationSnapshot, start: ScenicView) {
@@ -25,6 +30,18 @@ internal suspend fun Stage.probeFlightRoute(snapshot: WorldPresentationSnapshot,
         check(map.mountainFlyover(false))
         if (System.getenv("FLIGHT_TRANSITIONS") != null) {
             checkRefinementTransitions(map, start)
+            return
+        }
+        if (System.getenv("FLIGHT_STRESS") != null) {
+            if (System.getenv("FLIGHT_ALLOC_PROFILE") != null) {
+                Recording(Configuration.getConfiguration("profile")).use { recording ->
+                    recording.enable("jdk.ObjectAllocationSample").withStackTrace()
+                    recording.start()
+                    stressTerrainCaches(map, start, root)
+                    recording.stop()
+                    recording.dump(Path.of(checkNotNull(System.getenv("FLIGHT_OUT")), "terrain-allocation.jfr"))
+                }
+            } else stressTerrainCaches(map, start, root)
             return
         }
         val auditFootprint = System.getenv("FLIGHT_FOOTPRINT") != null
@@ -124,6 +141,52 @@ internal suspend fun Stage.probeFlightRoute(snapshot: WorldPresentationSnapshot,
         map.close()
         root.removeFromParent()
     }
+}
+
+private suspend fun Stage.stressTerrainCaches(map: GlobeMapView, start: ScenicView, root: korlibs.korge.view.Container) {
+    val cacheLimit = (REGIONAL_CACHE_CAPACITY * REGIONAL_SIZE * REGIONAL_SIZE + AERIAL_CACHE_CAPACITY * AERIAL_SIZE * AERIAL_SIZE) * 4L
+    var largestCache = 0L
+    val viewport = Rectangle(0, 0, 1080, 760)
+    val runtime = Runtime.getRuntime()
+    fun sample(label: String) {
+        val cache = map.probeTerrainCache()
+        largestCache = maxOf(largestCache, cache)
+        check(cache <= cacheLimit)
+        val context = views.renderContext
+        val gpu = context.ag.getStats()
+        val heap = runtime.totalMemory() - runtime.freeMemory()
+        println("MEMORY $label cache=$cache heap=$heap managedTextureBytes=${context.agBitmapTextureManager.managedTextureMemory} " +
+            "textures=${gpu.texturesCount} trackedTextureMemory=${gpu.texturesMemory} " +
+            "created=${gpu.texturesCreated} deleted=${gpu.texturesDeleted} target=${map.probeTerrainTarget()}")
+    }
+    suspend fun settle() {
+        repeat(35) {
+            map.advanceCamera(0.04, SimulationSpeed.REALTIME, true)
+            delay(18)
+        }
+    }
+    settle()
+    root.renderToBitmap(region = viewport)
+    sample("first")
+    val leg = (0..260).toList() + (259 downTo 0)
+    repeat(2) { pass ->
+        for ((frame, step) in leg.withIndex()) {
+            val angle = step * 5.0 / PLANET_RADIUS_KM
+            map.probeTarget((start.projection.forward * cos(angle) + start.projection.right * sin(angle)).normalized())
+            map.advanceCamera(0.04, SimulationSpeed.REALTIME, true)
+            delay(15)
+            if (frame % 40 == 0) {
+                root.renderToBitmap(region = viewport)
+                sample("pass=${pass + 1} km=${(pass * 520 + frame) * 5}")
+            }
+        }
+        settle()
+        System.gc()
+        delay(150)
+        root.renderToBitmap(region = viewport)
+        sample("settled-pass=${pass + 1}")
+    }
+    println("MEMORY travel=5200km peakSampledCache=$largestCache residentCacheLimit=$cacheLimit")
 }
 
 private suspend fun checkRefinementTransitions(map: GlobeMapView, start: ScenicView) {

@@ -21,7 +21,7 @@ def replace(path, old, new):
 
 
 def main(mode, extra):
-    valid = ("baseline", "fixed", "route", "route-footprint", "route-uncapped", "route-full-upload", "transitions", "water-audit", "benchmark-baseline", "benchmark",
+    valid = ("baseline", "fixed", "route", "route-footprint", "route-stress", "route-uncapped", "route-full-upload", "transitions", "water-audit", "benchmark-baseline", "benchmark",
              "interactive-baseline", "interactive", "dem", "cascade", "frame", "frame-uncapped",
              "frame-short", "frame-no-ocean-bound", "frame-no-ridge-guard", "rays", "rays-mesh", "rays-ridge", "rays-no-ocean-bound", "rays-legacy",
              "rays-grazing", "rays-uncapped")
@@ -33,6 +33,7 @@ def main(mode, extra):
     env = dict(os.environ, FLIGHT_OUT=str(out))
     env.pop("FLIGHT_ROUTE", None)
     env.pop("FLIGHT_FOOTPRINT", None)
+    env.pop("FLIGHT_STRESS", None)
     env.pop("FLIGHT_CASCADE", None)
     env.pop("FLIGHT_RAYS", None)
     env.pop("FLIGHT_MESH", None)
@@ -58,6 +59,8 @@ def main(mode, extra):
         env["FLIGHT_ROUTE"] = "1"
     if mode == "route-footprint":
         env["FLIGHT_FOOTPRINT"] = "1"
+    if mode == "route-stress":
+        env["FLIGHT_STRESS"] = "1"
     if mode == "transitions":
         env["FLIGHT_TRANSITIONS"] = "1"
     with tempfile.TemporaryDirectory(prefix="terra-plan6-") as directory:
@@ -92,6 +95,8 @@ def main(mode, extra):
             else:
                 prepare_flight(project, baseline)
                 shader = project / "src/commonMain/kotlin/terra/render/PlanetFragment.kt"
+                if mode == "route-stress":
+                    prepare_memory_probe(shader.parent)
                 if mode == "route-full-upload":
                     replace(shader.with_name("PlanetSurfaceView.kt"), "if (ag is AGOpengl && target != null) {",
                             "if (ag is AGOpengl && target != null && bitmap.width < 0) {")
@@ -181,6 +186,27 @@ def prepare_water_audit(path):
         """.rstrip())
 
 
+def prepare_memory_probe(render):
+    view = render / "PlanetSurfaceView.kt"
+    replace(view, "    private val savedTextures = AGTextureUnits()", """    private val savedTextures = AGTextureUnits()
+    var probeTargetSize = "unrendered"
+        private set""")
+    replace(view, "            drawPlanet(ctx, pixelScale)", """            probeTargetSize = "${(camera.width * pixelScale).toInt()}x${(camera.height * pixelScale).toInt()}"
+            drawPlanet(ctx, pixelScale)""")
+    replace(view, "        ctx.renderToTexture(w, h, render = {", """        probeTargetSize = "${w}x$h"
+        ctx.renderToTexture(w, h, render = {""")
+    globe = render / "GlobeMapView.kt"
+    replace(globe, '    fun probeTerrainTarget() = "unmeasured"', "    fun probeTerrainTarget() = planet.probeTargetSize")
+    replace(globe, "                landscapeBuilder.build(address, atlas.fields, atlas.request.snapshot, aerial, basePage) { ensureActive() }", """                val meter = java.lang.management.ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+                val startBytes = meter?.currentThreadAllocatedBytes ?: -1
+                val tile = landscapeBuilder.build(address, atlas.fields, atlas.request.snapshot, aerial, basePage) { ensureActive() }
+                val endBytes = meter?.currentThreadAllocatedBytes ?: -1
+                if (startBytes >= 0 && endBytes >= startBytes) {
+                    println("MEMORY allocation tier=${if (aerial) "aerial" else "regional"} bytes=${endBytes - startBytes}")
+                }
+                tile""")
+
+
 def prepare_flight(project, baseline):
     desktop = project / "src/jvmMain/kotlin/terra"
     common = project / "src/commonMain/kotlin/terra/render"
@@ -197,6 +223,7 @@ def prepare_flight(project, baseline):
     }
     fun probeFlight() = displayed?.flight
     fun probeTerrainJob() = regionalJob
+    fun probeTerrainTarget() = "unmeasured"
     fun probeTerrainCache() = (cachedRegions.values + cachedAerial.values).sumOf { it.texture.area * 4L }
     fun probeTerrainRequest(address: LandscapeAddress) = "wanted=${address in neededRegions} " +
         "cached=${cachedRegions.keys.any { it.address == address }} building=${regionalRequest?.address?.index}"

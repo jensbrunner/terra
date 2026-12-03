@@ -40,22 +40,22 @@ internal fun smoothRange(low: Double, high: Double, value: Double): Double {
 internal data class ReliefBand(
     val frequency: Double, val amplitude: Double, val fadesFrom: Double, val fadesBy: Double
 ) {
-    fun sample(metric: Vector3, warp: Vector3, phase: Vector3, range: Double): Double {
-        val basis = Vector3(metric.x + 0.41 * metric.y, metric.y * 0.81 - 0.27 * metric.z, metric.z * 1.22)
-        val noise = PlanetNoise.sample((basis + warp * 24.0) * frequency + phase)
-        return reliefProfile(noise) * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
+    fun sample(x: Double, y: Double, z: Double, phase: Vector3, range: Double): Double {
+        val relief = PlanetNoise.sampleChannels(x * frequency + phase.x, y * frequency + phase.y,
+            z * frequency + phase.z, ::reliefProfile)
+        return relief * amplitude * (1 - smoothRange(fadesFrom, fadesBy, range))
     }
 }
 
-private fun reliefProfile(noise: Vector3): Double {
-    val highest = maxOf(noise.x, noise.y, noise.z)
-    val runnerUp = maxOf(minOf(noise.x, noise.y), minOf(maxOf(noise.x, noise.y), noise.z))
+private fun reliefProfile(x: Double, y: Double, z: Double): Double {
+    val highest = maxOf(x, y, z)
+    val runnerUp = maxOf(minOf(x, y), minOf(maxOf(x, y), z))
     // Smooth uplift carries the mass of the range, localized crests define
     // its summits, and junctions in the fields add branching valley cuts.
-    val crest = 1 - abs(noise.y * 0.86 + noise.z * 0.14)
-    val ridge = crest * crest * crest * (0.30 + 0.70 * smoothRange(-0.28, 0.7, noise.x))
+    val crest = 1 - abs(y * 0.86 + z * 0.14)
+    val ridge = crest * crest * crest * (0.30 + 0.70 * smoothRange(-0.28, 0.7, x))
     val valley = 1 - smoothRange(0.0, 0.46, highest - runnerUp)
-    return 0.76 * noise.x + 0.36 * noise.z + 0.86 * (ridge - 0.20) - valley * valley * 0.18
+    return 0.76 * x + 0.36 * z + 0.86 * (ridge - 0.20) - valley * valley * 0.18
 }
 
 internal val terrainBands = listOf(
@@ -129,14 +129,20 @@ internal class PhysicalGlobeFields(val terrain: Bitmap32, val appearance: Bitmap
     fun proceduralBed(p: Vector3, coast: Double, ruggedness: Double, distance: Double, bandCount: Int = terrainBands.size): Double {
         val strength = reliefStrength(coast, ruggedness)
         if (strength <= 0.001 || distance >= terrainBands.first().fadesBy) return coast
-        val metric = p * PLANET_RADIUS_KM
-        val warp = PlanetNoise.sample(metric * 0.014 + seed)
-        var detail = 0.0
-        for (i in 0 until bandCount) {
-            val band = terrainBands[i]
-            if (distance < band.fadesBy) detail += band.sample(metric, warp, seed, distance)
+        val mx = p.x * PLANET_RADIUS_KM
+        val my = p.y * PLANET_RADIUS_KM
+        val mz = p.z * PLANET_RADIUS_KM
+        return PlanetNoise.sampleChannels(mx * 0.014 + seed.x, my * 0.014 + seed.y, mz * 0.014 + seed.z) { wx, wy, wz ->
+            val x = mx + 0.41 * my + wx * 24.0
+            val y = my * 0.81 - 0.27 * mz + wy * 24.0
+            val z = mz * 1.22 + wz * 24.0
+            var detail = 0.0
+            for (i in 0 until bandCount) {
+                val band = terrainBands[i]
+                if (distance < band.fadesBy) detail += band.sample(x, y, z, seed, distance)
+            }
+            visualBed(coast, ruggedness, detail * strength)
         }
-        return visualBed(coast, ruggedness, detail * strength)
     }
 
     fun referenceHeight(p: Vector3, distance: Double): Double {
@@ -223,13 +229,15 @@ internal object PlanetNoise {
         }
     }
 
-    fun sample(p: Vector3): Vector3 {
-        val x = floor(p.x).toInt()
-        val y = floor(p.y).toInt()
-        val z = floor(p.z).toInt()
-        val fx = smoothRange(0.0, 1.0, p.x - x)
-        val fy = smoothRange(0.0, 1.0, p.y - y)
-        val fz = smoothRange(0.0, 1.0, p.z - z)
+    fun sample(p: Vector3): Vector3 = sampleChannels(p.x, p.y, p.z, ::Vector3)
+
+    inline fun <T> sampleChannels(px: Double, py: Double, pz: Double, result: (Double, Double, Double) -> T): T {
+        val x = floor(px).toInt()
+        val y = floor(py).toInt()
+        val z = floor(pz).toInt()
+        val fx = smoothRange(0.0, 1.0, px - x)
+        val fy = smoothRange(0.0, 1.0, py - y)
+        val fz = smoothRange(0.0, 1.0, pz - z)
         var red = 0.0
         var green = 0.0
         var blue = 0.0
@@ -247,6 +255,6 @@ internal object PlanetNoise {
                 blue += w * texel.b
             }
         }
-        return Vector3(red * (2.0 / 255) - 1, green * (2.0 / 255) - 1, blue * (2.0 / 255) - 1)
+        return result(red * (2.0 / 255) - 1, green * (2.0 / 255) - 1, blue * (2.0 / 255) - 1)
     }
 }
