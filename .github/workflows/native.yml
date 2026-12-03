@@ -1,0 +1,21 @@
+name: Native rebuild
+
+on: [push, pull_request]
+
+jobs:
+  headless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p terra-core
+      - run: cargo clippy --locked -p terra-core --all-targets -- -D warnings
+
+  desktop-check:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo check --locked -p terra-app

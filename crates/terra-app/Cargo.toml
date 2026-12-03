@@ -1,0 +1,11 @@
+[package]
+name = "terra-app"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+bevy = { version = "=0.20.0", default-features = false, features = ["3d", "wayland", "x11"] }
+bevy_egui = "=0.43.1"
+glam.workspace = true
+terra-core.workspace = true

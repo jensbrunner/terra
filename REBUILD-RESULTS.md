@@ -21,3 +21,27 @@ The reference exporter produced initial and evolved topology, crust, water
 and climate datasets for frequencies 1, 2, 8 and 35, including seed 31742,
 60821 and −17. The small CSV fixtures are in `tests/fixtures/legacy`.
 The exporter reproduces larger arrays and version 7 checkpoints.
+
+## M1 · Native Metal feasibility
+
+Bevy 0.20 and bevy_egui 0.43.1 built with Rust 1.99.0. The debug
+application opened on macOS 27.2.1 with the native Apple M5 Pro Metal
+adapter. The adapter reported timestamp query support and support for
+`R32Float` sampling. A one-time dispatch used `textureLoad` to produce
+four values exactly matching the CPU. It used Bevy's existing device
+and queue. The desktop run resized from 1080 × 760 to 960 × 640 and
+exited via Bevy. The software sandbox did not expose a graphics adapter.
+
+The orbit, ground and rebased views are in `build/plan7-native/`. The
+original embedded survey-marker glTF is animated and casts a shadow on
+the curved terrain in the standard PBR pass. A 64 m origin shift uses
+double-precision positions before converting to render-local floats.
+Measured frame deltas were 8.85 ms p50 and 10.39 ms p95 over 661 frames
+across the prototype's orbit and ground sequence. These are display
+frame deltas including presentation pacing. GPU durations, quantitative
+rebase image comparison, standalone UI focus and other platforms remain
+unverified.
+
+The headless crate already passes the calendar and mesh invariants and
+two Kotlin fixtures for topology, initial terrain and drainage routing.
+The new plate-local solver still requires coupled parity validation.
