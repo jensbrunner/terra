@@ -7,8 +7,27 @@ import java.util.Arrays;
 import javax.imageio.ImageIO;
 
 /**
- * Compare a 64 km Alpine crop and Terra's 64 km survey at 250 m spacing.
- * WorldDEM-30 attribution is included in the generated figure.
+ * Compare a 64 km Terra terrain survey with a Copernicus/WorldDEM crop.
+ *
+ * <p>Usage:
+ * <pre>
+ * java CompareDem.java &lt;dem-image&gt; &lt;terrain.csv&gt; &lt;output.png&gt;
+ * </pre>
+ *
+ * <p>{@code <terrain.csv>} is the 257 × 257 {@code <name>.csv} written by
+ * {@code terra-cli terrain} (comment header plus rows); {@code <dem-image>} is
+ * any image {@link javax.imageio.ImageIO} can read covering the same 64 km
+ * Alpine crop. The output is a side-by-side hillshade PNG with attribution.
+ *
+ * <p>Standard output: one {@code Relief ... m, slope p50 ..., p90 ...} line per
+ * grid (real DEM and synthetic). The real DEM is resampled bilinearly to
+ * 257 × 257 assuming 111.2 km per degree and a 46.5°N longitude scale.
+ *
+ * <p>Evaluation-only: this is a visual side-by-side, not a correctness gate. It
+ * does not score the match, writes no metrics file and is not part of CI. No
+ * Earth data is baked into a Terra world, and DEM/crop inputs are not checked
+ * in. Run from {@code tools/plan7} with a JDK that supports single-file source
+ * launch.
  */
 public class CompareDem {
     private static final int SIZE = 257;

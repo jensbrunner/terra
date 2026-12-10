@@ -1,3 +1,20 @@
+//! Deterministic initial terrain generation.
+//!
+//! [`InitialTerrain::generate`] turns `(seed, TerrainSettings)` into continental
+//! footprints, fractally summed value noise, coastal shelves and inherited
+//! erosion. It only creates the starting world; tectonics takes over afterwards.
+//!
+//! Heights are generated in dimensionless "generator units" and converted to
+//! metres relative to `TerrainSettings::sea_level` at 10,000 m per unit. The
+//! `continental_fraction` field is in `[0, 1]` and seeds the initial crust.
+//!
+//! Determinism is a compatibility contract: [`value_noise`] is a pure lattice
+//! hash with no global state, while footprint and island choices draw from
+//! `Random` in a fixed order. Inserting or removing a draw changes every
+//! generated world and the legacy fixture comparisons.
+//!
+//! Handbook: `docs/03-simulation-core.md` §3.
+
 use std::f64::consts::{PI, TAU};
 
 use glam::DVec3;
@@ -15,22 +32,43 @@ const METRES_PER_TERRAIN_UNIT: f64 = 10_000.0;
 const LEGACY_CIRCUMFERENCE: f64 = 283.0;
 const LEGACY_RADIUS: f64 = LEGACY_CIRCUMFERENCE / TAU;
 
+/// Tunable generator settings, validated by [`TerrainSettings::valid`] before use.
+///
+/// Wavelengths (`*_scale`) are in the generator's historical 283-unit
+/// circumference, not in metres. The simulation converts only the final height,
+/// at 10,000 m per unit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainSettings {
+    /// Global terrain offset in generator units, `0..=1`.
     pub base_elevation: f64,
+    /// Broad continent wavelength in legacy generator units (> 0).
     pub continent_scale: f64,
+    /// Number of continent fBm octaves (> 0).
     pub continent_octaves: u8,
+    /// Continent amplitude (finite, `>= 0`).
     pub continent_strength: f64,
+    /// Regional wavelength in legacy generator units (> 0).
     pub regional_scale: f64,
+    /// Number of regional fBm octaves (> 0).
     pub regional_octaves: u8,
+    /// Regional amplitude (finite, `>= 0`).
     pub regional_strength: f64,
+    /// Detail wavelength in legacy generator units (> 0).
     pub detail_scale: f64,
+    /// Number of detail fBm octaves (> 0).
     pub detail_octaves: u8,
+    /// Detail amplitude (finite, `>= 0`).
     pub detail_strength: f64,
+    /// Amplitude falloff per octave, `0..=1`.
     pub noise_persistence: f64,
+    /// Frequency growth per octave, `>= 1`.
     pub noise_lacunarity: f64,
+    /// Initial sea level in generator units, `0..=1`; generated heights are
+    /// converted to metres relative to it.
     pub sea_level: f64,
+    /// Ridged-uplift multiplier, `0..=0.6`.
     pub mountain_relief: f64,
+    /// Strength of the inherited erosion passes, `0..=1`; `0` disables them.
     pub erosion_strength: f64,
 }
 
@@ -57,6 +95,10 @@ impl Default for TerrainSettings {
 }
 
 impl TerrainSettings {
+    /// Whether every field is finite and inside its documented range.
+    ///
+    /// Checkpoint load re-validates settings, so this predicate is also the
+    /// compatibility boundary for saved worlds.
     pub fn valid(self) -> bool {
         [
             self.base_elevation,
@@ -98,13 +140,19 @@ struct Footprint {
     breadth: f64,
 }
 
+/// Generated initial state, indexed by physical cell ID.
 pub struct InitialTerrain {
+    /// Initial bed height in metres relative to [`TerrainSettings::sea_level`].
     pub height_m: Vec<f64>,
+    /// Initial continental crust fraction per cell, in `[0, 1]`.
     pub continental_fraction: Vec<f64>,
 }
 
 impl InitialTerrain {
-    /// Generate the reference continents, shelves, and inherited relief for a given seed.
+    /// Generate the reference continents, shelves and inherited relief for a seed.
+    ///
+    /// Returns `None` if `settings` is invalid. The result depends only on
+    /// `seed`, `settings` and the mesh frequency; it is deterministic across runs.
     pub fn generate(mesh: &Icosphere, seed: i32, settings: TerrainSettings) -> Option<Self> {
         if !settings.valid() {
             return None;
@@ -273,6 +321,11 @@ fn sample(point: DVec3, shapes: &[Footprint], salt: u32, settings: TerrainSettin
     (height.clamp(0.0, 1.0), continental_fraction)
 }
 
+/// Deterministic 3-D value noise in `[-1, 1]`.
+///
+/// `point` is in lattice units (one unit per lattice cell) and `seed` salts the
+/// hash. This is a pure function with no RNG state; changing its constants
+/// changes every generated world and the legacy fixture comparison.
 pub fn value_noise(point: DVec3, seed: u32) -> f64 {
     let base = point.floor();
     let fade = (point - base).map(|v| v * v * v * (v * (v * 6.0 - 15.0) + 10.0));

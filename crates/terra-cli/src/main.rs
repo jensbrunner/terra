@@ -1,19 +1,81 @@
+//! Headless command surface for Terra.
+//!
+//! This binary is the scientific and automation entrypoint. It opens no window
+//! and depends only on `terra-core`, `terra-landscape` and `glam`, so it shares
+//! the same physical simulation as the desktop app without any rendering code.
+//! Deep explanation: `docs/06-cli-and-tools.md`; file formats:
+//! `docs/07-data-formats.md`.
+//!
+//! # Subcommands
+//!
+//! ```text
+//! terra-cli simulate [--seed N] [--frequency N] [--years N] [--warmup-years N]
+//!                    [--load PATH] [--save PATH] [--reference CSV] [--weather]
+//! terra-cli terrain OUTPUT_DIRECTORY [SEED] [WORLD_AGE_YEARS] [--regional-fields]
+//! terra-cli --help
+//! ```
+//!
+//! `--help` and `-h` as the first argument print the usage block and exit
+//! successfully. Any other first argument that is not `simulate` or `terrain` is
+//! an error. Errors print to stderr followed by the usage block and exit with
+//! `ExitCode::FAILURE`. There is no JSON or other machine-readable error channel.
+//!
+//! # `simulate` flags
+//!
+//! - `--seed N` — signed 32-bit seed. Default 31742.
+//! - `--frequency N` — icosphere frequency. Default 35 (24,500 cells).
+//! - `--years N` — years to advance after warm-up. Default 0.
+//! - `--warmup-years N` — untimed advance before the measured interval.
+//! - `--load PATH` — load a version-1 checkpoint instead of generating a world.
+//! - `--save PATH` — save the final world after advancing.
+//! - `--reference CSV` — compare the final snapshot with a legacy Kotlin
+//!   fixture; see `reference::compare` for the schema and reported metrics.
+//! - `--weather` — use 60-step weather fidelity instead of representative
+//!   seasons. This flag takes no value; every other flag consumes one.
+//!
+//! Durations are elapsed years relative to the newly generated or loaded world.
+//! Warm-up is advanced before the timer starts, so the printed rate covers only
+//! warm-up end → target. `--seed` and `--frequency` are rejected together with
+//! `--load` because the checkpoint owns them; target-time and duration overflow
+//! are errors.
+//!
+//! # `simulate` output
+//!
+//! The summary is human-readable stdout, not JSON/CSV:
+//!
+//! ```text
+//! <PlanetTime display>
+//! Seed <seed> · frequency <frequency> · <cells> cells · <steps> geological steps
+//! Land <pct>% · sea datum <m> m · mean temperature <t> °C · CO₂ <ppm> ppm
+//! Advanced <years> years in <s> s (<rate> Myr/s)
+//! ```
+//!
+//! The last line is printed only when `--years` is non-zero. Land fraction and
+//! mean annual temperature are area-weighted over the whole sphere; the
+//! geological-step count is the snapshot's geology tick. `--reference` appends
+//! its comparison after the summary.
+//!
+//! # `terrain`
+//!
+//! `terrain` always generates a fresh world at the requested seed and age,
+//! advances it at Representative fidelity and cannot load a checkpoint or take
+//! `--weather`. It delegates to `terrain_survey::run`, which documents the
+//! scenes, sampling grid and output files.
+
+mod arguments;
+mod csv;
 mod reference;
 mod terrain_survey;
 
-use std::{io, path::PathBuf, process::ExitCode, time::Instant};
+use std::{io, process::ExitCode, time::Instant};
 
-use terra_core::{
-    mesh::SURFACE_AREA_M2,
-    simulation::{Fidelity, Simulation, WorldSettings},
-    time::PlanetTime,
-};
+use terra_core::{mesh::SURFACE_AREA_M2, simulation::Simulation, time::PlanetTime};
 
 const USAGE: &str = "terra-cli simulate [--seed N] [--frequency N] [--years N] [--warmup-years N]
                    [--load PATH] [--save PATH] [--reference CSV] [--weather]
 Years and warm-up are elapsed relative to the newly generated or loaded world.
 Representative seasonal climate is used unless --weather is supplied.
-terra-cli terrain OUTPUT_DIRECTORY [SEED] [WORLD_AGE_YEARS]";
+terra-cli terrain OUTPUT_DIRECTORY [SEED] [WORLD_AGE_YEARS] [--regional-fields]";
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -33,42 +95,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if subcommand == "terrain" {
-        return terrain_survey::run(args);
+        return terrain_survey::run(arguments::parse_terrain(args)?);
     }
     if subcommand != "simulate" {
         return Err(bad("unknown subcommand").into());
     }
-    let mut settings = WorldSettings::default();
-    let mut years = 0_u64;
-    let mut warmup = 0_u64;
-    let mut load = None;
-    let mut save = None;
-    let mut reference = None;
-    let mut fidelity = Fidelity::Representative;
-    let mut has_seed_or_frequency = false;
-    while let Some(key) = args.next() {
-        if key == "--weather" {
-            fidelity = Fidelity::Weather;
-            continue;
-        }
-        let value = args.next().ok_or_else(|| bad("missing argument value"))?;
-        match key.as_str() {
-            "--seed" => {
-                settings.seed = value.parse()?;
-                has_seed_or_frequency = true;
-            }
-            "--frequency" => {
-                settings.frequency = value.parse()?;
-                has_seed_or_frequency = true;
-            }
-            "--years" => years = value.parse()?,
-            "--warmup-years" => warmup = value.parse()?,
-            "--load" => load = Some(PathBuf::from(value)),
-            "--save" => save = Some(PathBuf::from(value)),
-            "--reference" => reference = Some(PathBuf::from(value)),
-            _ => return Err(bad("unknown option").into()),
-        }
-    }
+    let arguments::SimulateOptions {
+        settings,
+        years,
+        warmup,
+        load,
+        save,
+        reference,
+        fidelity,
+        has_seed_or_frequency,
+    } = arguments::parse_simulate(args)?;
     let mut simulation = if let Some(path) = load {
         if has_seed_or_frequency {
             return Err(bad("seed and frequency must come from the loaded world").into());

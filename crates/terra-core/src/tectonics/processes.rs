@@ -1,3 +1,16 @@
+//! Structural and erosional processes called by `Tectonics::step`.
+//!
+//! These methods mutate plate-local columns and the derived view. Order matters:
+//! overlap consumption runs before gap filling, contacts run after projection,
+//! and deformation runs after the view is refreshed. Erosion is scheduled by
+//! `step` roughly every 2 Myr and routes sediment from the drainage graph.
+//!
+//! Units: metres for thickness and height, Myr for ages and rates, mm/year for
+//! runoff, m³ for volumes. Random draws use the seeded legacy generator; their
+//! order is part of the world-determinism contract.
+//!
+//! Handbook: `docs/03-simulation-core.md` §4.
+
 use glam::DVec3;
 
 use crate::hydrology::Drainage;
@@ -5,6 +18,14 @@ use crate::hydrology::Drainage;
 use super::{Boundary, Column, Footprint, Plate, Random, SURFACE_AREA_M2, Tectonics, transfer};
 
 impl Tectonics {
+    /// Resolve columns that a stronger plate has covered for long enough.
+    ///
+    /// Each column accumulates overlap time while it is weaker than the local
+    /// coverage and supported at `>= 0.79`; the threshold is 3.5 Myr for
+    /// continental-continental overlap and 1.5 Myr otherwise. When it expires,
+    /// the weaker column transfers 50 % (continental) or 85 % (oceanic) of its
+    /// buoyant material to the receiver, 20 % to receiver margin neighbours, and
+    /// the remainder; the donor column is then removed.
     pub(super) fn consume_overlaps(&mut self) {
         let mut displaced = Vec::new();
         let dt = self.dt_myr();
@@ -77,6 +98,11 @@ impl Tectonics {
         }
     }
 
+    /// Create new oceanic crust where coverage is missing and support is low.
+    ///
+    /// Adjacent shelves donate 10 % while a plate is younger than 30 Myr, 4 %
+    /// for partly continental margins, and nothing for nearly full continental
+    /// columns. New crust gets a deterministic relief pattern from its direction.
     pub(super) fn fill_gaps(&mut self) {
         let mut additions = Vec::new();
         let myr = self.year_myr();
@@ -144,6 +170,16 @@ impl Tectonics {
         }
     }
 
+    /// Classify every cross-plate edge and accumulate boundary effects.
+    ///
+    /// `closure < -0.0015` is **Spreading** (plates separate, pulling torque).
+    /// `closure > 0.0015` is **Collision** when both sides are continental
+    /// (resistive torque), otherwise **Subduction**: the weaker/colder side
+    /// sinks, the overriding margin uplifts inland, and the sinking side gets
+    /// negative vertical displacement. Anything weaker is **Transform**. The
+    /// strongest incident boundary is stored per cell together with vertical
+    /// offset and uplift rate; these feed `Geology` and the landscape
+    /// conditioning fields.
     pub(super) fn contacts(&mut self) {
         self.boundary.fill(Boundary::Interior);
         self.boundary_strength.fill(0.0);
@@ -208,6 +244,13 @@ impl Tectonics {
         }
     }
 
+    /// Relax columns toward isostatic and thermal equilibrium.
+    ///
+    /// Continental relief relaxes toward [`Column::relaxed_root_offset`] (24 Myr
+    /// subsidence, 220 Myr recovery); oceanic relief decays with a 155 Myr
+    /// timescale; arcs decay with 34 Myr. Sediment above 3,500 m spreads to lower
+    /// neighbours, thick crust above 65 km spreads outward, and subduction uplift
+    /// accumulates into `arc_m` up to about 4.1 km.
     pub(super) fn deform(&mut self) {
         let dt = self.dt_myr();
         let myr = self.year_myr();
@@ -359,6 +402,12 @@ impl Tectonics {
         }
     }
 
+    /// Merge minor crustal fragments into a neighbouring plate.
+    ///
+    /// Runs every ~8 Myr after a plate is older than 24 Myr. Fragments no larger
+    /// than `max(2, 0.15 % of cells)` are voted to the neighbouring plate they
+    /// touch most; unclaimed fragments stay put. Transferred columns keep their
+    /// material, age and relief, and overloaded receivers spread excess crust.
     pub(super) fn accrete_fragments(&mut self) {
         let count = self.view.len();
         let smallest = 2.max((count as f64 * 0.0015) as usize);
@@ -438,6 +487,13 @@ impl Tectonics {
         }
     }
 
+    /// Split a large old plate along a deterministic fracture line.
+    ///
+    /// Runs every ~4 Myr. A plate must be at least 70 Myr old, cover at least
+    /// 5.5 % of the world and hold at least 2.5 % continental mass; a seeded
+    /// susceptibility draw decides whether a rift starts. The selected side must
+    /// be at least 1.3 % of the world, and the new fragment separates at
+    /// 0.0074 rad/Myr. Only one rift is attempted per call.
     pub(super) fn try_rift(&mut self) {
         let tick_hash = (self.tick ^ (self.tick >> 32)) as i32;
         let mut random = Random::from_seed(self.seed ^ tick_hash.wrapping_mul(0x5aa7));
@@ -543,6 +599,17 @@ impl Tectonics {
     }
 
     /// Incise the newly displaced relief with preceding runoff, conserving transported solids.
+    ///
+    /// Recomputes heights and drainage from the current ocean volume, then walks
+    /// `upstream_first`: each land cell loses the smallest of a height limit, a
+    /// slope/discharge stream-power term, and a buoyant-thickness limit. Sediment
+    /// is routed downstream with a capacity and finally deposited in fans, with
+    /// per-event and per-cell caps. Leftover sediment stays at the source.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `runoff_mm_per_year` does not match the mesh cell count, or if
+    /// the current bed is non-finite (drainage construction expects a finite bed).
     pub fn erode(&mut self, runoff_mm_per_year: &[f64], years: u64, ocean_m3: f64) {
         assert_eq!(runoff_mm_per_year.len(), self.view.len());
         let heights = self.heights(ocean_m3);

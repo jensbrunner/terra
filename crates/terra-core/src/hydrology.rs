@@ -1,3 +1,26 @@
+//! Depression-filled drainage routing on the physical mesh.
+//!
+//! [`Drainage::build`] returns a complete downhill graph:
+//!
+//! 1. Priority-Flood filling starts from ocean cells, or from the lowest cell of
+//!    a closed all-land world, and raises depressions to their spill level.
+//! 2. Each flood receiver is replaced by the neighbour with the steepest
+//!    positive filled slope.
+//! 3. Significant depressions (at least 4 cells and 150 m deep) are discovered
+//!    and their interior receivers are rerouted through the spill outlet.
+//! 4. A topological sweep produces `upstream_first`, then propagates upstream
+//!    land area and cell counts downstream.
+//!
+//! Ocean cells and the closed world's terminal cell have no receiver; every
+//! other cell drains to one of them. `build` asserts that the filled graph is
+//! acyclic and that every cell appears in [`Drainage::upstream_first`]. Heights
+//! are metres, areas are m², and cell IDs are physical mesh IDs.
+//!
+//! Routing follows all of a cell's edge and vertex neighbours, so fans include
+//! diagonal contact.
+//!
+//! Handbook: `docs/03-simulation-core.md` §5.
+
 mod basins;
 
 use std::cmp::{Ordering, Reverse};
@@ -5,22 +28,33 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use crate::mesh::Icosphere;
 
+/// Complete drainage graph for one bed state.
 #[derive(Debug)]
 pub struct Drainage {
-    /// Ocean cells and the closed world's terminal basin have no receiver.
+    /// Downstream cell; `None` for ocean cells and the closed world's terminal cell.
     pub receiver: Vec<Option<u32>>,
+    /// Bed after Priority-Flood filling, in metres; always `>=` the input bed.
     pub filled_m: Vec<f64>,
+    /// Every cell exactly once, upstream cells before their receivers.
     pub upstream_first: Vec<u32>,
+    /// Upstream land area including the cell itself, in m².
     pub land_area_m2: Vec<f64>,
+    /// Upstream land-cell count including the cell itself.
     pub upstream_land_cells: Vec<u32>,
+    /// Significant depressions with spill levels and outlets.
     pub basins: Vec<Basin>,
+    /// Lowest bed cell when there is no ocean; `None` when any ocean cell exists.
     pub closed_root: Option<u32>,
 }
 
+/// A depression large enough to be treated as a lake basin candidate.
 #[derive(Debug)]
 pub struct Basin {
+    /// Cells inside the depression.
     pub members: Vec<u32>,
+    /// Spill elevation in metres.
     pub spill_m: f64,
+    /// Cell at the spill outlet through which the basin drains.
     pub outlet: u32,
 }
 
@@ -53,7 +87,18 @@ impl PartialEq for Frontier {
 impl Eq for Frontier {}
 
 impl Drainage {
-    /// Priority-Flood routes depressions via their spillways, then follows the steepest filled slope.
+    /// Priority-Flood routes depressions via their spillways, then follows the
+    /// steepest filled slope.
+    ///
+    /// `bed_m` and `ocean` must be parallel to `mesh.cells()`. Returns `None` if
+    /// their lengths differ or any bed value is non-finite. The input arrays are
+    /// not modified.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the filled graph is cyclic and some cell never reaches the
+    /// topological order. That indicates an internal invariant violation rather
+    /// than bad input.
     pub fn build(mesh: &Icosphere, bed_m: &[f64], ocean: &[bool]) -> Option<Self> {
         let cells = mesh.cells();
         let count = cells.len();

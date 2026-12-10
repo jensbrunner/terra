@@ -10,6 +10,14 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo test --locked -p terra-core -p terra-landscape -p terra-cli
       - run: cargo clippy --locked -p terra-core -p terra-landscape -p terra-cli --all-targets -- -D warnings
+      - name: Check documentation
+        run: python3 scripts/check_docs.py --strict
+      - name: Test documentation checker
+        run: python3 scripts/test_check_docs.py
+      - name: Doc tests
+        run: cargo test --doc --locked -p terra-core -p terra-landscape
+      - name: Build documentation
+        run: cargo doc --locked -p terra-core -p terra-landscape --no-deps
 
   desktop-check:
     strategy:

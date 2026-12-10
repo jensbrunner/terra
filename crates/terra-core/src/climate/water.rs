@@ -1,3 +1,23 @@
+//! Per-cell surface water, lakes and routing.
+//!
+//! [`Store`] holds mm water equivalent; [`SurfaceWater`] adds basin lakes from
+//! the drainage graph and routes water downstream in `upstream_first` order. A
+//! lake's volume maps to a level through its bed hypsometric curve, capped at the
+//! basin spill; only water above capacity leaves at the outlet.
+//!
+//! [`SurfaceWater::advance`] applies rain/snow/melt over `seconds`, infiltrates,
+//! fills soil/groundwater/channel buckets, evaporates, then routes groundwater
+//! (60-day), channel (0.5-day) and lakes. Soil capacity is 175–250 mm depending
+//! on infiltration (`250 × (0.6 + 0.4 × infiltration)`); field capacity is 48 %
+//! of that. Grounded ice grows from snow above 1,400 mm and relaxes over 8,000
+//! years.
+//!
+//! [`SurfaceWater::retained_m3`] and the climate snapshot are the water
+//! conservation bookkeeping; drainage and overflow move water downstream rather
+//! than deleting it.
+//!
+//! Handbook: `docs/03-simulation-core.md` §6.
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -9,39 +29,64 @@ const GROUND_TAU: f64 = 60.0 * DAY_SECONDS;
 const CHANNEL_TAU: f64 = 0.5 * DAY_SECONDS;
 const SOIL_TAU: f64 = 5.0 * DAY_SECONDS;
 
+/// Per-cell water stores, all in mm water equivalent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Store {
+    /// Plant-available soil water.
     pub soil_mm: f64,
+    /// Seasonal snow on land.
     pub snow_mm: f64,
+    /// Slow groundwater reservoir.
     pub groundwater_mm: f64,
+    /// Fast channel storage.
     pub channel_mm: f64,
+    /// Deep recharge waiting to enter groundwater.
     pub recharge_mm: f64,
+    /// Local runoff produced during the last advance.
     pub runoff_mm: f64,
+    /// Routed river discharge, m³/s (not mm).
     pub discharge_m3_s: f64,
+    /// Rain applied during the last advance.
     pub precipitation_mm: f64,
+    /// Evaporation removed during the last advance.
     pub evaporation_mm: f64,
+    /// Drainage sent downstream during the last advance.
     pub drainage_mm: f64,
+    /// Overflow sent downstream during the last advance.
     pub overflow_mm: f64,
 }
 
+/// Complete mutable surface-water state, serialized in checkpoints.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct WaterState {
+    /// One store per physical cell.
     pub stores: Vec<Store>,
+    /// Volume in each basin lake, m³, indexed by `Drainage::basins` order.
     pub lake_m3: Vec<f64>,
 }
 
+/// One basin lake with its bed hypsometric curve and spill level.
 struct Lake {
+    /// Physical cell IDs in the basin.
     members: Vec<u32>,
+    /// Sorted bed elevations of members, metres.
     bed_m: Vec<f64>,
+    /// Cumulative elevation × area curve, m³.
     elevation_area: Vec<f64>,
+    /// Cumulative flooded area at each sorted level, m².
     area: Vec<f64>,
+    /// Volume threshold needed to reach each sorted level, m³.
     threshold_m3: Vec<f64>,
+    /// Spill elevation, metres.
     spill_m: f64,
+    /// Volume at the spill level, m³.
     capacity_m3: f64,
+    /// Outlet cell where overflow leaves the basin.
     outlet: usize,
 }
 
 impl Lake {
+    /// Water level in metres for a stored volume, capped at the spill.
     fn level(&self, volume_m3: f64) -> f64 {
         if volume_m3 <= 0.0 {
             return self.bed_m[0];
@@ -54,9 +99,13 @@ impl Lake {
     }
 }
 
+/// Water stores, basin lakes and routing for the current bed.
 pub(super) struct SurfaceWater {
+    /// Mutable stores and lake volumes.
     pub state: WaterState,
+    /// Bed heights this water state was built for, metres relative to datum.
     bed_m: Arc<[f64]>,
+    /// Drainage graph that defines receivers, basins and outlets.
     pub drainage: Arc<Drainage>,
     lakes: Vec<Lake>,
     lake_id: Vec<Option<usize>>,
@@ -66,11 +115,14 @@ pub(super) struct SurfaceWater {
     soil_capacity_mm: Vec<f64>,
     incoming_mm: Vec<f64>,
     lake_incoming_m3: Vec<f64>,
+    /// Snow converted to grounded ice during the last advance, mm.
     pub ice_deposit_mm: Vec<f64>,
+    /// Melt capacity left after melting snow, available to grounded ice, mm.
     pub excess_melt_mm: Vec<f64>,
 }
 
 impl SurfaceWater {
+    /// Build stores and lakes from `bed_m`, using the shared drainage graph.
     pub fn new(grid: &Grid, bed_m: Arc<[f64]>) -> Self {
         let count = bed_m.len();
         let ocean: Vec<_> = bed_m.iter().map(|h| *h < 0.0).collect();
@@ -152,6 +204,9 @@ impl SurfaceWater {
         water
     }
 
+    /// Water retained by lakes and land stores, in m³.
+    ///
+    /// Excludes grounded ice and vapour, which the climate layer adds.
     pub fn retained_m3(&self, grid: &Grid) -> f64 {
         self.state.lake_m3.iter().sum::<f64>()
             + self
@@ -172,11 +227,18 @@ impl SurfaceWater {
                 .sum::<f64>()
     }
 
+    /// Replace the mutable state and recompute lake levels.
     pub fn restore(&mut self, state: &WaterState) {
         self.state.clone_from(state);
         self.refresh_lakes();
     }
 
+    /// Carry water stores across a bed change into a freshly built surface.
+    ///
+    /// Soil is capped at the new capacity, snow/groundwater/runoff carry over on
+    /// cells that stay land, and channel water becomes runoff if the cell is now
+    /// in a lake. Previous lake volumes are re-routed onto land members or the old
+    /// outlet rather than silently dropped.
     pub fn remap(&mut self, grid: &Grid, previous: &Self) {
         for (i, new) in self.state.stores.iter_mut().enumerate() {
             let old = &previous.state.stores[i];
@@ -215,6 +277,12 @@ impl SurfaceWater {
         }
     }
 
+    /// Apply one forcing interval to stores, ice and routing.
+    ///
+    /// Land cells partition rain into snow and liquid water, melt snow/ice, then
+    /// infiltrate into soil, groundwater and channel buckets; lake cells add to
+    /// lake volume and evaporate from the lake surface. Ocean cells only record
+    /// precipitation. Routing then moves water downstream, so mass is conserved.
     pub fn advance(&mut self, grid: &Grid, input: WaterForcing, ice: &mut [f64]) {
         let days = input.seconds / DAY_SECONDS;
         let drainage_decay = (-input.seconds / SOIL_TAU).exp();
@@ -346,14 +414,17 @@ impl SurfaceWater {
         self.refresh_lakes();
     }
 
+    /// Rooting potential in `[0.75, 1]`, higher on gentle, infiltrating ground.
     pub fn rooting(&self, i: usize) -> f64 {
         0.75 + 0.25 * self.infiltration[i]
     }
 
+    /// Lake depth at `i` in metres, or zero outside a lake.
     pub fn lake_depth_m(&self, i: usize) -> f64 {
         self.lake_id[i].map_or(0.0, |id| (self.level_m[id] - self.bed_m[i]).max(0.0))
     }
 
+    /// Recompute each lake level and mark member cells below it as wet.
     fn refresh_lakes(&mut self) {
         for (id, lake) in self.lakes.iter().enumerate() {
             let level = lake.level(self.state.lake_m3[id]);
@@ -365,11 +436,17 @@ impl SurfaceWater {
     }
 }
 
+/// One water forcing interval applied by [`SurfaceWater::advance`].
 pub(super) struct WaterForcing<'a> {
+    /// Rain over the interval, mm.
     pub rain_mm: &'a [f64],
+    /// Potential evaporation demand over the interval, mm.
     pub evaporation_mm: &'a [f64],
+    /// Temperature over the interval, °C.
     pub temperature_c: &'a [f64],
+    /// Interval length, seconds.
     pub seconds: f64,
+    /// Length of the rain window inside the interval, seconds.
     pub rain_seconds: f64,
 }
 
@@ -383,6 +460,12 @@ struct BucketInput {
     drainage_decay: f64,
 }
 
+/// Evolve the soil bucket for one interval, producing drainage and overflow.
+///
+/// Water first fills soil to field capacity (48 % of capacity) without draining;
+/// beyond that it drains with the 5-day soil timescale and spills any excess.
+/// The piecewise solution keeps the store continuous when the interval crosses
+/// field capacity.
 fn evolve_bucket(s: &mut Store, input: BucketInput) {
     let BucketInput {
         infiltrated,

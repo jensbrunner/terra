@@ -1,3 +1,19 @@
+//! Seasonal heat balance with a geometric multigrid preconditioner.
+//!
+//! Each cell's annual cycle is three harmonics: mean, cosine and sine
+//! (`Harmonic`). The implicit operator couples diffusion between cells with a
+//! storage term; [`Heat::solve`] assembles insolation, albedo and CO₂ forcing,
+//! then solves all four seasons. `solar` is W/m² per cell per season from a
+//! 1361 W/m² constant with daily-mean geometry and ±23.44° obliquity.
+//!
+//! Heat capacity is 1.4e7 J/m²/K on land and 1.46e8 over water; ocean heat
+//! exchange is gated by sill depth. Longwave loss is 205 W/m² and CO₂ forcing is
+//! `5.35 × ln(ppm / 280)`. The solver tolerates 0.025 W/m² and asserts that
+//! residual if it fails to converge. Coarsening halves the icosphere frequency
+//! and stops at frequency 2.
+//!
+//! Handbook: `docs/03-simulation-core.md` §6.
+
 use std::f64::consts::{PI, TAU};
 
 use crate::mesh::Icosphere;
@@ -6,6 +22,7 @@ use super::{Grid, SEASON_SECONDS, SEASONS, SeasonBoundary, YEAR_SECONDS, solar_s
 
 const DAMPING: f64 = 2.1;
 const TOLERANCE: f64 = 0.025;
+/// Mean, cosine and sine coefficients of one annual harmonic.
 type Harmonic = [f64; 3];
 
 struct Operator {
@@ -250,17 +267,21 @@ impl Preconditioner {
     }
 }
 
+/// Seasonal heat solver and its reusable multigrid state.
 pub(super) struct Heat {
     operator: Operator,
     preconditioner: Preconditioner,
+    /// Daily-mean insolation in W/m² per cell per season.
     pub solar: Vec<[f64; SEASONS]>,
     rhs: Vec<Harmonic>,
     solution: Vec<Harmonic>,
     workspace: [Vec<Harmonic>; 7],
+    /// Last solved energy-balance residual in W/m².
     pub residual: f64,
 }
 
 impl Heat {
+    /// Build the operator, multigrid hierarchy and per-cell seasonal insolation.
     pub fn new(grid: &Grid) -> Self {
         let count = grid.area.len();
         let op = Operator::new(grid.neighbor.clone(), (0..=count).map(|i| i * 3).collect());
@@ -292,6 +313,17 @@ impl Heat {
         }
     }
 
+    /// Solve the seasonal heat balance and write temperatures in °C.
+    ///
+    /// `bed_m` is negative over ocean; `elevation_m` includes lakes and grounded
+    /// ice; `boundary` supplies per-season albedo, evaporation and lake depth.
+    /// The result adds a `-0.006 °C/m` lapse correction. The number of solver
+    /// iterations scales with grid frequency (`10 + 5 × frequency`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the energy-balance residual does not fall to the 0.025 W/m²
+    /// tolerance after the retry cycles.
     pub fn solve(
         &mut self,
         grid: &Grid,

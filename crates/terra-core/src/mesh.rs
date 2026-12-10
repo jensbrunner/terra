@@ -1,3 +1,24 @@
+//! Icosphere topology and the cell-addressing contract.
+//!
+//! [`Icosphere::new`] subdivides each of the 20 icosahedron faces into
+//! `frequency²` triangles: `20 × frequency²` cells and `10 × frequency² + 2`
+//! vertices. Cell and vertex order intentionally matches the archived Kotlin
+//! generator so legacy fixture CSVs compare cell-for-cell; do not renumber them.
+//!
+//! Each [`Cell`] stores three corner vertex IDs in outward winding, a normalized
+//! centre direction, spherical area, and a neighbour list. The first three
+//! neighbours are edge neighbours in the same winding order as the corners; any
+//! further entries are cells that share a corner but no edge. Directions are
+//! unit `DVec3` values in the planet-fixed right-handed frame with north on +Z;
+//! lengths and areas use [`PLANET_RADIUS_M`].
+//!
+//! [`Icosphere::locate`] returns the containing cell and barycentric corner
+//! weights. [`Icosphere::interpolate`] and [`Icosphere::visit_interpolation`]
+//! are the single interpolation rule shared by climate, terrain and landscape
+//! sampling, so changing either silently changes worlds.
+//!
+//! Handbook: `docs/03-simulation-core.md` §2.
+
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -6,26 +27,33 @@ use glam::DVec3;
 
 use crate::PLANET_RADIUS_M;
 
+/// Default physical grid frequency: 24,500 cells.
 pub const DEFAULT_FREQUENCY: u32 = 35;
+/// Highest accepted frequency; [`Icosphere::new`] rejects larger grids.
 pub const MAX_FREQUENCY: u32 = 128;
 const FACE_COUNT: usize = 20;
 const FACE_LOOKUP_SIZE: usize = 20;
 
+/// One spherical triangle of the physical mesh.
 #[derive(Debug)]
 pub struct Cell {
-    /// Outward winding in the planet-fixed right-handed frame, north on +Z.
+    /// Vertex IDs in outward winding; edge `i` joins corner `i` to `(i + 1) % 3`.
     pub corners: [u32; 3],
+    /// Normalized cell-centre direction in the planet-fixed frame.
     pub center: DVec3,
+    /// Spherical-excess area in m² at [`PLANET_RADIUS_M`].
     pub area_m2: f64,
-    /// Edge neighbors in winding order, then additional vertex neighbors.
+    /// Edge neighbours in winding order, then additional vertex neighbours.
     neighbors: Box<[u32]>,
 }
 
 impl Cell {
+    /// The three edge-adjacent cells, in the same winding order as `corners`.
     pub fn edge_neighbors(&self) -> &[u32] {
         &self.neighbors[..3]
     }
 
+    /// All adjacent cells: three edge neighbours followed by vertex-only ones.
     pub fn neighbors(&self) -> &[u32] {
         &self.neighbors
     }
@@ -131,6 +159,9 @@ fn lookup_slot(p: DVec3) -> usize {
 }
 
 /// Frequency subdivision of an icosahedron, using the legacy cell and vertex order.
+///
+/// Build with [`Icosphere::new`]. The mesh is immutable; all simulation state is
+/// stored in per-cell vectors indexed by cell ID.
 #[derive(Debug)]
 pub struct Icosphere {
     frequency: u32,
@@ -140,6 +171,21 @@ pub struct Icosphere {
 }
 
 impl Icosphere {
+    /// Build a mesh at `frequency`, or `None` if it is outside `1..=MAX_FREQUENCY`.
+    ///
+    /// Cell IDs run `0..20 × frequency²` in legacy face, row, column order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terra_core::mesh::Icosphere;
+    ///
+    /// let mesh = Icosphere::new(2).unwrap();
+    /// assert_eq!(mesh.cells().len(), 80);
+    /// assert_eq!(mesh.vertices().len(), 42);
+    /// assert!(Icosphere::new(0).is_none());
+    /// assert!(Icosphere::new(terra_core::mesh::MAX_FREQUENCY + 1).is_none());
+    /// ```
     pub fn new(frequency: u32) -> Option<Self> {
         if !(1..=MAX_FREQUENCY).contains(&frequency) {
             return None;
@@ -254,29 +300,44 @@ impl Icosphere {
         })
     }
 
+    /// All cells in physical cell order.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
 
+    /// All shared vertices as unit directions.
     pub fn vertices(&self) -> &[DVec3] {
         &self.vertices
     }
 
+    /// The subdivision frequency this mesh was built with.
     pub fn frequency(&self) -> u32 {
         self.frequency
     }
 
+    /// Geological step length for this grid, in years.
+    ///
+    /// `min(500_000, 25_000_000 / round(sqrt(cells / 6)))`. At the default
+    /// frequency 35 this is 390,625 years; smaller grids use coarser steps, so a
+    /// step is not a fixed million years.
     pub fn geological_step_years(&self) -> u64 {
         (25_000_000 / (self.cells.len() as f64 / 6.0).sqrt().round() as u64).min(500_000)
     }
 
+    /// Great-circle distance between two cell centres, in metres.
     pub fn distance_m(&self, first: usize, second: usize) -> f64 {
         let a = self.cells[first].center;
         let b = self.cells[second].center;
         a.cross(b).length().atan2(a.dot(b)) * PLANET_RADIUS_M
     }
 
-    /// Find the containing triangle. The direction may be any nonzero finite vector.
+    /// Find the containing triangle and its barycentric corner weights.
+    ///
+    /// The direction may be any finite nonzero vector; it is scaled internally,
+    /// so its length does not matter. Returns `(cell_id, [w0, w1, w2])` where the
+    /// weights correspond to `cells[cell_id].corners` and sum to 1. Face ties on
+    /// the icosahedron are canonicalized. Returns `None` for a zero or
+    /// non-finite direction.
     pub fn locate(&self, direction: DVec3) -> Option<(usize, [f64; 3])> {
         if direction == DVec3::ZERO || !direction.is_finite() {
             return None;
@@ -307,7 +368,12 @@ impl Icosphere {
         Some((id, barycentric))
     }
 
-    /// Sample an intensive cell field through cell centers and shared corner averages.
+    /// Sample an intensive (per-cell) field at `direction`.
+    ///
+    /// Blends the containing cell centre with shared corner averages, making the
+    /// result continuous across cell edges. This is the interpolation rule used
+    /// by climate, macro terrain, ice, picking and collision; do not introduce a
+    /// second one. Returns `None` only for an invalid direction.
     pub fn interpolate(&self, direction: DVec3, cell_value: impl Fn(usize) -> f64) -> Option<f64> {
         let mut value = 0.0;
         self.visit_samples(direction, |i, weight| value += cell_value(i) * weight)?;
@@ -317,8 +383,21 @@ impl Icosphere {
     pub(crate) fn visit_samples(
         &self,
         direction: DVec3,
-        mut visit: impl FnMut(usize, f64),
+        visit: impl FnMut(usize, f64),
     ) -> Option<()> {
+        self.visit_interpolation(direction, visit).map(|_| ())
+    }
+
+    /// Visit the shared scalar interpolation weights and return the containing cell.
+    ///
+    /// Calls `visit(cell, weight)` for each contributing cell; weights are
+    /// non-negative and sum to 1. [`Icosphere::interpolate`] is implemented on
+    /// top of this, so both entry points must stay consistent.
+    pub fn visit_interpolation(
+        &self,
+        direction: DVec3,
+        mut visit: impl FnMut(usize, f64),
+    ) -> Option<usize> {
         let (id, weights) = self.locate(direction)?;
         let center = weights.into_iter().fold(f64::INFINITY, f64::min).max(0.0);
         visit(id, 3.0 * center);
@@ -332,7 +411,7 @@ impl Icosphere {
                 }
             }
         }
-        Some(())
+        Some(id)
     }
 }
 
@@ -341,6 +420,7 @@ fn edge_key(a: usize, b: usize, weight_of_b: usize, n: usize) -> usize {
     12 + (a.min(b) * 12 + a.max(b)) * (n + 1) + weight_of_higher
 }
 
+/// Total surface area of the planet sphere, in m².
 pub const SURFACE_AREA_M2: f64 = 4.0 * PI * PLANET_RADIUS_M * PLANET_RADIUS_M;
 
 #[cfg(test)]

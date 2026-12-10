@@ -1,22 +1,44 @@
+//! Derived finite-volume grid for climate transport.
+//!
+//! [`Grid`] adds to the physical mesh the cell area, a local east/north tangent
+//! frame, three edge neighbours and an edge conductance (edge length / centre
+//! distance, dimensionless). [`Grid::gradient`] is a least-squares tangential
+//! gradient over the three edge neighbours, in field units per metre along
+//! east/north. Areas are m² and positions are unit directions.
+//!
+//! This is the climate grid, not cube-sphere addressing; it has one entry per
+//! physical [`crate::mesh::Icosphere`] cell.
+
 use std::sync::Arc;
 
 use glam::DVec3;
 
 use crate::{PLANET_RADIUS_M, mesh::Icosphere};
 
+/// One entry per physical cell: geometry, neighbours and edge conductance.
 pub(super) struct Grid {
+    /// Physical mesh this grid was built from.
     pub mesh: Arc<Icosphere>,
+    /// Cell area in m², in physical cell order.
     pub area: Vec<f64>,
+    /// Unit cell-centre directions.
     pub position: Vec<DVec3>,
+    /// Unit east tangent at each cell (`Z × p`, or `+Y` at the poles).
     pub east: Vec<DVec3>,
+    /// Unit north tangent at each cell (`p × east`).
     pub north: Vec<DVec3>,
+    /// Three edge neighbours per cell, flattened as `3 * cell + edge`.
     pub neighbor: Vec<usize>,
+    /// Edge length / centre distance, flattened like `neighbor`.
     pub conductance: Vec<f64>,
+    /// Least-squares east-gradient coefficients, flattened like `neighbor`.
     gradient_east: Vec<f64>,
+    /// Least-squares north-gradient coefficients, flattened like `neighbor`.
     gradient_north: Vec<f64>,
 }
 
 impl Grid {
+    /// Build the grid and precompute edge geometry from a valid mesh.
     pub fn new(mesh: Arc<Icosphere>) -> Self {
         let count = mesh.cells().len();
         let position: Vec<_> = mesh.cells().iter().map(|cell| cell.center).collect();
@@ -78,6 +100,10 @@ impl Grid {
         grid
     }
 
+    /// Least-squares east/north gradient of a per-cell field at `tile`.
+    ///
+    /// Returns `(d/d_east, d/d_north)` in field units per metre. The stencil uses
+    /// only the three edge neighbours, matching the diffusion operator.
     pub fn gradient(&self, field: &[f64], tile: usize) -> (f64, f64) {
         let (mut east, mut north) = (0.0, 0.0);
         for i in 3 * tile..3 * tile + 3 {

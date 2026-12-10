@@ -1,3 +1,13 @@
+//! Basin discovery for [`super::build`]: saddle scan, catchment assignment and
+//! significant-basin selection over an already filled surface.
+//!
+//! A closed depression becomes a basin only when it spans at least
+//! `MIN_BASIN_CELLS` cells and is at least `MIN_DEPTH_M` below its spill saddle.
+//! Saddles are ordered deterministically and catchments are merged with a
+//! union-find, so receiver reassignment does not depend on hash or traversal
+//! order — the hydrology and legacy-fixture tests depend on that. Private to
+//! `hydrology`; the public contract lives on the parent module.
+
 use std::{cmp::Ordering, collections::VecDeque};
 
 use crate::mesh::Icosphere;

@@ -1,3 +1,35 @@
+//! Coarse energy-and-water climate on the physical mesh.
+//!
+//! The model resolves four seasons of 15 weather intervals each (60 per year):
+//! `WEATHER_MILLIS = MILLIS_PER_YEAR / 60`, and a season is a quarter year. It is
+//! not a general circulation model; it solves seasonal heat diffusion and
+//! moisture transport on the icosphere, then stores per-cell water, snow, ice,
+//! vegetation and carbon.
+//!
+//! [`Climate::advance_to`] has two fidelities:
+//!
+//! - [`Fidelity::Representative`] saves the water state at the start of a
+//!   season, runs whole seasons only when the sampled season changes, and keeps
+//!   long advances cheap.
+//! - [`Fidelity::Weather`] clears that snapshot and steps every weather interval,
+//!   updating stores and plant growth; every 20 years it re-settles the seasonal
+//!   boundary while preserving the live surface.
+//!
+//! `settle` is the fixed-point loop coupling albedo, evaporation, lake depth,
+//! vegetation and the heat solve (at most 6 initial / 4 later passes; it stops
+//! early when residual `< 1.5 mm` and albedo change `< 0.003`).
+//! [`Climate::evolve_slow`] handles ice (8,000-year response, 2.7 km cap and a
+//! 40 % water cap), chemical weathering and CO₂ (`280 / weatherability`, clamp
+//! `[0.07, 12]`). Vegetation grows trees over 25 years and retreats over 5;
+//! grass responds in about 3 years.
+//!
+//! [`ClimateCell`] values are annual means (temperature, precipitation, runoff)
+//! or instantaneous/representative values (weather, stores, ice, cover). The
+//! landscape and UI consume this snapshot; see `docs/03-simulation-core.md` §6.
+//!
+//! Determinism: the only procedural input is the seeded synoptic anomaly field
+//! built from `value_noise`; weather ordering and solver iteration are fixed.
+
 mod air;
 mod grid;
 mod heat;
@@ -70,35 +102,68 @@ struct RepresentativeWater {
     water: WaterState,
 }
 
+/// Per-cell climate snapshot consumed by the landscape and UI.
+///
+/// Fields are either annual means or instantaneous/representative values; the
+/// distinction is documented per field. Units are °C, mm, m, m/s, hPa and m³/s.
 #[derive(Clone, Copy, Debug)]
 pub struct ClimateCell {
+    /// Annual mean 2 m temperature, °C (mean of four seasons).
     pub annual_temperature_c: f64,
+    /// Annual precipitation, mm water equivalent (sum of four seasons).
     pub annual_precipitation_mm: f64,
+    /// Annual runoff, mm/year (drainage plus lake overflow, accumulated by `settle`).
     pub annual_runoff_mm: f64,
+    /// Instantaneous or representative temperature, °C.
     pub temperature_c: f64,
+    /// Instantaneous rain rate, mm/hour; non-zero only inside the rain window.
     pub precipitation_mm_per_hour: f64,
+    /// Relative humidity in `[0, 1]`, derived from vapour and saturation.
     pub relative_humidity: f64,
+    /// Diagnostic cloud cover in `[0, 1]`.
     pub cloud_fraction: f64,
+    /// Eastward wind component, m/s along the local east tangent.
     pub east_m_s: f64,
+    /// Northward wind component, m/s along the local north tangent.
     pub north_m_s: f64,
+    /// Surface pressure, hPa (seasonal plus weather offset).
     pub pressure_hpa: f64,
+    /// Plant-available soil water, mm.
     pub soil_water_mm: f64,
+    /// Seasonal snow on land, mm water equivalent.
     pub snow_mm: f64,
+    /// Grounded ice thickness, metres (stored mm / 900).
     pub grounded_ice_m: f64,
+    /// Sea-ice cover fraction in `[0, 1]` over ocean; zero on land.
     pub sea_ice_fraction: f64,
+    /// Physical tree cover fraction in `[0, 1]`.
     pub tree_fraction: f64,
+    /// Physical grass cover fraction in `[0, 1]`.
     pub grass_fraction: f64,
+    /// Lake depth at this cell, metres; zero outside lakes.
     pub lake_depth_m: f64,
+    /// Routed river discharge, m³/s.
     pub river_discharge_m3_s: f64,
 }
 
+/// Time resolution for `Climate::advance_to`.
+///
+/// Fidelity changes how often weather is sampled, not the physical state model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fidelity {
+    /// Step every weather interval and snapshot instantaneous weather.
     #[default]
     Weather,
+    /// Run seasonal means from the season-start water state; cheaper, but
+    /// snapshots represent the season rather than a specific weather interval.
     Representative,
 }
 
+/// Private climate state owned by [`crate::simulation::Simulation`].
+///
+/// Holds the atmosphere, surface water, seasonal boundary, vegetation and carbon
+/// state. Construct with [`Climate::new`], restore from a checkpoint, or advance
+/// through [`Climate::advance_to`].
 pub(crate) struct Climate {
     grid: Grid,
     atmosphere: Atmosphere,
@@ -126,6 +191,8 @@ pub(crate) struct Climate {
 }
 
 impl Climate {
+    /// Build climate on `mesh` and `bed`, settling 28 years of vegetation and
+    /// seeding the seasonal weather state. Carbon starts at 280 ppm.
     pub fn new(mesh: Arc<Icosphere>, bed: Arc<[f64]>, seed: i32) -> Self {
         let grid = Grid::new(mesh);
         let count = bed.len();
@@ -159,6 +226,11 @@ impl Climate {
         climate
     }
 
+    /// Water retained outside the liquid ocean, in m³.
+    ///
+    /// Includes lake volume, soil/snow/groundwater/channel/recharge/runoff
+    /// stores, grounded ice, vapour and the evaporation buffer. The simulation
+    /// subtracts this from total water to get the ocean volume.
     pub fn retained_water_m3(&self) -> f64 {
         self.surface.retained_m3(&self.grid)
             + self
@@ -172,10 +244,12 @@ impl Climate {
                 .sum::<f64>()
     }
 
+    /// Drainage graph for the current bed, shared with the landscape.
     pub fn drainage(&self) -> Arc<Drainage> {
         Arc::clone(&self.surface.drainage)
     }
 
+    /// Per-cell runoff from the last settle, mm/year.
     pub fn runoff(&self) -> &[f64] {
         &self.runoff
     }
@@ -196,7 +270,13 @@ impl Climate {
         );
     }
 
-    /// Choose the fidelity explicitly. Time boundaries have integer weather and seasonal intervals.
+    /// Advance climate to `target` at the requested fidelity.
+    ///
+    /// `Representative` re-runs whole seasons from the season-start water state
+    /// whenever the sampled season changes; `Weather` steps every weather
+    /// interval, evolves vegetation each simulated year and re-settles the
+    /// seasonal boundary every 20 years without discarding the live surface.
+    /// Time boundaries are integer weather and seasonal intervals.
     pub fn advance_to(&mut self, target: PlanetTime, fidelity: Fidelity) {
         let end = interval(target);
         match fidelity {
@@ -302,6 +382,12 @@ impl Climate {
         self.ordinary_years += 1.0 / f64::from(STEPS_PER_YEAR);
     }
 
+    /// Apply slow climate processes over one geological step.
+    ///
+    /// Grounded ice relaxes toward `ice_balance × 8,000 years` with an 8,000-year
+    /// response and a 2.7 km cap, then total grounded ice is capped at 40 % of
+    /// `water_m3`. Chemical weathering drives CO₂ toward `280 / weatherability`
+    /// (clamped to `[0.07, 12]`) with a `years × weatherability / 3 Myr` response.
     pub fn evolve_slow(&mut self, years: f64, water_m3: f64) {
         let remaining = (years - self.ordinary_years).max(0.0);
         self.ordinary_years = 0.0;
@@ -340,6 +426,10 @@ impl Climate {
             (equilibrium - self.carbon_ppm) * -(-years * weatherability / 3e6).exp_m1();
     }
 
+    /// Remove grounded ice from cells that have become ocean.
+    ///
+    /// Returns `true` if any ice was removed; the caller then re-solves sea level
+    /// because calving returns that water to the ocean.
     pub fn calve_flooded_ice(&mut self, bed: &[f64]) -> bool {
         let mut calved = false;
         for (ice, &height) in self.ice.iter_mut().zip(bed) {
@@ -351,6 +441,12 @@ impl Climate {
         calved
     }
 
+    /// Adopt a new bed after a geological step.
+    ///
+    /// Rebuilds lakes and drainage, remaps water stores, clears land cover on
+    /// drowned cells and resets coastal boundary values, then settles and seeds
+    /// weather. Fidelity resets to `Representative` because the boundary cache
+    /// no longer matches the old geography.
     pub fn update_geography(&mut self, bed: Arc<[f64]>, time: PlanetTime, years: f64) {
         let mut surface = SurfaceWater::new(&self.grid, Arc::clone(&bed));
         surface.remap(&self.grid, &self.surface);
@@ -402,6 +498,13 @@ impl Climate {
         );
     }
 
+    /// Fixed-point settle of the seasonal boundary.
+    ///
+    /// Runs up to `limit` passes (6 initial, 4 later); each pass solves the
+    /// atmosphere, runs the four seasons, updates albedo/evaporation/lake depth
+    /// and optionally establishes vegetation. Stops early when the water residual
+    /// is below 1.5 mm and albedo change below 0.003. `reuse_thermal` skips the
+    /// expensive heat solve when only moisture is still adjusting.
     fn settle(&mut self, initial: bool, years_for_plants: f64) {
         let limit = if initial { 6 } else { 4 };
         let mut reuse_thermal = false;
@@ -509,6 +612,12 @@ impl Climate {
         }
     }
 
+    /// Update physical tree/grass cover from climate and rooting potential.
+    ///
+    /// Trees grow with a 25-year response and retreat with a 5-year response;
+    /// grass responds in about 3 years and is limited to the exposed non-tree
+    /// fraction. Warmth, winter minimum, root-zone wetness, lake/ice exposure and
+    /// soil/slope rooting all gate the target. Clears root supply/demand after use.
     fn evolve_vegetation(&mut self, years: f64) {
         let fast_forest = -(-years / 5.0).exp_m1();
         let slow_forest = -(-years / 25.0).exp_m1();
@@ -556,6 +665,12 @@ impl Climate {
         self.root_demand.fill(0.0);
     }
 
+    /// Build the per-cell snapshot for the current time and fidelity.
+    ///
+    /// Annual means come from the four solved seasons. In `Weather` mode the
+    /// current weather episode supplies instantaneous temperature, rain window
+    /// and pressure offset; in `Representative` mode seasonal values are used.
+    /// Takes `&mut self` because it may generate and cache a weather episode.
     pub fn snapshot(&mut self) -> Vec<ClimateCell> {
         let index = interval(self.time);
         let offset = (self.time.millis_of_year() % WEATHER_MILLIS) as f64 / 1000.0;
@@ -686,6 +801,7 @@ fn smoothstep(value: f64, low: f64, high: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Serialized climate state; field order and types are part of checkpoint v1.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ClimateCheckpoint {
     completed_steps: u128,
@@ -708,6 +824,7 @@ pub(crate) struct ClimateCheckpoint {
 }
 
 impl Climate {
+    /// Capture the complete mutable climate state for a checkpoint.
     pub fn checkpoint(&self) -> ClimateCheckpoint {
         ClimateCheckpoint {
             completed_steps: self.completed_steps,
@@ -730,6 +847,11 @@ impl Climate {
         }
     }
 
+    /// Restore a climate state and validate array lengths, finiteness and bounds.
+    ///
+    /// Returns `None` for non-finite fields, negative stores, invalid carbon,
+    /// inconsistent completed steps or mismatched water/lake state. The
+    /// atmosphere is re-solved before the restored climate is returned.
     pub fn restore(
         mesh: Arc<Icosphere>,
         bed: Arc<[f64]>,

@@ -1,3 +1,34 @@
+//! Plate tectonics, crust material and the sea-level datum.
+//!
+//! The globe's cells are only a view. Authoritative material lives in
+//! plate-local `Plate` arrays of `Column` values, and each world cell samples
+//! the strongest covering plate. This split lets plates rotate, overlap, rift
+//! and accrete without moving mass between cells by accident.
+//!
+//! [`Tectonics::step`] runs, in order:
+//!
+//! 1. increment the tick and `move_plates` (mantle forcing, memory, boundary
+//!    torque);
+//! 2. `project` and `consume_overlaps` (stronger crust takes over weak crust);
+//! 3. `fill_gaps` (new oceanic crust), prune empty plates, `refresh_view`;
+//! 4. `deform` (relief/root relaxation, arcs, sediment and crust spreading);
+//! 5. every ~8 Myr `accrete_fragments`, every ~4 Myr `try_rift`, then refresh;
+//! 6. every ~2 Myr return the erosion interval in years.
+//!
+//! `dt` is the mesh's geological step (0.390625 Myr at frequency 35), so the
+//! schedules are rounded tick counts, not exact million-year timers. Heights are
+//! metres and ages are Myr since world generation (negative means inherited
+//! before year zero). [`Tectonics::heights`] returns bed heights relative to the
+//! sea datum solved from the requested liquid-ocean volume; sea level is a
+//! derived datum, never stored as material.
+//!
+//! Conservation: `transfer` moves buoyant volume between columns and the
+//! reference test asserts total buoyant volume is unchanged by a step. Ownership
+//! ties are broken by plate ID; the plate/column layout and the `Random` draw
+//! order are legacy parity contracts.
+//!
+//! Handbook: `docs/03-simulation-core.md` §4.
+
 mod crust;
 mod processes;
 
@@ -17,24 +48,41 @@ use crate::{
 
 use crust::{Column, Plate, transfer};
 
+/// Relative motion across a plate boundary, classified by `contacts`.
+///
+/// Classification projects the relative angular velocity on the edge axis; the
+/// strongest incident boundary wins per cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Boundary {
+    /// Cell interior, or no relative motion beyond the threshold.
     #[default]
     Interior,
+    /// Plates separating; new crust fills the gap.
     Spreading,
+    /// At least one side oceanic; the weaker/colder plate sinks.
     Subduction,
+    /// Both sides continental and closing; crust resists.
     Collision,
+    /// Neither closing nor opening beyond the threshold.
     Transform,
 }
 
+/// Per-world-cell crust diagnostics for rendering and landscape conditioning.
 #[derive(Clone, Copy, Debug)]
 pub struct Geology {
+    /// Owning plate ID (stable within a world).
     pub plate_id: u32,
+    /// Strongest boundary type incident on this cell.
     pub boundary: Boundary,
+    /// Continental material fraction in `[0, 1]`.
     pub continental_fraction: f64,
+    /// Crust thickness in metres (buoyant material plus oceanic crust).
     pub thickness_m: f64,
+    /// Age in Myr of the relevant continental or oceanic material.
     pub crust_age_myr: f64,
+    /// Plate surface speed in cm/year.
     pub speed_cm_per_year: f64,
+    /// Motion bearing in degrees clockwise from north (`0` = north).
     pub heading_degrees: f64,
 }
 
@@ -61,7 +109,11 @@ struct Edge {
     width: f64,
 }
 
-/// Mutable plate-local material. The globe's cells only sample these stores.
+/// Mutable plate-local material and the derived per-cell view.
+///
+/// Construct with [`Tectonics::new`] or restore from a checkpoint. The mesh is
+/// shared with the simulation; plates own the columns, and `view` maps every
+/// world cell to a `(plate, local cell)` pair.
 pub struct Tectonics {
     mesh: Arc<Icosphere>,
     seed: i32,
@@ -86,6 +138,30 @@ pub struct Tectonics {
 }
 
 impl Tectonics {
+    /// Build the initial plate set from generated terrain.
+    ///
+    /// Chooses up to 11 well-separated nuclei and assigns every cell to the
+    /// nearest nucleus; the initial ocean volume is the volume below datum zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the terrain arrays do not match the mesh cell count.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terra_core::mesh::Icosphere;
+    /// use terra_core::tectonics::Tectonics;
+    /// use terra_core::terrain::{InitialTerrain, TerrainSettings};
+    ///
+    /// let mesh = Arc::new(Icosphere::new(1).unwrap());
+    /// let terrain =
+    ///     InitialTerrain::generate(&mesh, 31742, TerrainSettings::default()).unwrap();
+    /// let mut tectonics = Tectonics::new(mesh, 31742, terrain);
+    /// let ocean = tectonics.ocean_volume_m3();
+    /// assert_eq!(tectonics.heights(ocean).len(), 20);
+    /// ```
     pub fn new(mesh: Arc<Icosphere>, seed: i32, terrain: InitialTerrain) -> Self {
         let count = mesh.cells().len();
         assert_eq!(terrain.height_m.len(), count);
@@ -178,18 +254,22 @@ impl Tectonics {
         state
     }
 
+    /// Year of the next geological step: `(tick + 1) × step years`.
     pub fn next_step_year(&self) -> u64 {
         (self.tick + 1) * self.mesh.geological_step_years()
     }
 
+    /// Number of geological steps completed since world generation.
     pub fn tick(&self) -> u64 {
         self.tick
     }
 
+    /// Current sea datum as an absolute radius offset in metres.
     pub fn sea_level_m(&self) -> f64 {
         self.sea_level_m
     }
 
+    /// Liquid ocean volume used by the last sea-level solve, in m³.
     pub fn ocean_volume_m3(&self) -> f64 {
         self.ocean_volume_m3
     }
@@ -216,6 +296,14 @@ impl Tectonics {
     }
 
     /// Advance one tectonic step and return the scheduled erosion interval in years.
+    ///
+    /// The order is deliberate: motion, projection, overlap consumption and gap
+    /// filling settle ownership; `deform` then relaxes the resulting columns and
+    /// `contacts` (inside `refresh_view`) recomputes boundary effects. Accretion
+    /// and rifting run on rounded tick counts for roughly 8 and 4 Myr periods.
+    ///
+    /// Returns `Some(years)` on an erosion tick (roughly every 2 Myr), otherwise
+    /// `None`. The caller passes those years to [`Tectonics::erode`].
     pub fn step(&mut self) -> Option<u64> {
         self.tick += 1;
         self.move_plates();
@@ -294,6 +382,12 @@ impl Tectonics {
         }
     }
 
+    /// Blend inherited mantle forcing, plate memory and boundary torque.
+    ///
+    /// Forcing period is 230–630 Myr; inherited motion decays over 34 Myr;
+    /// boundary torque scales with plate area. The area-weighted world-frame
+    /// drift is removed, speed is capped at 0.014 rad/Myr, and the rotation is
+    /// advanced by `omega × dt`.
     fn move_plates(&mut self) {
         let myr = self.year_myr();
         let dt = self.dt_myr();
@@ -328,6 +422,11 @@ impl Tectonics {
         }
     }
 
+    /// Ownership score for a plate's column covering one world cell.
+    ///
+    /// `2 × continental_fraction + 2 if continental + 0.85 × (1 - ocean_age/180)
+    /// + 0.07 × ln(1 + normalized_area) + plate_id × 1e-7`. The plate-ID term only
+    /// breaks ties deterministically; higher scores win in `project`.
     fn strength(&self, index: usize, column: Column) -> f64 {
         let stats = &self.mechanics[index];
         2.0 * column.continental_fraction()
@@ -337,6 +436,13 @@ impl Tectonics {
             + f64::from(self.plates[index].id) * 1e-7
     }
 
+    /// Recompute world-cell ownership from the plate columns.
+    ///
+    /// For each plate, inverse-rotate every world cell into the plate frame,
+    /// sample that plate's column and keep the highest `strength`. Cells not
+    /// covered by any plate borrow a neighbouring display column by edge-first
+    /// BFS without creating material, so the visible world stays complete while
+    /// material remains plate-local.
     fn project(&mut self) {
         self.mechanics = self
             .plates
@@ -439,6 +545,11 @@ impl Tectonics {
     }
 
     /// Recompute the sea datum from the requested liquid ocean inventory.
+    ///
+    /// Clamps negative volumes to zero, solves the spherical-cap datum whose
+    /// capacity matches `ocean_volume_m3`, and returns bed heights in metres
+    /// relative to that datum. The simulation passes total water minus retained
+    /// lake, ice and vapour water so the liquid inventory is conserved.
     pub fn heights(&mut self, ocean_volume_m3: f64) -> Vec<f64> {
         self.ocean_volume_m3 = ocean_volume_m3.max(0.0);
         let mut bed_m = self.bed_elevations();
@@ -449,6 +560,10 @@ impl Tectonics {
         bed_m
     }
 
+    /// Per-world-cell crust diagnostics derived from the current view.
+    ///
+    /// Speed and heading come from the owning plate's angular velocity; crust
+    /// age uses continental or oceanic formation time depending on the column.
     pub fn geology(&self) -> Vec<Geology> {
         self.view
             .iter()
@@ -483,6 +598,10 @@ impl Tectonics {
             .collect()
     }
 
+    /// Total buoyant solid volume in m³.
+    ///
+    /// Transfers and erosion preserve this apart from area scaling; the
+    /// reference test checks it is unchanged across a step.
     pub fn buoyant_volume_m3(&self) -> f64 {
         self.plates
             .iter()
@@ -670,6 +789,7 @@ mod tests {
     }
 }
 
+/// Serialized plate state; field order and types are part of checkpoint v1.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct GeologyCheckpoint {
     plates: Vec<Plate>,
@@ -690,6 +810,12 @@ impl Tectonics {
         }
     }
 
+    /// Validate a serialized plate state and rebuild the derived view.
+    ///
+    /// Rejects empty/oversized plate sets, duplicate or invalid IDs, a tick that
+    /// disagrees with `years`, non-finite rotations/velocities/ages, non-normalized
+    /// rotations, bad column lengths, negative or non-finite masses. Returns
+    /// `None` on any violation.
     pub(crate) fn restore(
         mesh: Arc<Icosphere>,
         seed: i32,

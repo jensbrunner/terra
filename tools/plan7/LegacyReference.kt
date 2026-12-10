@@ -1,3 +1,26 @@
+/*
+ * Reference harness for the archived Kotlin physics.
+ *
+ * Compiled by tools/plan7/legacy-reference.sh against the legacy sources at
+ * commit f79fc431eeea7c4976345d6ce5ee6180095c79e2. It is not part of the Cargo
+ * workspace and must not be restructured or retuned.
+ *
+ * Modes:
+ * - `benchmark` — three 20–80 Myr trials at the default world; the 20 Myr
+ *   warm-up is untimed and each trial prints its Myr/s rate.
+ * - `export <directory>` — for (31742,1), (60821,2), (-17,8), (31742,35) and
+ *   (60821,35), writes one gzip CSV per sampled time plus a `.terra` checkpoint
+ *   when frequency <= 8. Frequencies 1, 2 and 35 sample year 0, one geological
+ *   quantum and five quanta; frequency 8 also samples 100 Myr and 1 Gyr.
+ *
+ * The CSV has two `#` metadata lines and the 29-column schema consumed by
+ * `terra-cli --reference` and documented in docs/07-data-formats.md §2. The six
+ * small fixtures in tests/fixtures/legacy/ are copies of selected exports;
+ * regenerating them needs a JDK/Kotlin toolchain and is outside normal
+ * verification.
+ *
+ * Commands, inputs and environment: docs/06-cli-and-tools.md §3–4.
+ */
 package terra.simulation
 
 import java.nio.file.Files

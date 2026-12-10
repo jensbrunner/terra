@@ -1,3 +1,20 @@
+//! Seasonal atmosphere diagnosis and moisture transport.
+//!
+//! For each season [`Atmosphere::solve`] derives pressure from temperature,
+//! latitude and elevation; a Hadley-like meridional circulation, mid-latitude
+//! westerlies and polar easterlies; Coriolis deflection and surface drag; and
+//! pressure-gradient winds. It then diagnoses convergence, storm-track and
+//! orographic lift, converts lift/convergence into condensation, and transports
+//! vapour along the wind. Precipitation is scaled so evaporated water equals
+//! rainfall (mass conservation), with a fixed grid-relative anomaly field adding
+//! synoptic variation in [`Atmosphere::weather`].
+//!
+//! Weather mode blends adjacent seasons and adds a moving 96-step anomaly
+//! rotation; rain falls in a `0.38`-interval window. Units are °C, mm per
+//! season or interval, m/s and hPa.
+//!
+//! Handbook: `docs/03-simulation-core.md` §6.
+
 use std::f64::consts::TAU;
 
 use glam::DQuat;
@@ -11,35 +28,53 @@ use super::{
 
 const TRANSPORT_SECONDS: f64 = WEATHER_SECONDS / 6.0;
 
+/// Diagnosed seasonal atmosphere for one season.
 #[derive(Clone, Debug)]
 pub(super) struct Season {
+    /// Seasonal mean temperature, °C.
     pub temperature_c: Vec<f64>,
+    /// Precipitation accumulated over the season, mm.
     pub precipitation_mm: Vec<f64>,
+    /// Potential evaporation over the season, mm.
     pub potential_mm: Vec<f64>,
+    /// Precipitable vapour, mm water equivalent.
     pub vapor_mm: Vec<f64>,
+    /// Eastward wind component, m/s.
     pub east: Vec<f64>,
+    /// Northward wind component, m/s.
     pub north: Vec<f64>,
+    /// Surface pressure, hPa.
     pub pressure_hpa: Vec<f64>,
+    /// Fraction of advected vapour condensed per transport step.
     condensation: Vec<f64>,
     transport: Transport,
 }
 
+/// Heat solve, diagnosed seasons and synoptic anomaly field.
 pub(super) struct Atmosphere {
     heat: Heat,
+    /// Four diagnosed seasons, in calendar order.
     pub seasons: [Season; SEASONS],
+    /// Land elevation including lakes and grounded ice, metres.
     pub elevation_m: Vec<f64>,
     smooth_elevation: Vec<f64>,
     anomaly: Vec<f64>,
 }
 
+/// Surface inputs for the atmosphere solve.
 pub(super) struct Surface<'a> {
+    /// Bed height in metres relative to sea datum; negative is ocean.
     pub bed: &'a [f64],
+    /// Grounded ice storage in mm.
     pub ice: &'a [f64],
+    /// Tree cover fraction in `[0, 1]`.
     pub trees: &'a [f64],
+    /// Grass cover fraction in `[0, 1]`.
     pub grass: &'a [f64],
 }
 
 impl Atmosphere {
+    /// Build the heat solver and a deterministic synoptic anomaly field from `seed`.
     pub fn new(grid: &Grid, seed: i32) -> Self {
         let count = grid.area.len();
         let anomaly = grid
@@ -72,6 +107,12 @@ impl Atmosphere {
         }
     }
 
+    /// Solve heat and diagnose the four seasons.
+    ///
+    /// `reuse_thermal` skips the heat solve and reuses temperatures when only
+    /// moisture/albedo changed. Seasons run in parallel when the grid has at
+    /// least 10,000 cells; each season owns its buffers, so the result is
+    /// independent of scheduling.
     pub fn solve(
         &mut self,
         grid: &Grid,
@@ -183,6 +224,12 @@ impl Atmosphere {
         }
     }
 
+    /// Build one weather episode for a weather-interval index.
+    ///
+    /// Blends the two enclosing seasonal temperatures, adds a moving synoptic
+    /// anomaly field from the seeded noise, and runs a short moisture-transport
+    /// spin-up starting from `vapor_mm` and land evaporation. `interval` is the
+    /// count of elapsed weather intervals since year zero.
     pub fn weather(
         &mut self,
         grid: &Grid,
@@ -298,14 +345,21 @@ impl Season {
     }
 }
 
+/// One weather interval's instantaneous state.
 pub(super) struct Weather {
+    /// Instantaneous temperature, °C.
     pub temperature_c: Vec<f64>,
+    /// Rain start offset inside the interval, seconds.
     pub start_seconds: Vec<f64>,
+    /// Rain total for this interval, mm.
     pub rain_mm: Vec<f64>,
+    /// Advected vapour at the end of the interval, mm.
     pub vapor_mm: Vec<f64>,
+    /// Synoptic pressure offset, hPa.
     pub pressure_offset: Vec<f64>,
 }
 impl Weather {
+    /// Length of the rain window inside one weather interval, seconds.
     pub const RAIN_SECONDS: f64 = 0.38 * WEATHER_SECONDS;
 }
 
@@ -318,6 +372,11 @@ struct Forcing<'a> {
     source_seconds: f64,
 }
 
+/// Semi-Lagrangian moisture transport on the interpolation stencil.
+///
+/// `cycle` runs `spinup + 6` six-hour advection steps, measures rain only after
+/// the spin-up, and leaves the final vapour in-place. The `spinup` parameter is
+/// 18 for seasonal means and 0 for a weather episode.
 #[derive(Clone, Debug)]
 struct Transport {
     offsets: Vec<usize>,
@@ -471,6 +530,10 @@ fn mix(grid: &Grid, exchange: &[f64], field: &[f64], tile: usize) -> f64 {
         + exchange[i + 2] * (field[grid.neighbor[i + 2]] - local)
 }
 
+/// Saturation vapour capacity in mm of water at `t` °C.
+///
+/// Uses a 24 mm scale and a Magnus-style exponential; values below `-100 °C` are
+/// clamped in the denominator so the function stays finite.
 pub(super) fn saturation_mm(t: f64) -> f64 {
     24.0 * (17.27 * (t - 15.0) / (t.max(-100.0) + 237.3) * 0.94).exp()
 }

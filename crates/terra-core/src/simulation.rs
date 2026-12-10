@@ -1,3 +1,24 @@
+//! Simulation orchestration and immutable snapshots.
+//!
+//! [`Simulation`] owns the authoritative state and is the only path that evolves
+//! a world. Each geological step inside [`Simulation::advance_to`] advances
+//! climate to the step boundary, evolves slow climate (ice, carbon,
+//! weathering), steps tectonics, applies optional erosion, solves sea level,
+//! calves flooded ice, publishes the bed, and refreshes climate geography. The
+//! climate is then advanced to the exact target.
+//!
+//! Two fidelities are re-exported from the climate module: representative
+//! (seasonal means) and weather (every weather interval). Fidelity changes
+//! resolution, not physical contracts.
+//!
+//! Water is conserved: `total_water_m3` is fixed, the ocean is total water minus
+//! retained lake, ice and vapour, and sea level is solved from the ocean volume.
+//! A [`WorldSnapshot`] is immutable and may lag the simulation; consumers must
+//! treat its time, revision and sea datum as one generation and never relabel
+//! old geometry with a newer time.
+//!
+//! Handbook: `docs/03-simulation-core.md` §7 and `docs/07-data-formats.md`.
+
 use std::{io, path::Path, sync::Arc};
 
 use glam::DVec3;
@@ -15,14 +36,19 @@ use crate::{
 
 pub use crate::climate::{ClimateCell, Fidelity};
 
+/// Deterministic world definition: content is fully determined by these fields.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct WorldSettings {
+    /// Signed 32-bit world seed; selects footprints and procedural draws.
     pub seed: i32,
+    /// Icosphere subdivision frequency; valid range is `1..=MAX_FREQUENCY`.
     pub frequency: u32,
+    /// Initial-terrain generator settings.
     pub terrain: TerrainSettings,
 }
 
 impl Default for WorldSettings {
+    /// Reference world: seed 31742 at [`DEFAULT_FREQUENCY`].
     fn default() -> Self {
         Self {
             seed: 31742,
@@ -35,30 +61,56 @@ impl Default for WorldSettings {
 /// A durable record projected into the ground inspection scene.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SurfaceMarker {
+    /// Stable marker ID within the world.
     pub id: u64,
+    /// Unit surface direction in the planet-fixed frame.
     pub direction: DVec3,
+    /// Whether the marker is currently deployed in the inspection scene.
     pub deployed: bool,
 }
 
-#[derive(Debug)]
+/// Immutable view published to presentation and consumer layers.
+///
+/// All heights share [`WorldSnapshot::sea_level_m`] as their datum. `Arc` fields
+/// are cheap to clone and must be treated as read-only.
+#[derive(Clone, Debug)]
 pub struct WorldSnapshot {
+    /// Session UUID; identity for caches and marks, not world content.
     pub world_id: Uuid,
+    /// Exact simulation time this snapshot describes.
     pub time: PlanetTime,
+    /// Tectonics tick; changes only when geology steps.
     pub geography_revision: u64,
+    /// Settings that produced the world.
     pub settings: WorldSettings,
+    /// Physical mesh shared with the simulation.
     pub surface: Arc<Icosphere>,
-    /// Solid height in metres relative to the snapshot's common sea datum.
+    /// Bed height in metres relative to `sea_level_m`; excludes grounded ice.
     pub bed_m: Arc<[f64]>,
+    /// Per-cell plate and crust diagnostics.
     pub geology: Arc<[Geology]>,
+    /// Drainage graph for this bed.
     pub drainage: Arc<Drainage>,
+    /// Per-cell climate state.
     pub climate: Arc<[ClimateCell]>,
+    /// Absolute sea-surface radius offset in metres, to add to `PLANET_RADIUS_M`.
     pub sea_level_m: f64,
+    /// Liquid ocean volume in m³.
     pub ocean_m3: f64,
+    /// Total water inventory in m³; conserved across steps.
     pub water_m3: f64,
+    /// Atmospheric CO₂ in parts per million.
     pub carbon_ppm: f64,
+    /// Inspection marker state.
     pub marker: SurfaceMarker,
 }
 
+/// Authoritative headless world state.
+///
+/// Construct with [`Simulation::new`] or [`Simulation::load`]; evolve only
+/// through [`Simulation::advance_to`]. Fields are private so physical
+/// invariants (water conservation, sea datum, tick/time agreement) cannot be
+/// broken from outside.
 pub struct Simulation {
     pub(crate) settings: WorldSettings,
     pub(crate) world_id: Uuid,
@@ -73,6 +125,13 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// Create a new world from `settings`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if the frequency is outside
+    /// `1..=MAX_FREQUENCY` or any terrain setting is invalid. The world gets a
+    /// fresh random UUID and starts at time zero.
     pub fn new(settings: WorldSettings) -> io::Result<Self> {
         let surface = Icosphere::new(settings.frequency)
             .map(Arc::new)
@@ -107,20 +166,33 @@ impl Simulation {
         })
     }
 
+    /// Current simulation time.
     pub fn time(&self) -> PlanetTime {
         self.time
     }
 
+    /// Geological step length of this world's grid, in years.
     pub fn geological_step_years(&self) -> u64 {
         self.surface.geological_step_years()
     }
 
+    /// Time of the next geological step boundary, or `None` if the year count
+    /// would overflow.
     pub fn next_step(&self) -> Option<PlanetTime> {
         (self.geology.tick() + 1)
             .checked_mul(self.geological_step_years())
             .map(PlanetTime::at_year)
     }
 
+    /// Advance the world to `target`, running complete geological steps and then
+    /// bringing climate to the exact target.
+    ///
+    /// A target equal to the current time is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `target` is earlier than the
+    /// current time. The simulation never runs backwards.
     pub fn advance_to(&mut self, target: PlanetTime, fidelity: Fidelity) -> io::Result<()> {
         if target < self.time {
             return Err(io::Error::new(
@@ -157,6 +229,11 @@ impl Simulation {
         Ok(())
     }
 
+    /// Build an immutable snapshot at the current time.
+    ///
+    /// Takes `&mut self` because the climate snapshot refreshes cached derived
+    /// fields. Cloning the result is cheap; mutating the world afterwards leaves
+    /// the snapshot unchanged.
     pub fn snapshot(&mut self) -> WorldSnapshot {
         WorldSnapshot {
             world_id: self.world_id,
@@ -176,6 +253,10 @@ impl Simulation {
         }
     }
 
+    /// Set the marker's deployed flag if both `world` and `marker_id` match.
+    ///
+    /// Returns `false` for a stale snapshot's world ID or marker ID, without
+    /// changing anything.
     pub fn set_marker_deployed(&mut self, world: Uuid, marker_id: u64, deployed: bool) -> bool {
         if self.world_id != world || self.marker.id != marker_id {
             return false;
@@ -184,10 +265,22 @@ impl Simulation {
         true
     }
 
+    /// Atomically save the complete world to `destination`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O or serialization error. A failed save does not
+    /// leave a partial destination file; see `checkpoint` for the atomic protocol.
     pub fn save(&self, destination: &Path) -> io::Result<()> {
         crate::checkpoint::save(self, destination)
     }
 
+    /// Load a world previously written by [`Simulation::save`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidData`] for a malformed or unsupported
+    /// checkpoint, or an I/O error when the file cannot be read.
     pub fn load(source: &Path) -> io::Result<Self> {
         crate::checkpoint::load(source)
     }

@@ -1,3 +1,45 @@
+//! The desktop simulation worker: one thread owns the mutable `Simulation`.
+//!
+//! ```text
+//! UI ──Command──▶ "Terra simulation" thread ──Latest──▶ main world
+//! ```
+//!
+//! Commands travel through a bounded `sync_channel(16)`; state comes back as a
+//! cloned [`Latest`] behind a mutex. The Bevy main world never touches
+//! `Simulation`, so no ECS system can advance or mutate physical state directly.
+//!
+//! # Command semantics
+//!
+//! * [`Worker::send`] uses `try_send`. A full queue returns a user-facing status
+//!   string instead of blocking the UI, and a rejected command is not retried.
+//! * At most one command is applied per loop iteration, before that iteration's
+//!   pacing advance. Every accepted command forces a republication, so its effect
+//!   is visible even when the simulated clock did not move.
+//! * `Generate` and `Load` replace the model, increment `generation`, pause the
+//!   clock, clear accumulated pacing and force a publication. `Load` keeps the
+//!   checkpoint's `world_id`, so `generation` — not `world_id` — distinguishes a
+//!   reload for downstream caches.
+//! * `Marker` is rejected with a status message when the id names another world.
+//!
+//! # Pacing and fidelity
+//!
+//! [`Speed`] maps to simulated milliseconds per wall second *and* to a climate
+//! `Fidelity`; they are one setting, not two. `Max` ignores wall time and takes
+//! exactly one geological step per iteration. Weather fidelity caps a single
+//! advance at one simulated month so rain and pressure stay within one season;
+//! Representative has no such cap and may cross several steps.
+//!
+//! # Publication cadence
+//!
+//! A publication clones the snapshot, computes `Revisions::of` and stores both.
+//! It happens immediately after a command, otherwise only when the simulated time
+//! changed *and* at least 150 ms passed since the previous publication. That
+//! decoupling is the first half of the "display may lag" contract: the terrain
+//! worker decides separately when the drawn cut follows. `achieved_years_s` is
+//! measured across publications and is zero while paused.
+//!
+//! See `docs/05-rendering-app.md` §2 and `docs/02-architecture.md`.
+
 use std::{
     path::PathBuf,
     sync::{
@@ -15,6 +57,10 @@ use terra_core::{
     time::{MILLIS_PER_YEAR, PlanetTime},
 };
 
+/// Wall-clock pacing and the climate fidelity it implies.
+///
+/// `Realtime` and `Years` use Weather fidelity; `Millennium` and `Max` use
+/// Representative. `Paused` and `Max` have no wall-clock rate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Speed {
     #[default]
@@ -26,6 +72,7 @@ pub enum Speed {
 }
 
 impl Speed {
+    /// UI label; keep it in sync with the speed selector in `ui.rs`.
     pub fn label(self) -> &'static str {
         match self {
             Self::Paused => "Paused",
@@ -36,6 +83,7 @@ impl Speed {
         }
     }
 
+    /// Simulated milliseconds advanced per wall-clock second.
     fn millis_per_second(self) -> u64 {
         match self {
             Self::Paused | Self::Max => 0,
@@ -45,6 +93,7 @@ impl Speed {
         }
     }
 
+    /// Climate fidelity used while the worker is at this speed.
     fn fidelity(self) -> Fidelity {
         match self {
             Self::Max | Self::Millennium => Fidelity::Representative,
@@ -53,22 +102,39 @@ impl Speed {
     }
 }
 
+/// Requests the main world (UI, lab, replay) may send to the simulation thread.
 pub enum Command {
     Pace(Speed),
+    AdvanceSeason,
     Generate(WorldSettings),
     Save(PathBuf),
     Load(PathBuf),
     Marker(uuid::Uuid, u64, bool),
 }
 
+use terra_landscape::Revisions;
+
+/// One published simulation state plus its measurement metadata.
+///
+/// Cloned by the main world; the snapshot is `Arc`-shared so cloning is cheap.
+/// `published_at` is the instant the worker stored it, `achieved_years_s` the rate
+/// measured between publications, and `generation` the presentation counter
+/// bumped by `Generate`/`Load`.
 #[derive(Clone, Default)]
 pub struct Latest {
     pub snapshot: Option<Arc<WorldSnapshot>>,
+    pub published_at: Option<Instant>,
+    pub revisions: Option<Revisions>,
+    pub generation: u64,
     pub speed: Speed,
     pub achieved_years_s: f64,
     pub status: Option<String>,
 }
 
+/// Handle to the simulation thread and the shared latest publication.
+///
+/// Dropping the resource stops the thread and joins it, so the process cannot exit
+/// with a half-advanced world still being published.
 #[derive(Resource)]
 pub struct Worker {
     tx: SyncSender<Command>,
@@ -78,6 +144,11 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// Spawn the thread, fast-forward to `start_year` and return the handle.
+    ///
+    /// The fast-forward runs at Representative fidelity before the interactive
+    /// loop starts; no publication exists until it finishes, so the first snapshot
+    /// already carries the requested age.
     pub fn start(settings: WorldSettings, start_year: u64) -> Self {
         let (tx, rx) = sync_channel(16);
         let latest = Arc::new(Mutex::new(Latest::default()));
@@ -96,6 +167,8 @@ impl Worker {
         }
     }
 
+    /// Non-blocking enqueue. The error string is meant to be shown in the UI
+    /// status line; callers should not retry automatically.
     pub fn send(&self, command: Command) -> Result<(), &'static str> {
         self.tx.try_send(command).map_err(|e| match e {
             TrySendError::Full(_) => "Simulation command queue is full. Retry shortly.",
@@ -103,6 +176,8 @@ impl Worker {
         })
     }
 
+    /// Snapshot of the last publication. A poisoned mutex is recovered rather
+    /// than panicking, because a failed publish must not take down the renderer.
     pub fn latest(&self) -> Latest {
         self.latest
             .lock()
@@ -120,6 +195,7 @@ impl Drop for Worker {
     }
 }
 
+/// Fast-forward to the requested age, then serve commands and pace the clock.
 fn simulation_thread(
     settings: WorldSettings,
     start_year: u64,
@@ -151,12 +227,18 @@ fn simulation_thread(
     let mut previous = Instant::now();
     let mut published = previous;
     let mut published_time = simulation.time();
+    // Pacing is an accumulator in simulated milliseconds. `pending_ms` holds whole
+    // milliseconds not yet spent on an advance; `fraction_ms` is the sub-millisecond
+    // remainder carried between iterations so a slow frame does not lose time.
     let mut pending_ms = 0_u128;
     let mut fraction_ms = 0_u128;
     let mut republish = true;
+    let mut generation = 0;
     let mut status = None;
 
     while !stop.load(Ordering::Acquire) {
+        // Max polls with a zero timeout so it never sleeps between geological
+        // steps; every other speed waits up to 8 ms for a command.
         let command = commands.recv_timeout(match speed {
             Speed::Max => Duration::ZERO,
             _ => Duration::from_millis(8),
@@ -169,12 +251,24 @@ fn simulation_thread(
         previous = now;
         if let Ok(command) = command {
             match command {
+                Command::AdvanceSeason => {
+                    let target = simulation
+                        .time()
+                        .checked_add_millis(u128::from(MILLIS_PER_YEAR / 2));
+                    if speed == Speed::Paused
+                        && let Some(target) = target
+                        && let Err(error) = simulation.advance_to(target, Fidelity::Representative)
+                    {
+                        status = Some(error.to_string());
+                    }
+                }
                 Command::Pace(pace) => {
                     speed = pace;
                 }
                 Command::Generate(settings) => match Simulation::new(settings) {
                     Ok(world) => {
                         simulation = world;
+                        generation += 1;
                         speed = Speed::Paused;
                         pending_ms = 0;
                         fraction_ms = 0;
@@ -186,6 +280,7 @@ fn simulation_thread(
                 Command::Load(path) => match Simulation::load(&path) {
                     Ok(world) => {
                         simulation = world;
+                        generation += 1;
                         speed = Speed::Paused;
                         pending_ms = 0;
                         fraction_ms = 0;
@@ -212,8 +307,11 @@ fn simulation_thread(
         let next = simulation.next_step();
         let target = match speed {
             Speed::Paused => current,
+            // Max advances exactly one geological step; with none queued it stays.
             Speed::Max => next.unwrap_or(current),
             _ => {
+                // Never jump a step boundary and never exceed one month at Weather
+                // fidelity, so a long frame stall cannot skip a season's weather.
                 let cap = if speed.fidelity() == Fidelity::Weather {
                     u128::from(MILLIS_PER_YEAR / 12)
                 } else {
@@ -231,6 +329,8 @@ fn simulation_thread(
                 speed = Speed::Paused;
                 republish = true;
             }
+            // Charge only the simulated time actually spent; a step-clipped advance
+            // leaves the remainder for the next iteration. Max is unclocked.
             if speed != Speed::Max {
                 pending_ms = pending_ms
                     .saturating_sub(simulation.time().elapsed_millis() - current.elapsed_millis());
@@ -238,6 +338,8 @@ fn simulation_thread(
         }
         let since_publish = published.elapsed();
         let changed = simulation.time() != published_time;
+        // Publication is the only place `Revisions` is computed; the main world and
+        // the terrain worker never hash the snapshot themselves.
         if republish || (changed && since_publish >= Duration::from_millis(150)) {
             let achieved_years_s = if speed == Speed::Paused || since_publish.is_zero() {
                 0.0
@@ -250,13 +352,17 @@ fn simulation_thread(
                     / since_publish.as_secs_f64()
             };
             let snapshot = Arc::new(simulation.snapshot());
+            let revisions = Revisions::of(&snapshot);
+            published = Instant::now();
             *latest.lock().unwrap() = Latest {
                 snapshot: Some(snapshot),
+                published_at: Some(published),
+                revisions: Some(revisions),
+                generation,
                 speed,
                 achieved_years_s,
                 status: status.clone(),
             };
-            published = Instant::now();
             published_time = simulation.time();
             republish = false;
         }
@@ -280,6 +386,39 @@ mod tests {
     }
 
     #[test]
+    fn loading_same_world_starts_new_presentation_generation() {
+        let settings = WorldSettings {
+            frequency: 2,
+            ..Default::default()
+        };
+        let worker = Worker::start(settings, 0);
+        let initial = wait_for(&worker, |state| state.snapshot.is_some());
+        let world = initial.snapshot.unwrap().world_id;
+        let path =
+            std::env::temp_dir().join(format!("terra-test-{}.checkpoint", uuid::Uuid::new_v4()));
+        worker.send(Command::Save(path.clone())).unwrap();
+        wait_for(&worker, |state| {
+            state
+                .status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Saved"))
+        });
+        worker.send(Command::AdvanceSeason).unwrap();
+        wait_for(&worker, |state| {
+            state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.time > PlanetTime::default())
+        });
+        worker.send(Command::Load(path.clone())).unwrap();
+        let loaded = wait_for(&worker, |state| state.generation > initial.generation);
+        let snapshot = loaded.snapshot.unwrap();
+        assert_eq!(snapshot.world_id, world);
+        assert_eq!(snapshot.time, PlanetTime::default());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn regenerating_during_max_replaces_epoch_and_pauses() {
         let settings = WorldSettings {
             frequency: 2,
@@ -288,6 +427,7 @@ mod tests {
         let worker = Worker::start(settings, 0);
         let initial = wait_for(&worker, |state| state.snapshot.is_some());
         let id = initial.snapshot.unwrap().world_id;
+        let generation = initial.generation;
         worker.send(Command::Pace(Speed::Max)).unwrap();
         wait_for(&worker, |state| {
             state.snapshot.as_ref().is_some_and(|w| w.time.years() > 0)
@@ -302,6 +442,7 @@ mod tests {
             state.snapshot.as_ref().is_some_and(|w| w.world_id != id)
         });
         assert_eq!(next.speed, Speed::Paused);
+        assert_eq!(next.generation, generation + 1);
         let world = next.snapshot.unwrap();
         assert_eq!(world.settings.seed, 60821);
         assert_eq!(world.time, PlanetTime::default());

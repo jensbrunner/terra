@@ -1,3 +1,19 @@
+//! Versioned binary checkpoint format (`TERRA3D`, version 1).
+//!
+//! A checkpoint is an 8-byte magic (`TERRA3D\0`), a little-endian `u16` version,
+//! then a bincode 2 standard-config encoding of the private [`Checkpoint`]
+//! payload. Version 1 has **no migrations**: bincode is not self-describing, so
+//! field order, field types and the payload layout are the format. Changing any
+//! of them requires a version bump with an explicit migration or refusal path.
+//!
+//! Saving writes a `create_new` temporary file in the destination directory,
+//! flushes and `sync_all`s it, atomically renames it over the destination and,
+//! on Unix, fsyncs the parent directory. A failed save removes the temporary.
+//! Loading enforces the 512 MiB size limit, magic/version, absence of trailing
+//! bytes and full validation before constructing a [`Simulation`].
+//!
+//! Handbook: `docs/07-data-formats.md` §1.
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -16,22 +32,40 @@ use crate::{
     time::PlanetTime,
 };
 
+/// File magic, including the trailing NUL.
 const MAGIC: &[u8; 8] = b"TERRA3D\0";
+/// On-disk format version. Version 1 has no migration path.
 const VERSION: u16 = 1;
+/// Maximum accepted checkpoint size in bytes (512 MiB).
 const LIMIT: usize = 512 * 1024 * 1024;
 
+/// Serialized payload; field order is part of the version-1 format.
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
+    /// Seed, frequency and terrain settings.
     settings: WorldSettings,
+    /// Exact simulation time.
     time: PlanetTime,
+    /// World UUID.
     id: Uuid,
+    /// Total water inventory in m³.
     water_m3: f64,
+    /// Inspection marker state.
     marker: SurfaceMarker,
+    /// Per-cell bed heights in metres relative to the sea datum.
     bed_m: Vec<f64>,
+    /// Complete plate and sea-level state.
     geology: GeologyCheckpoint,
+    /// Complete climate and water state.
     climate: ClimateCheckpoint,
 }
 
+/// Atomically write `world` to `path`.
+///
+/// # Errors
+///
+/// Returns any I/O error from creating, writing, syncing or renaming, or a
+/// serialization error from bincode. On failure the temporary file is removed.
 pub(crate) fn save(world: &Simulation, path: &Path) -> io::Result<()> {
     let checkpoint = Checkpoint {
         settings: world.settings,
@@ -77,6 +111,13 @@ pub(crate) fn save(world: &Simulation, path: &Path) -> io::Result<()> {
     result
 }
 
+/// Read and fully validate a checkpoint.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidData`] for a file over 512 MiB, wrong magic or
+/// version, trailing bytes, invalid metadata, mesh or bed, or a failed geology
+/// or climate restore. Returns a plain I/O error when the file cannot be read.
 pub(crate) fn load(path: &Path) -> io::Result<Simulation> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut reader = BufReader::new(File::open(path)?);
