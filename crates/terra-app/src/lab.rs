@@ -133,6 +133,23 @@ impl Fixture {
         };
         match name {
             "flight" => {}
+            "mountains" => {
+                f.name = "mountains";
+                // Look north from the low valley in the year-zero mountain survey.
+                let longitude = -123.330_f64.to_radians();
+                let centre = DVec3::new(longitude.cos(), longitude.sin(), 0.0);
+                let (east, north) = crate::camera::tangent(centre);
+                let direction =
+                    (centre - (5_500.0 * east + 23_000.0 * north) / PLANET_RADIUS_M).normalize();
+                f.pose = Pose {
+                    direction,
+                    mode: Mode::Flight,
+                    clearance: 610.0,
+                    heading: 0.17,
+                    tilt: 1.41,
+                };
+                f.sun = (0.36 * centre - 0.88 * east - 0.32 * north).normalize();
+            }
             "orbit" | "orbit-polar" | "orbit-route" | "orbit-zoom" | "orbit-local"
             | "orbit-roundtrip" => {
                 f.name = "orbit";
@@ -293,6 +310,9 @@ pub struct Lab {
     directory: PathBuf,
     /// Raw argv recorded in `fixture.toml` for reproducibility.
     arguments: Vec<String>,
+    /// `--viewport` was explicit, so keep the fixture viewport even if the OS
+    /// clamps the on-screen window. Lab captures and LOD use the fixture size.
+    explicit_viewport: bool,
     events: BufWriter<File>,
     entered: f64,
     trace: Option<String>,
@@ -413,6 +433,7 @@ impl Lab {
             stage: Stage::Refining,
             directory,
             arguments: args.raw().to_vec(),
+            explicit_viewport: args.value("--viewport").is_some(),
             events,
             entered: 0.0,
             trace: None,
@@ -645,7 +666,7 @@ pub fn drive(
         input.window.physical_width(),
         input.window.physical_height(),
     ];
-    if !viewport.contains(&0) && lab.fixture.viewport != viewport {
+    if !lab.explicit_viewport && !viewport.contains(&0) && lab.fixture.viewport != viewport {
         lab.fixture.viewport = viewport;
         lab.write_manifest();
     }
@@ -666,7 +687,8 @@ pub fn drive(
         }
         lab.in_flight = None;
     }
-    if now - lab.entered > 90.0 {
+    // Follows the 120 s batch deadline so a refined mid-orbit coast can finish.
+    if now - lab.entered > 180.0 {
         error!("Lab stage timed out. {}", input.terrain.diagnostic());
         exit.write(AppExit::error());
         return;
@@ -771,7 +793,9 @@ pub fn drive(
         Stage::Recover
             if input.atlas.latest.speed == Speed::Paused
                 && settled
-                && terrain.orbital_size() == Some(crate::orbital::REFINED) =>
+                && terrain
+                    .orbital_size()
+                    .is_some_and(|size| size >= crate::orbital::REFINED) =>
         {
             lab.photograph("paused-after-max", &rig, terrain, plants, &mut shots);
             Stage::AfterStart
@@ -963,7 +987,7 @@ fn write_rays(
     reference: &Landscape,
 ) {
     let mut out = BufWriter::new(File::create(path).expect("open ray audit"));
-    writeln!(out, "pixel_x,pixel_y,coverage,distance_m,x_m,y_m,z_m,nx,ny,nz,outward_dot,bed_m,snow_mm,grounded_ice_m,canonical_radial_delta_m,canonical_reprojection_px,patch_level,draw_water_kind,draw_level_m,canonical_bed_m,canonical_solid_m,canonical_water_kind,canonical_level_m,canonical_water_depth_m,basin,reach_from,reach_to").unwrap();
+    writeln!(out, "pixel_x,pixel_y,coverage,distance_m,x_m,y_m,z_m,nx,ny,nz,outward_dot,bed_m,snow_mm,grounded_ice_m,canonical_radial_delta_m,canonical_reprojection_px,patch_level,draw_water_kind,draw_level_m,canonical_bed_m,canonical_solid_m,canonical_water_kind,canonical_level_m,canonical_water_depth_m,basin,reach_from,reach_to,probe_level,solid_tris,water_tris,has_water,has_cover").unwrap();
     let right = rig.forward.cross(rig.up).normalize();
     let half_height = (27.0_f64.to_radians()).tan();
     let grid = (0..11).flat_map(|row| {
@@ -1016,6 +1040,19 @@ fn write_rays(
                     )
                 })
                 .unwrap_or_else(|| ",".into());
+            let probe_fields = terrain.probe_patch(p).map_or_else(
+                || ",,,,".into(),
+                |q| {
+                    format!(
+                        "{},{},{},{},{}",
+                        q.level,
+                        q.solid_triangles,
+                        q.water_triangles,
+                        u8::from(q.has_water),
+                        u8::from(q.has_cover)
+                    )
+                },
+            );
             let water_fields = if hit.distance_m <= 45_000.0 || hit.is_water {
                 let patch_level = terrain.patch_at(p).map_or(0, |key| key.level());
                 let draw = hit.water_kind.map_or_else(
@@ -1055,7 +1092,7 @@ fn write_rays(
             } else {
                 ",,,,,,,,,,".into()
             };
-            writeln!(out, "{px:.2},{py:.2},{kind},{:.3},{x:.3},{y:.3},{z:.3},{nx:.5},{ny:.5},{nz:.5},{dot:.5},{:.3},{:.3},{:.3},{canonical},{water_fields}",
+            writeln!(out, "{px:.2},{py:.2},{kind},{:.3},{x:.3},{y:.3},{z:.3},{nx:.5},{ny:.5},{nz:.5},{dot:.5},{:.3},{:.3},{:.3},{canonical},{water_fields},{probe_fields}",
                     hit.distance_m, c.base_bed_m, c.snow_mm, c.grounded_ice_m).unwrap();
         } else {
             writeln!(out, "{px:.2},{py:.2},sky,,,,,,,,,,,,,,,,,,,,,,,,").unwrap();

@@ -133,8 +133,8 @@ a reproducible fixture and the exact commands run.
 
 ## Current state
 
-The working tree is ahead of Git: the Phase 01–10 implementation is
-**uncommitted**, and `REBUILD-RESULTS.md` is deleted at `HEAD`. The active visual
-sharpness plan is `PLAN.md`. Treat the uncommitted work as intentional — do not
-revert, clean, stash or commit it unless asked. `build/`, `target/` and other
-generated directories are ignored.
+The Phase 01–10 implementation is committed in `b082b50`. The working tree
+contains the P0–P5 sharpness work and the subsequent terrain visual pass.
+`PLAN.md` records P0–P5 and `PLAN-RESULTS.md` records verification for both
+passes. Treat uncommitted changes as intentional. `build/`, `target/` and
+other generated directories are ignored.

@@ -17,6 +17,7 @@ a590429 Capture scientific reference for the native rebuild
 5754d10 Verify the Cargo desktop build and retire the legacy renderer
 ab4da96 Record full-grid and release flight verification
 59b9a1a Rust rebuilt
+b082b50 Work — Phase 01–10 landscape and appearance implementation
 ```
 
 The rebuild kept the physically meaningful headless model and replaced the
@@ -24,7 +25,7 @@ renderer with Rust + Bevy 0.20 + wgpu/WESL. The old Kotlin source is in history
 only; `src/` is an empty directory shell. `tools/plan7` can regenerate legacy
 fixtures and compare a Terra survey against a real DEM.
 
-`REBUILD-RESULTS.md` (present at `HEAD`, deleted in the working tree) records the
+`REBUILD-RESULTS.md` (deleted in `b082b50`; preserved in Git history) records the
 initial parity and performance evidence:
 
 - warmed headless **4.977 Myr/s Rust vs 4.172 Myr/s Kotlin**;
@@ -208,7 +209,11 @@ readability:
 
 ## 5. Current limitations
 
-These are the honest open issues at the end of Phase 10.
+These are the honest open issues at the end of Phase 10. The later visual
+sharpness programme (P0–P5 in the root `PLAN.md` and `PLAN-RESULTS.md`) changed
+the LOD budgets, buffers and cache described in [Landscape](04-landscape.md) and
+[Desktop application](05-rendering-app.md); its remaining open defect is the
+1,880 km shoreline steps recorded there.
 
 ### Terrain and water
 
@@ -244,8 +249,10 @@ These are the honest open issues at the end of Phase 10.
 - Vegetation motion tails and dense crown shadows need profiling.
 - No Windows/Linux runtime graphics validation; macOS Metal is primary.
 - Checkpoints are version 1 with no migrations.
-- The prepared terrain cache is 64 MiB and can thrash on long traversals.
-- The entire phase implementation is uncommitted in the working tree.
+- The prepared terrain cache is 128 MiB after the sharpness work and can still
+  thrash on long traversals.
+- Phase 01–10 is committed in `b082b50`; the P0–P5 visual sharpness changes
+  remain uncommitted in the working tree.
 
 ## 6. Next scientific workstream
 

@@ -22,6 +22,9 @@
 //! * Wetness changes colour and material only; it never moves the cover
 //!   partitions. This keeps wet and dry ground topologically identical.
 //! * Submerged sites produce no rooted or exposed vegetation.
+//! * Pattern noise whose wavelength is below the sampling Nyquist limit fades
+//!   toward its 0.5 mean; `spacing_m == 0` reproduces the unscaled ground colour
+//!   bit-for-bit, so only coarse vertex colour changes.
 //!
 //! See `docs/04-landscape.md` §7.
 
@@ -112,8 +115,25 @@ pub(crate) fn reconstruct(
     let province =
         (0.48 + 0.44 * (site.erodibility - 0.5) + 0.26 * value_noise(metres / 710_000.0, seed))
             .clamp(0.0, 1.0);
-    let patch = value_noise(metres / 490.0, seed.wrapping_add(73));
-    let vegetation_patch = value_noise(metres / 120.0, seed.wrapping_add(419));
+    // Pattern noise resolves only while the sampling spacing is under its
+    // Nyquist limit. Centre the zeroed signal on 0.5 so coarser samples keep the
+    // same mean colour instead of shifting toward zero. Spacing 0 is unchanged.
+    let patch_resolved = 1.0 - feather((site.spacing_m - 82.0) / 163.0);
+    let vegetation_resolved = 1.0 - feather((site.spacing_m - 20.0) / 40.0);
+    let patch_noise = value_noise(metres / 490.0, seed.wrapping_add(73));
+    let vegetation_noise = value_noise(metres / 120.0, seed.wrapping_add(419));
+    // At full resolution keep the original value bit-for-bit; below Nyquist keep
+    // the mean by fading toward 0.5.
+    let patch = if patch_resolved >= 1.0 {
+        patch_noise
+    } else {
+        0.5 + (patch_noise - 0.5) * patch_resolved
+    };
+    let vegetation_patch = if vegetation_resolved >= 1.0 {
+        vegetation_noise
+    } else {
+        0.5 + (vegetation_noise - 0.5) * vegetation_resolved
+    };
     let climate_wet = feather((field.annual_precipitation_mm - 170.0) / 1250.0);
     let land = feather(site.bed_m / 24.0);
     let ice = feather(site.ice_m / 22.0) * land;
@@ -246,6 +266,41 @@ mod tests {
             assert!((fractions.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         }
         assert!(ice.reflectance_roughness.w < rock.reflectance_roughness.w);
+    }
+
+    #[test]
+    fn unresolved_pattern_noise_fades_to_its_mean_with_spacing() {
+        let field = EnvironmentSample {
+            annual_precipitation_mm: 400.0,
+            grass_fraction: 0.4,
+            tree_fraction: 0.1,
+            ..Default::default()
+        };
+        let sample = |direction, spacing_m| {
+            reconstruct(
+                field,
+                EcologicalSite {
+                    bed_m: 200.0,
+                    ice_m: 0.0,
+                    grade: 0.1,
+                    depression_m: 0.0,
+                    sediment_m: 0.0,
+                    erodibility: 0.55,
+                    spacing_m,
+                },
+                direction,
+                31742,
+            )
+            .cover
+        };
+        let (x0, y0) = (sample(DVec3::X, 0.0), sample(DVec3::Y, 0.0));
+        let (x_far, y_far) = (sample(DVec3::X, 5_000.0), sample(DVec3::Y, 5_000.0));
+        // At spacing 0 the 490 m / 120 m patterns differ by direction.
+        assert_ne!(x0.forest, y0.forest);
+        // At 5 km they are below Nyquist and fade to the 0.5 mean, so the
+        // direction-independent fields match exactly.
+        assert_eq!(x_far.forest, y_far.forest);
+        assert_eq!(x_far.soil, y_far.soil);
     }
 
     #[test]

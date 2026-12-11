@@ -18,6 +18,9 @@
 //!   flicker between frames.
 //! * `focal_pixels × error_m / distance` is a conservative projected error, not a
 //!   visibility guarantee.
+//! * An optional screen-space vertex-spacing term (`View::target_vertex_pixels`)
+//!   keeps close air views at a roughly pixel-scale mesh even when radial relief
+//!   is already below the pixel target. It is off for the wide survey cut.
 //!
 //! Units: lengths are metres, angles radians, `focal_pixels` and
 //! `target_error_pixels` pixels, and levels are quadtree levels in
@@ -42,6 +45,11 @@ use crate::{Edge, Face, MAX_LEVEL, TileKey};
 /// participates in vertex layout and stitching, so changing it changes draw
 /// resources, not the canonical surface.
 pub const SEGMENTS: u32 = 24;
+
+/// Altitude above which a coastal patch's horizontal shore error joins the split
+/// priority. Below this the radial cut is already dense enough that a shore term
+/// would only consume the budget.
+pub const SHORE_RANGE_MIN_ALTITUDE_M: f64 = 200_000.0;
 
 /// One selected leaf and the stitching metadata its neighbours need.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -90,6 +98,10 @@ pub struct View {
     pub budget: usize,
     /// Ground-mode anchor: prioritize refinement toward this direction and level.
     pub refine_at: Option<(DVec3, u8)>,
+    /// Optional screen-space vertex target: split while a patch's drawn vertex
+    /// spacing projects above this many pixels. `None` disables the term, which
+    /// is what keeps the wide survey cut on the coarse atlas.
+    pub target_vertex_pixels: Option<f64>,
 }
 
 /// Conservative radial bounds and sampled error for one tile.
@@ -101,6 +113,9 @@ pub struct View {
 pub struct Deviation {
     /// Sampled maximum radial deviation in metres.
     pub error_m: f64,
+    /// Horizontal shoreline displacement in metres for a patch whose probes or
+    /// centre straddle the land/water datum; zero for a uniform patch.
+    pub shore_error_m: f64,
     /// Lower bound radius for culling, in metres.
     pub min_radius_m: f64,
     /// Upper bound radius for culling, in metres.
@@ -111,7 +126,9 @@ pub struct Deviation {
 pub struct Cut {
     /// Selected leaves in key order.
     pub patches: Vec<Patch>,
-    /// Largest projected error among selected patches, in pixels.
+    /// Largest split priority among selected patches, in threshold pixels. With
+    /// a vertex-spacing target this is the larger of radial error and rescaled
+    /// spacing, so it is not a pure radial metric.
     pub max_error_pixels: f64,
     /// Patches left above target because the budget was reached.
     pub budget_limited: usize,
@@ -132,7 +149,17 @@ pub struct Cut {
 pub fn select(
     view: &View,
     previous_splits: &BTreeSet<TileKey>,
+    error_m: impl FnMut(TileKey) -> Deviation,
+) -> Cut {
+    select_coastal(view, previous_splits, error_m, |_| false)
+}
+
+/// [`select`] plus a land/water classifier for the central-view coast buffer.
+pub fn select_coastal(
+    view: &View,
+    previous_splits: &BTreeSet<TileKey>,
     mut error_m: impl FnMut(TileKey) -> Deviation,
+    land_at: impl Fn(TileKey) -> bool,
 ) -> Cut {
     let mut leaves = BTreeSet::from(Face::ALL.map(TileKey::root));
     let mut jobs = BinaryHeap::new();
@@ -190,6 +217,91 @@ pub fn select(
             }
         }
     }
+    drop(insert);
+    // Coast buffer, restricted to the central view so the budget refines the
+    // featured ice edge rather than every coastline near the limb. A shoreline
+    // can lie entirely inside a coarse patch, so sample the patch interior on
+    // the regional bed; a mixed 3x3 grid means the coast crosses this patch and
+    // it must split until the crossing is resolved at the maximum level.
+    let max_level = view.maximum_level.min(MAX_LEVEL);
+    for _ in 0..=max_level {
+        // Index each ancestor's subtree class so a neighbour that is split finer
+        // is visible too; `cover` alone only walks up.
+        let mut subtree: BTreeMap<TileKey, (bool, bool)> = BTreeMap::new();
+        for &leaf in &leaves {
+            let land = land_at(leaf);
+            let mut ancestor = Some(leaf);
+            while let Some(key) = ancestor {
+                let entry = subtree.entry(key).or_insert((false, false));
+                if land {
+                    entry.0 = true;
+                } else {
+                    entry.1 = true;
+                }
+                ancestor = key.parent();
+            }
+        }
+        let mut marked = BTreeSet::new();
+        for &key in &leaves {
+            if key.level() >= max_level || !view.sees(key) || key.center().dot(-view.forward) < 0.60
+            {
+                continue;
+            }
+            let land = land_at(key);
+            for edge in Edge::ALL {
+                let neighbour = key.neighbor(edge);
+                let opposite = if let Some(&(has_land, has_water)) = subtree.get(&neighbour) {
+                    (has_land && !land) || (has_water && land)
+                } else if let Some(other) = cover(neighbour, &leaves) {
+                    other != key && land_at(other) != land
+                } else {
+                    false
+                };
+                if opposite {
+                    marked.insert(key);
+                    break;
+                }
+            }
+        }
+        if marked.is_empty() {
+            break;
+        }
+        // Spend the budget from the view centre outward so the featured coast
+        // refines first; BTreeSet order otherwise exhausts it elsewhere.
+        let mut marked: Vec<_> = marked.into_iter().collect();
+        marked.sort_by(|a, b| {
+            let score = |key: &TileKey| key.center().dot(-view.forward);
+            score(b).total_cmp(&score(a))
+        });
+        let mut split_any = false;
+        for key in marked {
+            if !leaves.contains(&key) {
+                continue;
+            }
+            let mut requirements = BTreeSet::new();
+            requirements.insert(key);
+            collect_neighbors(key, &leaves, &mut requirements);
+            if requirements.iter().any(|k| k.level() >= max_level) {
+                continue;
+            }
+            if leaves.len() + requirements.len() * 3 > view.budget {
+                break;
+            }
+            for key in requirements {
+                leaves.remove(&key);
+                for child in key.children() {
+                    leaves.insert(child);
+                    errors
+                        .entry(child)
+                        .or_insert_with(|| view.projected_error(child, &mut error_m));
+                }
+            }
+            split_any = true;
+        }
+        if !split_any {
+            break;
+        }
+    }
     let mut patches: Vec<_> = leaves
         .iter()
         .map(|&key| {
@@ -237,7 +349,11 @@ pub fn select(
     for patch in &mut patches {
         patch.corner_levels = std::array::from_fn(|i| levels[&corner(patch.key, i as u32)]);
         let error = errors[&patch.key];
-        stats.max_error_pixels = stats.max_error_pixels.max(error);
+        // The coast force uses a synthetic 1e12 priority to force a split; it is
+        // not a measured pixel error, so keep it out of the reported maximum.
+        if error < 1e6 {
+            stats.max_error_pixels = stats.max_error_pixels.max(error);
+        }
         if error > view.target_error_pixels {
             if patch.key.level() == view.maximum_level.min(MAX_LEVEL) {
                 stats.level_limited += 1;
@@ -279,12 +395,33 @@ fn cover(mut key: TileKey, leaves: &BTreeSet<TileKey>) -> Option<TileKey> {
 }
 
 impl View {
+    /// Whether a tile is inside the view cone and above the horizon.
+    fn sees(&self, key: TileKey) -> bool {
+        let center = key.center();
+        let span = 2.0 / f64::from(1 << key.level());
+        let angular_radius = span * 0.75;
+        if self.eye_m.normalize().dot(center) + angular_radius
+            < (PLANET_RADIUS_M - 16_000.0) / self.eye_m.length()
+        {
+            return false;
+        }
+        let delta = center * PLANET_RADIUS_M - self.eye_m;
+        let radius = PLANET_RADIUS_M * angular_radius + 14_000.0;
+        let direction = delta.normalize_or_zero();
+        !(delta.length() > radius
+            && direction.dot(self.forward)
+                < (self.half_angle + (radius / delta.length()).asin()).cos())
+    }
+
     /// Projected error in pixels for one candidate tile.
     ///
     /// Tiles below the horizon or outside the view cone return zero. Otherwise the
     /// error is `focal_pixels × error_m / distance`, using a conservative near
-    /// distance so the estimate is not optimistic. The result is a scalar
-    /// priority; it is not reused as a metric length.
+    /// distance so the estimate is not optimistic. When
+    /// [`View::target_vertex_pixels`] is set, a second term projects the patch's
+    /// drawn vertex spacing the same way and is rescaled so the selector's pixel
+    /// threshold is also the spacing target. The result is a scalar priority; it
+    /// is not reused as a metric length.
     fn projected_error(&self, key: TileKey, error_m: &mut impl FnMut(TileKey) -> Deviation) -> f64 {
         let view = self;
         let center = key.center();
@@ -305,14 +442,42 @@ impl View {
             return 0.0;
         }
         let Deviation {
-            error_m,
+            error_m: relief_m,
+            shore_error_m,
             min_radius_m,
             max_radius_m,
         } = error_m(key);
+        // In the mid-orbit band the coastline is a silhouette, so force every
+        // mixed shore patch to level 11. The 10,000 budget covers the measured
+        // ~9,100-tile cut with `budget_limited == 0`.
+        // In the mid-orbit band the coastline is a silhouette, so force every
+        // mixed shore patch to level 11. The 10,000 budget covers the measured
+        // ~9,200-tile cut with `budget_limited == 0`.
+        let intermediate =
+            (500_000.0..5_000_000.0).contains(&(view.eye_m.length() - PLANET_RADIUS_M));
+        if intermediate && shore_error_m > 0.0 && key.level() < 11 {
+            return 1e12 + f64::from(11 - key.level());
+        }
+        // Shore displacement is a silhouette problem at orbital range; below
+        // 200 km radial relief and the budget already dominate, and a running
+        // coast term there only starves the air cut.
+        let priority_error_m = if view.eye_m.length() - PLANET_RADIUS_M > SHORE_RANGE_MIN_ALTITUDE_M
+        {
+            relief_m.max(shore_error_m)
+        } else {
+            relief_m
+        };
         let middle = (min_radius_m + max_radius_m) * 0.5;
         let extent = angular_radius * max_radius_m + (max_radius_m - min_radius_m) * 0.5;
         let distance = (view.eye_m.distance(center * middle) - extent).max(5.0);
-        view.focal_pixels * error_m / distance
+        let radial = view.focal_pixels * priority_error_m / distance;
+        let spacing = view.target_vertex_pixels.map_or(0.0, |target| {
+            let vertex_m =
+                2.0 * PLANET_RADIUS_M / (f64::from(1u32 << key.level()) * f64::from(SEGMENTS));
+            let pixels = view.focal_pixels * vertex_m / distance;
+            pixels * (view.target_error_pixels / target.max(0.1))
+        });
+        radial.max(spacing)
     }
 }
 
@@ -361,9 +526,11 @@ mod tests {
             minimum_level: 0,
             budget: 9,
             refine_at: None,
+            target_vertex_pixels: None,
         };
         let deviation = |key, east_error| Deviation {
             error_m: if key == root { east_error } else { 0.0 },
+            shore_error_m: 0.0,
             min_radius_m: PLANET_RADIUS_M,
             max_radius_m: PLANET_RADIUS_M,
         };
@@ -383,6 +550,116 @@ mod tests {
     }
 
     #[test]
+    fn vertex_spacing_target_refines_flat_terrain_to_pixel_scale() {
+        // Zero radial relief: only the spacing term can split. From 290 km a
+        // level-10 patch has ~518 m spacing, which projects under 4 px at nadir.
+        let view = View {
+            eye_m: DVec3::X * (PLANET_RADIUS_M + 290_000.0),
+            forward: -DVec3::X,
+            focal_pixels: 1550.0,
+            half_angle: 0.8,
+            target_error_pixels: 1.8,
+            maximum_level: 15,
+            minimum_level: 0,
+            budget: 6000,
+            refine_at: None,
+            target_vertex_pixels: Some(4.0),
+        };
+        let flat = |_: TileKey| Deviation {
+            error_m: 0.0,
+            shore_error_m: 0.0,
+            min_radius_m: PLANET_RADIUS_M,
+            max_radius_m: PLANET_RADIUS_M,
+        };
+        let cut = select(&view, &BTreeSet::new(), flat);
+        assert_eq!(cut.budget_limited, 0);
+        assert_eq!(cut.patches.iter().map(|p| p.key.level()).max(), Some(10));
+        let area: f64 = cut
+            .patches
+            .iter()
+            .map(|p| 0.25_f64.powi(i32::from(p.key.level())))
+            .sum();
+        assert!((area - 6.0).abs() < 1e-9);
+        // Disabling the term leaves the six radial-error-free roots.
+        let coarse = select(
+            &View {
+                target_vertex_pixels: None,
+                ..view
+            },
+            &BTreeSet::new(),
+            flat,
+        );
+        assert_eq!(coarse.patches.len(), 6);
+    }
+
+    #[test]
+    fn shore_error_refines_orbital_coasts_only() {
+        let view = View {
+            eye_m: DVec3::X * (PLANET_RADIUS_M + 290_000.0),
+            forward: -DVec3::X,
+            focal_pixels: 1550.0,
+            half_angle: 0.15,
+            target_error_pixels: 4.0,
+            maximum_level: 12,
+            minimum_level: 0,
+            budget: 1_000,
+            refine_at: None,
+            target_vertex_pixels: None,
+        };
+        // A synthetic coast is mixed down to level 7, then uniform.
+        let coastal = |key: TileKey| Deviation {
+            error_m: 0.0,
+            shore_error_m: if key.level() < 7 { 20_000.0 } else { 0.0 },
+            min_radius_m: PLANET_RADIUS_M,
+            max_radius_m: PLANET_RADIUS_M,
+        };
+        let cut = select(&view, &BTreeSet::new(), coastal);
+        assert_eq!(cut.budget_limited, 0);
+        assert_eq!(
+            cut.patches.iter().map(|p| p.key.level()).max(),
+            Some(7),
+            "the coast term should stop at the level where it vanishes"
+        );
+        // Below 200 km the same coastal signal is ignored.
+        let low = View {
+            eye_m: DVec3::X * (PLANET_RADIUS_M + 100_000.0),
+            ..view
+        };
+        assert_eq!(select(&low, &BTreeSet::new(), coastal).patches.len(), 6);
+    }
+
+    #[test]
+    fn coast_priority_buffer_refines_central_interior_coast() {
+        let view = View {
+            eye_m: DVec3::X * (PLANET_RADIUS_M + 1_880_000.0),
+            forward: -DVec3::X,
+            focal_pixels: 1600.0,
+            half_angle: 0.8,
+            target_error_pixels: 4.0,
+            maximum_level: 11,
+            minimum_level: 0,
+            budget: 10_000,
+            refine_at: None,
+            target_vertex_pixels: None,
+        };
+        let flat = |_: TileKey| Deviation {
+            error_m: 0.0,
+            shore_error_m: 0.0,
+            min_radius_m: PLANET_RADIUS_M,
+            max_radius_m: PLANET_RADIUS_M,
+        };
+        // The coast plane y = 0 passes through the sub-camera point (+X), so it
+        // sits inside the central view. The buffer must find it from the patch
+        // interiors alone and refine to level 11.
+        let land_at = |key: TileKey| key.center().y > 0.0;
+        let cut = select_coastal(&view, &BTreeSet::new(), flat, land_at);
+        assert_eq!(cut.budget_limited, 0);
+        assert_eq!(cut.patches.iter().map(|p| p.key.level()).max(), Some(11));
+        // Without the buffer the flat view stays at the six roots.
+        assert_eq!(select(&view, &BTreeSet::new(), flat).patches.len(), 6);
+    }
+
+    #[test]
     fn covers_cube_seams_with_balanced_leaves() {
         let direction = DVec3::new(1.0, 1.0, 0.007).normalize();
         let cut = select(
@@ -396,10 +673,12 @@ mod tests {
                 minimum_level: 1,
                 budget: 280,
                 refine_at: Some((direction, 14)),
+                target_vertex_pixels: None,
             },
             &BTreeSet::new(),
             |_| Deviation {
                 error_m: 100.0,
+                shore_error_m: 0.0,
                 min_radius_m: PLANET_RADIUS_M,
                 max_radius_m: PLANET_RADIUS_M,
             },

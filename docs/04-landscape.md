@@ -58,8 +58,10 @@ and forelands extend into the hinterland rather than stopping at a cell edge.
 `structural_bed()` adds scale-dependent structure:
 
 - **Coast and shelf:** noise around the shoreline, a shelf profile and a seabed.
-- **Fold belts:** warped ridged noise, oriented by the across-strike tensor.
-- **Highlands:** broad inherited provinces, plateaus and lowlands.
+- **Lowlands:** broad folds and gentle inherited relief across the low valleys.
+- **Fold belts:** an upland blend adds warped ridges and shorter spurs, oriented
+  by the across-strike tensor. Relief tapers before the macro clamp to retain
+  separate summits.
 - **Shore preservation:** the result is clamped so it cannot flip the land/sea
   sign near the physical shoreline; beyond ±85 m the sign is preserved exactly.
 
@@ -120,7 +122,9 @@ boundary conditions through macro reach crossings.
 `Region::new` runs three nested regular grids (`SCALES = [24, 48, 96]`):
 
 1. Sample the macro parent and its conditioning.
-2. Add deterministic seed relief and preserve coast signs.
+2. Add deterministic seed relief at roughly 9, 5 and 2 km. Upland relief
+   develops narrower crests and taller headwalls. This extra relief fades
+   with elevation, toward the coast and inside the protected reach corridors.
 3. Route water through the domain, including reach inflows from the macro
    network and neighbouring regions.
 4. Incise channels, deposit sediment, and stabilize the bed.
@@ -258,6 +262,12 @@ regional uncertainty. The result includes an error in metres and conservative
 min/max radii for culling. The estimate does not bound between-probe extrema; it
 is a practical LOD signal, not a mathematical guarantee.
 
+It also reports a horizontal `shore_error_m` when the patch centre or a probe is
+land and another is water: `0.20 × patch edge span`, zero otherwise. This is the
+displacement a vertex-grid coastline hides inside the patch. It shrinks with the
+level, so the cut stops on its own; 20 % of the span is the cap that avoids the
+over-refinement of a raw half-span term.
+
 ## 5. Cut selection (`cut.rs`)
 
 `cut::select(view, previous_splits, error_fn)` builds the resident patch set:
@@ -265,12 +275,19 @@ is a practical LOD signal, not a mathematical guarantee.
 1. Start with the six level-zero faces.
 2. For each candidate, project its geometric error to pixels:
    `focal_pixels × error_m / distance`.
-3. Split while projected error exceeds `target_error_pixels` and the level is
+3. When `target_vertex_pixels` is set, also project the patch's drawn vertex
+   spacing (`2R / (2^level · SEGMENTS)`) and rescale it so the same pixel
+   threshold is the spacing target. Close air views use this because radial
+   relief can already be below the pixel target while vertices are far apart.
+4. Above 200 km, a mixed land/water patch's `shore_error_m` joins the priority,
+   so coastlines refine by horizontal displacement rather than radial relief.
+   Below 200 km the radial/spacing cut already dominates and the term is ignored.
+5. Split while the priority exceeds `target_error_pixels` and the level is
    below `maximum_level` and the patch budget.
-4. Split neighbours toward coarser leaves to keep a **2:1 balanced** cut.
-5. Mark edges whose neighbour is coarser (`coarser_edges`) and record the
+6. Split neighbours toward coarser leaves to keep a **2:1 balanced** cut.
+7. Mark edges whose neighbour is coarser (`coarser_edges`) and record the
    coarsest incident level at each corner.
-6. Track how many patches are budget-limited or level-limited.
+8. Track how many patches are budget-limited or level-limited.
 
 A previous split remains eligible down to 75 % of its threshold, reducing
 flicker. `refine_at` prioritizes a specific direction/level for ground mode.
@@ -332,9 +349,13 @@ The fractions sum to 1. Inputs include:
 
 - climate tree/grass fractions, precipitation and soil water;
 - local grade over a 240 m baseline;
-- reconstructed sediment and depression;
+- reconstructed sediment and depression, faded out as the vertex spacing
+  approaches the ~400 m regional grid so coarse cover does not alias;
 - erodibility province;
-- patch noise at metre, 120 m, 490 m, 1.4 km and 710 km scales;
+- patch noise at metre, 120 m, 490 m, 1.4 km and 710 km scales. The 120 m and
+  490 m patterns fade toward their 0.5 mean as `spacing_m` approaches their
+  Nyquist limits (120 m/2 and 490 m/2), so coarse vertex colour does not alias;
+  spacing 0 keeps the original values bit-for-bit.
 - grounded ice and snow;
 - water exclusion.
 
@@ -353,7 +374,8 @@ resolution. For each sample it combines:
 - crust maturity and erodibility province;
 - snow/ice cover, optionally smoothed by a spherical `FrozenFilter` to remove
   stencil gradient turns at ice margins;
-- elongated tonal bands at 143 km and 55 km wavelength.
+- elongated tonal bands at 143 km and 55 km wavelength, each faded as the atlas
+  sample spacing approaches its wavelength.
 
 `palette()` returns two four-component values:
 
@@ -365,8 +387,13 @@ herbaceous, dry cover, rock, soil, alluvium, snow, land ice). It is shared by th
 orbital atlas and the regional terrain materials, so orbit and ground use the
 same physical colour vocabulary.
 
-`PALETTE_VERSION = 11` participates in `AppearanceKey`, so palette changes
-invalidate cached appearance without touching geometry.
+Bands below the atlas sample spacing are not baked; the terrain shader adds the
+~0.25–33 km range procedurally (see `docs/05-rendering-app.md` §5), so the atlas
+does not need a larger face to show midsize structure.
+
+`PALETTE_VERSION = 12` participates in `AppearanceKey`, so palette changes
+invalidate cached appearance without touching geometry. Version 12 covers the
+coarser vertex-colour meaning after the 120 m/490 m ecology spacing gates.
 
 ## 9. Overlays
 
@@ -388,8 +415,8 @@ how overlays are painted and published.
   reconstruction adds plausible structure, not hidden precise physics.
 - Regional channels are a single inferred reach corridor. Straight reaches,
   simple banks and featureless shorelines remain visible at close range.
-- The reconstruction preserves the shoreline sign but can move the exact coast
-  within its ±900 m allowance.
+- The parent can move the exact shoreline within the coastal height band.
+  Regional relief uses the parent shoreline sign outside low river mouths.
 - The geometric-error estimate is sampled, not a strict bound.
 - `Conditioning.across_strike_cross_terms` is carried but not consumed by the
   current structural relief; only the diagonal `across_strike` axis is used.

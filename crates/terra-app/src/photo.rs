@@ -124,8 +124,18 @@ fn start_photo(
         return;
     }
     let (transform, projection, exposure, tonemapping, dither, atmosphere, msaa) = *camera.view;
-    let width = camera.window.physical_width().max(1);
-    let height = camera.window.physical_height().max(1);
+    let [width, height] = camera.lab.as_ref().map_or(
+        [
+            camera.window.physical_width().max(1),
+            camera.window.physical_height().max(1),
+        ],
+        |lab| {
+            [
+                lab.fixture.viewport[0].max(1),
+                lab.fixture.viewport[1].max(1),
+            ]
+        },
+    );
     let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let extent = image.texture_descriptor.size;

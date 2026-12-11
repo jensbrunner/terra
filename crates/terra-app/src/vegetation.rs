@@ -527,7 +527,7 @@ pub fn setup(
         reflectance: options.reflectance(0.28),
         unlit: options.unlit,
         diffuse_transmission: if options.foliage_transmission {
-            0.16
+            0.28
         } else {
             0.0
         },

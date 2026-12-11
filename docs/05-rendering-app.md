@@ -41,7 +41,8 @@ value read at startup:
 `--no-specular`, `--no-detail`, `--no-material-normals`, `--no-water`,
 `--no-vegetation`, `--orbital-roots`, `--orbital-weights`,
 `--orbital-directions`, `--orbital-swatches`, `--physical-light`,
-`--solar-time`, `--game-light`, `--clouds`.
+`--solar-time`, `--game-light`, `--clouds`, `--no-clouds`, `--only-terrain`, `--only-water`,
+`--only-cover`, `--only-sky`.
 
 The default window is windowed and sized to 95% of the primary monitor in each
 dimension, then centred; it is not fullscreen and leaves a visible border. This
@@ -64,10 +65,10 @@ current window rather than a fixed 1080×760 frame.
 
 Startup spawns:
 
-- the player camera: HDR, AgX tonemapping (or none with `--unlit`), EV100 15,
-  `Msaa::Off`, atmosphere settings with a 140 km aerial LUT;
+- the player camera: HDR, AgX tonemapping (or none with `--unlit`), EV100 14.55,
+  `Msaa::Sample4` (4× MSAA), atmosphere settings with a 140 km aerial LUT;
 - an optional planetary `Atmosphere` shell;
-- a directional sun (82,000 lx, Earth sun disk);
+- a warm directional sun (88,000 lx, Earth sun disk);
 - a survey-marker glTF and a simple procedural shelter;
 - global ambient light, whose brightness is driven later by `sky_fill`.
 
@@ -115,11 +116,11 @@ clears the selected point when the world ID changes.
 
 `crates/terra-app/src/camera.rs` implements a spherical rig with three modes.
 
-| Mode | Start altitude | Start tilt | Notes |
+| Mode | Start altitude | Start angle from nadir | Notes |
 | --- | ---: | ---: | --- |
 | Orbit | 12,000 km | 0 | Left-drag pans; scroll zooms |
-| Aircraft | 10 km | ~67° down | Mouse looks; `Esc` → Orbit |
-| Ground | 1.68 m eye height | ~85° down | Walk with `WASD` |
+| Aircraft | 10 km | ~67° | Mouse looks; `Esc` → Orbit |
+| Ground | 1.68 m eye height | ~85° | Walk with `WASD` |
 
 - FOV is 54°; near plane is 0.03 m on the ground and scales with altitude in the
   air; far plane is 80,000 km.
@@ -142,13 +143,26 @@ clears the selected point when the world ID changes.
 
 | Setting | Orbit | Aircraft | Ground |
 | --- | ---: | ---: | ---: |
-| Target screen error | 1.8 px | 1.8 px | 1.8 px |
-| Max level (normal) | 12 | 12 | 17 focus |
-| Patch budget | 100 | 190 | 360 |
+| Target screen error | 4.0 px | 4.0 px | 1.8 px |
+| Max level (normal) | adaptive `[8, 15]` (11 floor in the mid-orbit band) | adaptive `[8, 15]` | 17 focus |
+| Patch budget | 2,000 below 500 km; 10,000 from 500 km to 5,000 km; 4,000 whenever viewport height ≥ 2,000 px | 3,000 | 360 |
+| Vertex spacing target | 5.5 px | 9 px | off |
 
-Below 500 m altitude, the focus level rises from 12 toward 17 as the camera
-approaches the surface. `refine_at` forces the patch under the camera to the
-focus level.
+`maximum_level` comes from `detail_level(altitude, viewport_y)`: it solves for a
+level whose `2R / (2^level · SEGMENTS)` vertex spacing is at most about 2.5
+pixels at nadir and clamps the helper to `[4, 15]`. Air modes then raise the
+result to at least 8, and to 11 between 500 km and 5,000 km, so the P2 shoreline
+term can reach its stop. The helper alone gives 5 at 12,000 km, 11 at 290 km and
+15 at 10 km. Below 500 m the focus level rises toward 17 and `refine_at` pins the
+patch under the camera to it. Below 2,000 km the air modes also set
+`target_vertex_pixels`, so the cut splits on projected vertex spacing even where
+radial relief is already under target; the values above are the measured fit
+inside the Orbit and Flight budgets. The 500 km–5,000 km band raises the budget
+to 10,000 because a level-11 coastline (the 1,880 km silhouette) needs ~9,100
+patches with `budget_limited == 0`. The 12,000 km survey leaves the spacing term
+off; its coast patches refine on the horizontal shore error instead, and the rest
+of the cut still stops near level 1 on radial error. A high-DPI viewport raises
+the orbit budget to 4,000 before the altitude bands are considered.
 
 ## 4. Terrain streaming
 
@@ -163,14 +177,18 @@ uploads.
 - LOD selection runs at most every ~90 ms.
 - Field-only refreshes run every 500 ms, or 1,250 ms while a refined atlas
   exists and the simulation is not paused.
-- Stale batches are cancelled after 5 s.
+- Stale batches are cancelled after 120 s. The settled 10 km flight cut takes
+  ~17 s, the 290 km cut ~33–40 s, and the level-11 1,880 km cut ~113 s to build;
+  the older 5 s and 80 s deadlines cancelled the coast batch before it could
+  publish.
 - Uploads stage at most 4 MiB or 32 tiles per frame. Entities stay hidden until
   the render asset is actually resident.
 
 ### Cache and reuse
 
-- `BuildCache` keeps up to 64 MiB of prepared geometry and 8,192 deviation
-  entries, evicting by least-recent use.
+- `BuildCache` keeps up to 128 MiB of prepared geometry and 8,192 deviation
+  entries, evicting by least-recent use. Air cuts hold ~2,800 patches (~67 MiB)
+  after P0, so the old 64 MiB cap evicted tiles the same cut still needed.
 - `Selection` compares `SolidKey`, `WaterKey` and `AppearanceKey`. A compatible
   tile reuses its solid geometry; water-only updates rebuild water; appearance
   updates recolor vertices and rebake the atlas without touching solid meshes.
@@ -206,30 +224,41 @@ rebuilt for a camera move.
 `GroundSurface` is an `ExtendedMaterial<StandardMaterial, GroundSurface>`
 (`material.rs`). It adds:
 
-- a uniforms block with the moving render origin modulo 65,536 m, a
-  planet-origin vector, inspection light, and feature flags (material normals,
-  water, detail);
+- a uniforms block with the moving render origin modulo 65,536 m,
+  planet origin, inspection light, feature flags, and atlas metadata;
 - a 12-layer `texture_2d_array` containing the orbital atlas.
 
-Two UV channels carry linear cover fractions from the CPU: rock/vegetation and
-soil/ice. The fragment shader `ground_surface.wesl`:
+Solid vertices carry linear reflectance and squared roughness in the colour
+attribute. The two UV pairs carry rock/vegetation fractions, soil fraction and
+the vertex sampling spacing. The separate cover diagnostic draws the ecology's
+snow and grounded-ice fractions. The shared sampling tier at stitched vertices
+gives both sides the same colour, coverage and spacing.
 
-1. addresses the cube atlas with the same face axes and tie rules as
-   `terra_landscape::Face::coordinates`;
-2. corrects per-mip edge-texel centers and blends adjacent mips to avoid seams;
-3. applies band-limited procedural detail: rock fractures/ledges, canopy/litter,
-   soil deposits/gravel/grit, and anisotropic ice;
-4. blends atlas colour with local vertex colour by distance, pixel footprint and
-   inspection weight;
-5. chooses water optics for water meshes, including inland-water detection from
-   vertex alpha and sea-ice suppression of detail;
-6. applies an analytical “inspection” shade in orbit, or standard PBR otherwise.
+The terrain shader compares local vertex spacing with atlas texel size and the
+pixel footprint. It blends toward vertex reflectance in close views where the
+mesh can show more detail and fades to atlas colour in wide views. Metre-scale
+material bands use the ecological fractions even when several pixels share
+almost the same material. The bands depict fractured rock, forest clumps, turf,
+gravel and ice. They filter using the world-space pixel footprint, and normal
+perturbation fades at grazing angles. Refined cuts also add relief shading
+at orbital and intermediate scales. Max root cuts skip the procedural bands.
+
+Water uses depth-dependent colour, inland-water roughness and the sea-ice mask.
+The refined material adds filtered swell and ripple normals, plus a grazing sky
+reflection when specular lighting is enabled. Wide orbit blends to analytical
+inspection lighting. Local views use Bevy's standard PBR lighting.
+
+The atlas corrects each mip's edge-texel centres before blending adjacent mips.
+It uses `min(sqrt(fx · fy), 2 · min(fx, fy))` for the angular footprint. Live and
+photo cameras both use HDR, AgX and 4× MSAA.
 
 ### Orbital atlas
 
 `orbital.rs` bakes a six-face cube texture array:
 
-- `COARSE = 64`, `REFINED = 512` texels per face;
+- `COARSE = 64`, `REFINED = 512`, and a `LARGE = 1024` atlas while the camera is
+  between 500 km and 5,000 km altitude, where the water shoreline is the largest
+  screen-space feature;
 - 12 array layers: six land (linear RGB + squared roughness) and six water
   (linear RGB + sea-ice fraction);
 - sRGB encoding for colour and linear alpha/coverage;
@@ -238,13 +267,34 @@ soil/ice. The fragment shader `ground_surface.wesl`:
 - `Rgba8UnormSrgb`, 2-D array, mip-major, linear sampler.
 
 A refined atlas is 16 MiB including mips; a coarse atlas is 256 KiB. Atlas bakes
-are cancelled when a new cut supersedes them.
+are cancelled when a new cut supersedes them. The 1024 face costs 64 MiB, ~2.76 s
+bake and ~0.95 s upload, so it is used only in the 500 km–5,000 km band where the
+water shoreline is the largest screen-space feature. At 12,000 km it changed the
+frame by a mean of 0.2 levels, so the global 512 atlas remains the default there
+(see `PLAN-RESULTS.md` P3).
+
+The P3 regional clipmap is a second, 2-D land texture (`REGION = 128`, 87 KiB
+with mips) over a face-aligned square window of `clamp(altitude × 8, 100 km,
+4,000 km)`. The window is 2,320 km at 290 km and 100 km at 10 km; with 128
+texels that is about 18 km and 0.8 km per texel. At 12,000 km the window caps at
+4,000 km and gives about 31 km per texel, coarser than the 512 atlas at 19.6 km,
+so the clipmap adds no sharpness there and can be softer than the atlas; it
+matters only below roughly 300 km, where its texel is smaller than the atlas
+texel. The shader uses binding 103
+(reusing the atlas sampler) only inside the window and on the chosen face;
+elsewhere, on water, and when no clipmap was committed it falls back to the
+global atlas. The clipmap metadata is published only with the `REFINED` atlas;
+`LARGE`, `COARSE` and Max therefore use the global atlas even if a region was
+baked. 512/1024 regional textures sampled white on the test Metal backend, so
+128 is the verified size.
 
 ### Sky and atmosphere shaders
 
 - `sky_composite.wesl` is adapted from Bevy 0.20.1 (MIT; license file alongside)
   and replaces only Bevy’s fullscreen sky fragment. It reuses Bevy’s atmosphere
-  LUTs and bindings.
+  LUTs and bindings. It blends into ray integration near the top of the
+  atmosphere and around the inner-shell tangent, where the LUT's two
+  transmittance branches can leave a colour stripe on terrain.
 - `clouds.wesl` renders the optional weather layer.
 - `height_check.wgsl` is used only by `--check-gpu` to verify an R32Float
   compute/load round trip.
@@ -259,11 +309,12 @@ glTF embedded in the binary; vegetation and the shelter are procedural.
 - exponential falloff terms at 8 km and 1.2 km;
 - a broad ozone layer centered 25 km above the sea datum;
 - shell from 9 km below to 92 km above the sea surface;
-- ground albedo (0.20, 0.24, 0.16).
+- ground albedo (0.20, 0.24, 0.16);
+- reduced scattering and aerosol extinction for clearer foreground terrain.
 
 Sun modes:
 
-- **Game** — a fixed “survey daylight” at the approach site, blended to a
+- **Game** — afternoon survey daylight at the approach site, blended to a
   view-relative inspection light as orbit widens above 40–200 km.
 - **Physical / Calendar** — declination and subsolar longitude from the
   simulation’s `millis_of_year`; year-zero midnight shows the night side.
@@ -292,6 +343,8 @@ plant shadows.
 
 - visible only above 5,300 m, in Natural view, with atmosphere and sun enabled,
   and never at Max;
+- enabled in normal launches, with `--no-clouds` to disable it. Automated
+  captures and benchmarks use `--clouds` to opt in;
 - six cube faces, 64 intervals, 65 × 65 vertices, 49,152 triangles;
 - per-vertex cloud fraction/humidity/precipitation, east/north wind and radial
   normal;
@@ -360,7 +413,7 @@ shelter sits 4.5 m east and 3.5 m north of the marker.
 - day/night lighting toggle (Game sun mode only);
 - cloud toggle (disabled at Max);
 - ground marker/rebase controls;
-- scenic views (highest relief, low coast, survey site);
+- scenic views (a low aircraft approach to the highest land cell, low coast, survey site);
 - world settings (seed, frequency 1–128, relief, erosion, sea level, Generate);
 - checkpoint path, Save, Load;
 - frame time, patch count, snapshot time, terrain busy/ready state;
@@ -411,7 +464,7 @@ eight seconds and back in eight more, and records:
 
 `--benchmark-window flight|orbit` runs Max for the 20–80 Myr window and reports
 throughput, lag and publication age. `--stress-publication` cycles speeds,
-regenerates a world, and requires the new cut to settle within 15 s.
+regenerates a world, and requires the new cut to settle within 120 s.
 
 ### Visual lab
 
@@ -428,19 +481,24 @@ regenerates a world, and requires the new cut to settle within 15 s.
 - apply a 90 s watchdog per stage; a timed-out stage or missing screenshot exits
   with an error.
 
+An explicit `--viewport WxH` is kept as the fixture/LOD/capture size even if the
+OS clamps the on-screen window. The photo camera renders to an offscreen target
+of that size, so a 2× viewport (for example `3200x3160`) produces a true
+high-DPI still rather than an upscaled window copy.
+
 Fixture families:
 
 | Family | Names |
 | --- | --- |
-| Core | `flight`, `orbit`, `orbit-polar`, `orbit-route`, `orbit-zoom`, `orbit-local`, `orbit-roundtrip`, `ground`, `ground-route`, `glacier`, `snowline`, `horizon-pan`, `coast-route` |
+| Core | `flight`, `mountains`, `orbit`, `orbit-polar`, `orbit-route`, `orbit-zoom`, `orbit-local`, `orbit-roundtrip`, `ground`, `ground-route`, `glacier`, `snowline`, `horizon-pan`, `coast-route` |
 | Forest | `forest-orbit`, `forest-10km`, `forest-1km`, `forest-100m`, `forest-ground`, `forest-edge`, `forest-roundtrip` |
 | Shared valley | `valley-orbit`, `valley-aircraft`, `valley-low`, `valley-ground`, `valley-flythrough`, `valley-walk`, `valley-mouth`, `valley-shore` |
 | Sparse comparison | `sparse-orbit`, `sparse-aircraft`, `sparse-low`, `sparse-ground` |
 
 Lab flags include `--lab-low-sun`, `--lab-clearance`, `--lab-nadir`,
-`--layer`, `--switch-layer`, `--season-update`, `--appearance-update`,
-`--water-update`, `--lab-macro-maps`, `--lab-rebase`, `--lab-max-cycle`,
-`--lab-no-motion-photos` and `--probe`.
+`--lab-raw-bed`, `--layer`, `--switch-layer`, `--season-update`,
+`--appearance-update`, `--water-update`, `--lab-macro-maps`, `--lab-rebase`,
+`--lab-max-cycle`, `--lab-no-motion-photos` and `--probe`.
 
 `lab/macro_maps.rs` additionally writes global DEM/conditioning/river maps and
 PGM height rasters; `lab/phase02.rs` is a frozen comparison DEM.
@@ -476,7 +534,21 @@ report GPU and display numbers separately.
   and no plants at Max.
 - Clouds are a single thin layer and do not cast shadows.
 - Displayed terrain can lag the simulation; the UI shows both times.
-- The prepared cache is 64 MiB. Large traversals can evict and rebuild tiles.
+- The prepared cache is 128 MiB. Large traversals can still evict and rebuild
+  tiles.
+- Low air below ~500 m is level-capped at 15/16. At 100 m and 38 m the 4 px
+  target would need level 21/22, beyond `MAX_LEVEL = 19`; `sparse-low` would need
+  level 18 and ~64× its patch count. This is a deliberate cost limit.
+- The 1,880 km transition shoreline is refined to level 11 for mixed shore
+  patches, and the 10,000-patch budget reaches `budget_limited == 0`
+  (`lod_px 3.999`, ~113 s at 1600×1580). The moving orbit-zoom frame is smooth at
+  that level. The wide settled frame still shows patch-scale white/blue steps:
+  probes report full level-8–10 solid and water meshes at mixed adjacent levels,
+  while a scanline puts the visible boundary at ~level 7. The water polygon is
+  therefore coarser than the solid at the coast, not a missing mesh. Removing the
+  steps needs sub-patch water and sea-level clipping at one level for both sides
+  in mesh generation; further cut selection or apron work has not changed it.
+  Details and the failed buffer experiments are in `PLAN-RESULTS.md` P5.
 - The worker command channel can reject commands when full.
 - GPU adapter availability is environment-dependent on macOS sandboxes.
 - `--check-gpu` exists because the rendering path expects R32Float texture

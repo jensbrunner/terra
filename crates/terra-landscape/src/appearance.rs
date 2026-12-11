@@ -41,7 +41,7 @@ use crate::{EnvironmentSample, Landscape, fields::feather, sample_environment};
 ///
 /// Participates in [`crate::AppearanceKey`]; bump whenever rendered colour
 /// meaning changes.
-pub(crate) const PALETTE_VERSION: u32 = 11;
+pub(crate) const PALETTE_VERSION: u32 = 12;
 
 /// Eight-way land-cover mixture shared by the orbital atlas and terrain.
 ///

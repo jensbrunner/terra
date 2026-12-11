@@ -538,31 +538,60 @@ fn structural_bed(p: DVec3, base: f64, field: Conditioning, seed: u32, has_shore
         return shore_bed + seabed.min(-0.75 * shore_bed.min(0.0));
     }
 
-    // Land: warp the sample, then mix ridged fold noise whose orientation is
-    // taken from the across-strike tensor. Broad noise keeps provinces
-    // discontinuous instead of imposing one global elevation band.
     let broad = noise(30.0, 321);
-    let warped = p + 0.012 * DVec3::new(broad, noise(27.0, 91), noise(32.0, 53));
-    let fold = |scale, salt| {
-        let ridge = 1.0 - value_noise(warped * scale, seed.wrapping_add(salt)).abs();
-        ridge * ridge - 0.52
-    };
     let axis = field.across_strike * field.across_strike;
-    let fold = (axis.x * fold(DVec3::new(154.0, 39.0, 39.0), 681)
-        + axis.y * fold(DVec3::new(39.0, 154.0, 39.0), 117)
-        + axis.z * fold(DVec3::new(39.0, 39.0, 154.0), 759))
-        / axis.element_sum().max(1e-9);
+    let directional = |fold: &dyn Fn(DVec3, u32) -> f64, across, along| {
+        (axis.x * fold(DVec3::new(across, along, along), 681)
+            + axis.y * fold(DVec3::new(along, across, along), 117)
+            + axis.z * fold(DVec3::new(along, along, across), 759))
+            / axis.element_sum().max(1e-9)
+    };
     let highland = feather((base - 300.0) / 1050.0);
-    // Broad, discontinuous inherited provinces give smooth initial highlands
-    // ranges without roughening every plateau or absolute elevation band.
     let province = feather((noise(9.0, 2828) + 0.18) / 0.82);
-    let belt = (field.ruggedness + 0.64 * highland * province).min(1.0);
-    let belts = belt * (285.0 * broad + 795.0 * fold)
-        + 255.0 * highland * (province - 0.32) * noise(17.0, 141);
-    let plateau = field.plateau * (110.0 * broad - 125.0 * noise(57.0, 91));
-    let lowlands = (1.0 - field.ruggedness) * (58.0 * broad - 95.0 * field.foreland);
-    let interior = feather(base / 370.0);
-    let relief = interior * (belts + plateau + lowlands);
+    let upland = feather((base - 640.0) / 510.0);
+    let mut relief = 0.0;
+    if upland < 1.0 {
+        // Broad folds and gentle lowlands preserve established valley controls.
+        let warped = p + 0.012 * DVec3::new(broad, noise(27.0, 91), noise(32.0, 53));
+        let fold = directional(
+            &|scale, salt| {
+                let ridge = 1.0 - value_noise(warped * scale, seed.wrapping_add(salt)).abs();
+                ridge * ridge - 0.52
+            },
+            154.0,
+            39.0,
+        );
+        let belt = (field.ruggedness + 0.64 * highland * province).min(1.0);
+        let belts = belt * (285.0 * broad + 795.0 * fold)
+            + 255.0 * highland * (province - 0.32) * noise(17.0, 141);
+        let plateau = field.plateau * (110.0 * broad - 125.0 * noise(57.0, 91));
+        let lowlands = (1.0 - field.ruggedness) * (58.0 * broad - 95.0 * field.foreland);
+        relief += (1.0 - upland) * (belts + plateau + lowlands);
+    }
+    if upland > 0.0 {
+        // Shorter wavelengths across strike produce sharply defined ridges and
+        // spurs in the uplands. The warp bends the crests around local terrain.
+        let warped = p + 0.0045 * DVec3::new(noise(92.0, 321), noise(86.0, 91), noise(103.0, 53));
+        let ridge = directional(
+            &|scale, salt| {
+                let n = value_noise(warped * scale, seed.wrapping_add(salt));
+                let crest = 1.0 - (n * n + 0.0036).sqrt();
+                crest.powi(3) - 0.36
+            },
+            420.0,
+            105.0,
+        );
+        let belt = (0.74 * field.ruggedness
+            + 0.61 * field.deformation
+            + highland * (0.32 + 0.70 * province))
+            .min(1.0);
+        let ranges = 270.0 * broad + 1950.0 * ridge + 540.0 * noise(850.0, 141);
+        // Compress the extremes before the overall macro bound, so neighbouring
+        // summits retain distinct peaks instead of sharing a clipped flat top.
+        let bounded = ranges / (1.0 + (ranges / 825.0).powi(2)).sqrt();
+        relief += upland * belt * bounded;
+    }
+    let relief = feather(base / 370.0) * relief;
     // Fade inland, and keep positive land above 25% of the shore bed while
     // capping the total at base + 900 m (the coastal term cancels out).
     shore_bed + relief.clamp(-0.75 * shore_bed.max(0.0), 900.0 - coastal)

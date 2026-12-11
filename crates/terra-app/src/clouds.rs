@@ -9,7 +9,7 @@
 //!
 //! The shell exists only when all of these hold ([`update`]):
 //!
-//! - the `Clouds` UI toggle is on (`--clouds` at startup);
+//! - the `Clouds` UI toggle is on;
 //! - atmosphere and sun are both enabled;
 //! - the speed is not `Speed::Max`;
 //! - the overlay is [`Overlay::Natural`];

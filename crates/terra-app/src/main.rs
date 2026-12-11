@@ -218,11 +218,10 @@ fn calendar_sun(millis_of_year: u64) -> DVec3 {
     )
 }
 
-/// Fixed "survey daylight" for a site: sun mostly overhead, slightly from the
-/// west-southwest, in that site's local tangent frame.
+/// Fixed afternoon survey daylight in the site's local tangent frame.
 fn survey_daylight(direction: DVec3) -> DVec3 {
     let (east, north) = camera::tangent(direction);
-    (0.83 * direction - 0.50 * east + 0.22 * north).normalize()
+    (0.55 * direction - 0.76 * east + 0.34 * north).normalize()
 }
 
 /// Lighting style for the sun: inspection (studio-like, follows the view) or
@@ -239,6 +238,17 @@ enum Illumination {
 /// `parse` never fails — an unknown flag is simply ignored by every predicate.
 /// Capture, lab and benchmark runs force a scale factor of 1.0 elsewhere so the
 /// pixel measurements these flags gate are reproducible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayerFilter {
+    Terrain,
+    Water,
+    Cover,
+    Sky,
+}
+
+#[derive(Component)]
+struct SkyLayer;
+
 #[derive(Clone, Copy, Resource)]
 struct RenderOptions {
     unlit: bool,
@@ -257,6 +267,7 @@ struct RenderOptions {
     orbital_view: orbital::AtlasView,
     sun_mode: SunMode,
     orbital_roots: bool,
+    only_layer: Option<LayerFilter>,
 }
 
 impl RenderOptions {
@@ -302,6 +313,17 @@ impl RenderOptions {
                 SunMode::Game
             },
             orbital_roots: has("--orbital-roots"),
+            only_layer: if has("--only-terrain") {
+                Some(LayerFilter::Terrain)
+            } else if has("--only-water") {
+                Some(LayerFilter::Water)
+            } else if has("--only-cover") {
+                Some(LayerFilter::Cover)
+            } else if has("--only-sky") {
+                Some(LayerFilter::Sky)
+            } else {
+                None
+            },
         }
     }
 
@@ -367,7 +389,18 @@ impl Atlas {
             } else {
                 Illumination::Inspection
             },
-            clouds: args.has("--clouds"),
+            clouds: !args.has("--no-clouds")
+                && (args.has("--clouds")
+                    || ![
+                        "--lab",
+                        "--capture",
+                        "--flight-replay",
+                        "--benchmark-window",
+                        "--stress-publication",
+                        "--check-gpu",
+                    ]
+                    .iter()
+                    .any(|flag| args.has(flag))),
             ..Self::default()
         }
     }
@@ -500,6 +533,7 @@ fn main() {
                 ui::shortcuts.run_if(not(resource_exists::<lab::Lab>)),
                 camera::update,
                 terrain_render::update_terrain,
+                apply_layer_filter,
                 place_fixture,
                 vegetation::update,
                 terrain_render::move_origin,
@@ -546,6 +580,44 @@ fn main() {
     app.run();
 }
 
+/// Diagnostic per-layer filter for `--only-*` captures.
+#[allow(clippy::type_complexity)]
+fn apply_layer_filter(
+    options: Res<RenderOptions>,
+    mut query: Query<
+        (
+            &mut Visibility,
+            Option<&terrain_render::SolidLayer>,
+            Option<&terrain_render::WaterLayer>,
+            Option<&terrain_render::CoverLayer>,
+            Option<&SkyLayer>,
+        ),
+        Or<(
+            With<terrain_render::SolidLayer>,
+            With<terrain_render::WaterLayer>,
+            With<terrain_render::CoverLayer>,
+            With<SkyLayer>,
+        )>,
+    >,
+) {
+    let Some(only) = options.only_layer else {
+        return;
+    };
+    for (mut visibility, solid, water, cover, sky) in &mut query {
+        let show = match only {
+            LayerFilter::Terrain => solid.is_some(),
+            LayerFilter::Water => water.is_some(),
+            LayerFilter::Cover => cover.is_some(),
+            LayerFilter::Sky => sky.is_some(),
+        };
+        *visibility = if show {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+}
+
 /// Spawn the persistent scene: player camera, optional atmosphere shell, sun,
 /// ambient fill, the embedded survey marker and the procedural shelter.
 ///
@@ -574,24 +646,26 @@ fn setup(
         } else {
             DebandDither::Enabled
         },
-        Exposure { ev100: 15.0 },
+        Exposure { ev100: 14.55 },
         AtmosphereSettings {
             aerial_view_lut_max_distance: 140_000.0,
             ..default()
         },
-        Msaa::Off,
+        Msaa::Sample4,
     ));
     if options.atmosphere {
         commands.spawn((
             lighting::atmosphere(&mut medium),
             PlanetAtmosphere,
+            SkyLayer,
             PlanetPosition(DVec3::ZERO),
             Transform::IDENTITY,
         ));
     }
     commands.spawn((
         DirectionalLight {
-            illuminance: if options.sun { 82_000.0 } else { 0.0 },
+            illuminance: if options.sun { 88_000.0 } else { 0.0 },
+            color: Color::linear_rgb(1.0, 0.95, 0.86),
             shadow_maps_enabled: options.shadows,
             ..default()
         },
@@ -600,7 +674,7 @@ fn setup(
         SunDisk::EARTH,
     ));
     commands.insert_resource(GlobalAmbientLight {
-        color: Color::linear_rgb(0.69, 0.82, 1.0),
+        color: Color::linear_rgb(0.75, 0.87, 1.0),
         brightness: 0.0,
         ..default()
     });
@@ -972,7 +1046,7 @@ mod lighting_tests {
         let direction = |app: &App| app.world().get::<Transform>(light).unwrap().back();
         app.update();
         let daylight = direction(&app);
-        assert!(daylight.x > 0.75);
+        assert!((daylight.x - survey_daylight(DVec3::X).x as f32).abs() < 1e-6);
 
         app.world_mut().resource_mut::<CameraRig>().direction = DVec3::Y;
         app.update();
@@ -1056,7 +1130,14 @@ mod invocation_option_tests {
         assert_eq!(atlas.illumination, Illumination::Physical);
         assert!(atlas.clouds);
         assert_eq!(Atlas::default().illumination, Illumination::Inspection);
-        assert!(!Atlas::default().clouds);
+        let startup = |tokens: &[&str]| {
+            Atlas::from_args(&Args::from_values(
+                tokens.iter().map(|token| (*token).to_owned()),
+            ))
+        };
+        assert!(startup(&[]).clouds);
+        assert!(!startup(&["--lab", "capture-dir"]).clouds);
+        assert!(!startup(&["--no-clouds"]).clouds);
     }
 }
 

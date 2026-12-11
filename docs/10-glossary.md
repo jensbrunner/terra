@@ -144,6 +144,10 @@ placement must still exclude wet locations.
 **Orbital atlas** — Independent six-face, 12-layer cube texture holding land
 reflectance/roughness and water colour/sea ice.
 
+**Regional clipmap** — 128-texel land-only window on one cube face, baked beside
+the global atlas for closer orbit; outside the window, on water and with no
+clipmap committed the shader uses the global atlas.
+
 **Palette version** — Version tag in `AppearanceKey`; changing it invalidates
 cached colours.
 
@@ -155,7 +159,7 @@ cached colours.
 **Terrain worker** — Background thread that selects/builds tiles and bakes the
 orbital atlas.
 
-**Prepared cache** — Up to 64 MiB of built geometry retained for reuse.
+**Prepared cache** — Up to 128 MiB of built geometry retained for reuse.
 
 **Staged upload** — Hidden meshes/textures uploaded in bounded per-frame chunks,
 then made visible atomically at commit.

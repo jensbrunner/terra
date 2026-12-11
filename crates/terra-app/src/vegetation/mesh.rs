@@ -85,20 +85,23 @@ impl Shape {
             let angle = std::f32::consts::TAU * side as f32 / sides as f32;
             let normal = turn * Vec3::new(angle.cos(), 0.0, angle.sin());
             let t = row as f32 / (radii.len() - 1) as f32;
-            let bark = Vec3::new(0.105, 0.063, 0.037) * (0.74 + 0.31 * (angle * 3.0).cos().abs());
+            let ridges = (angle * 5.0 + 0.4 * t).cos() + 0.35 * (angle * 11.0 - t).sin();
+            let bark = Vec3::new(0.115, 0.077, 0.053) * (0.90 + 0.24 * ridges);
+            let center =
+                start.lerp(end, t) + turn * Vec3::X * (0.085 * (t * std::f32::consts::PI).sin());
             (
-                start.lerp(end, t) + radii[row as usize] * normal,
+                center + radii[row as usize] * (1.0 + 0.10 * ridges) * normal,
                 normal,
                 bark,
             )
         });
     }
 
-    /// A lobed crown as a deformed sphere: 9×6 rings near, 6×4 far. `phase`
+    /// A lobed crown as a deformed sphere: 14×9 rings near, 6×4 far. `phase`
     /// decorrelates neighbouring crowns; the lobing and light are procedural and
     /// deterministic, so the same variant always looks the same.
     fn foliage(&mut self, center: Vec3, radius: Vec3, tint: Vec3, near: bool, phase: f32) {
-        let (sides, rows) = if near { (9, 6) } else { (6, 4) };
+        let (sides, rows) = if near { (14, 9) } else { (6, 4) };
         self.rings(sides, rows, |side, row| {
             let azimuth =
                 std::f32::consts::TAU * (side as f32 + 0.30 * (row % 2) as f32) / sides as f32;
@@ -111,7 +114,10 @@ impl Shape {
             let lobed = 1.0
                 + 0.19 * (3.0 * azimuth + phase).sin() * (7.0 * elevation + phase).cos()
                 + 0.085 * (11.0 * azimuth - 3.0 * elevation).sin();
-            let light = 0.71 + 0.22 * n.y + 0.25 * (azimuth * 3.9 + row as f32 + phase).cos().abs();
+            let pockets = (azimuth * 4.0 + elevation * 5.4 + phase).sin();
+            let light = 0.77 + 0.31 * n.y + 0.26 * pockets * pockets;
+            let tips = Vec3::new(1.11, 1.04, 0.81);
+            let tint = tint.lerp(tint * tips, n.y.max(0.0));
             (
                 center + radius * n * lobed,
                 (n / radius).normalize(),
@@ -125,36 +131,41 @@ impl Shape {
 ///
 /// Detail 0 emits only three crown lobes and no trunk so distant instances stay
 /// cheap; details 1 and 2 add the flared stem, fork, four side branches and five
-/// crowns. Detail 2 raises ring counts and adds a small tuft per branch. The lean
-/// and colour differ per variant, which is the only visual variation between the
-/// three shared tree meshes.
+/// crowns. Detail 2 raises ring counts and adds smaller clusters along the
+/// crown outline. The variants have different stem profiles and crown widths.
 pub(super) fn tree(variant: usize, detail: usize) -> Shape {
     let near = detail == 2;
     let mut shape = Shape::default();
     let lean = [-0.45, 0.25, 0.65][variant];
-    let fork = Vec3::new(lean * 0.45, 3.75, 0.16);
-    let tip = Vec3::new(lean, 8.0, 0.25);
+    let height = [7.4, 9.5, 7.9][variant];
+    let spread = [1.13, 0.79, 1.02][variant];
+    let fork = Vec3::new(lean * 0.45, height * 0.46, 0.16);
+    let tip = Vec3::new(lean, height, 0.25);
     let color = [
-        Vec3::new(0.078, 0.152, 0.039),
-        Vec3::new(0.053, 0.125, 0.038),
-        Vec3::new(0.089, 0.150, 0.042),
+        Vec3::new(0.112, 0.183, 0.045),
+        Vec3::new(0.047, 0.133, 0.079),
+        Vec3::new(0.084, 0.166, 0.031),
     ][variant];
     if detail == 0 {
         shape.foliage(
             tip - Vec3::Y * 0.7,
-            Vec3::new(2.7, 2.65, 2.7),
+            Vec3::new(2.7 * spread, 2.65, 2.7 * spread),
             color,
             false,
             lean,
         );
         for i in 0..2 {
             let phase = lean + 2.6 * i as f32;
-            let side = Vec3::new(phase.cos() * 1.7, 6.1, phase.sin() * 1.6);
+            let side = Vec3::new(
+                phase.cos() * 1.7 * spread,
+                height * 0.77,
+                phase.sin() * 1.6 * spread,
+            );
             shape.foliage(side, Vec3::new(2.4, 1.9, 2.45), color * 0.95, false, phase);
         }
         return shape;
     }
-    let sides = if near { 9 } else { 5 };
+    let sides = if near { 16 } else { 6 };
     shape.branch(
         Vec3::new(0.0, -0.75, 0.0),
         fork,
@@ -162,13 +173,19 @@ pub(super) fn tree(variant: usize, detail: usize) -> Shape {
         sides,
     );
     shape.branch(fork, tip, &[0.22, 0.16, 0.09, 0.02], sides);
-    shape.foliage(tip, Vec3::new(2.45, 2.05, 2.35), color, near, lean);
+    shape.foliage(
+        tip,
+        Vec3::new(2.26 * spread, 2.05, 2.2 * spread),
+        color,
+        near,
+        lean,
+    );
     for i in 0..4 {
         let angle = 1.57 * i as f32 + lean;
-        let reach = 2.02 + 0.36 * (2.7 * angle).sin();
+        let reach = spread * (2.02 + 0.52 * (2.7 * angle).sin());
         let end = Vec3::new(
             angle.cos() * reach,
-            6.08 + 0.78 * (angle * 2.1).cos(),
+            height * 0.75 + 1.03 * (angle * 2.1).cos(),
             angle.sin() * reach,
         );
         shape.branch(
@@ -179,38 +196,48 @@ pub(super) fn tree(variant: usize, detail: usize) -> Shape {
         );
         shape.foliage(
             end + Vec3::Y * 0.55,
-            Vec3::new(2.02, 1.62, 1.95),
+            Vec3::new(1.72 * spread, 1.57, 1.76 * spread),
             color,
             near,
             angle,
         );
         if near {
-            let tuft = end + Vec3::new(angle.cos() * 0.95, 1.0, angle.sin() * 0.95);
-            shape.foliage(
-                tuft,
-                Vec3::new(0.91, 0.71, 0.84),
-                color * 1.10,
-                false,
-                angle + 1.0,
-            );
+            for j in 0..3 {
+                let phase = angle + 1.6 * j as f32;
+                let offset = Vec3::new(
+                    phase.cos() * 1.27,
+                    0.55 + 0.56 * j as f32,
+                    phase.sin() * 1.27,
+                );
+                shape.foliage(
+                    end + offset,
+                    Vec3::new(0.89, 0.78, 0.95),
+                    color * (0.82 + 0.15 * j as f32),
+                    false,
+                    phase,
+                );
+            }
         }
     }
     shape
 }
 
-/// Build the single grass clump: eleven narrow blades in a deterministic golden-
+/// Build the single grass clump: seventeen narrow blades in a deterministic golden-
 /// angle fan, with a brighter lit tip per blade. Opaque triangles, not alpha cards,
 /// so it needs no sorting and casts no shadow (the renderer adds
 /// `NotShadowCaster`).
 pub(super) fn grass() -> Shape {
     let mut shape = Shape::default();
-    for i in 0..11 {
+    for i in 0..17 {
         let angle = i as f32 * 2.39996;
         let out = Vec3::new(angle.cos(), 0.0, angle.sin());
         let across = out.cross(Vec3::Y);
-        let base = out * (0.025 * (i % 5) as f32);
+        let base = out * (0.050 * (i % 5) as f32);
         let h = 0.27 + 0.08 * (i % 4) as f32;
-        let color = Vec3::new(0.120, 0.186, 0.041) * (0.67 + 0.10 * (i % 5) as f32);
+        let color = Vec3::new(0.155, 0.227, 0.056).lerp(
+            Vec3::new(0.24, 0.198, 0.071),
+            f32::from(u8::from(i % 5 == 0)) * 0.64,
+        );
         let first = shape.position.len() as u32;
         for (point, light) in [
             (base - across * 0.024, 0.60),

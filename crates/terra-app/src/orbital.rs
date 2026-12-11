@@ -70,6 +70,12 @@ use terra_landscape::{Face, Landscape, OrbitalAppearance, TileKey};
 pub const COARSE: usize = 64;
 /// Texels per face for the refined atlas baked when the bed is already resident.
 pub const REFINED: usize = 512;
+pub const LARGE: usize = 1024;
+/// Texels per side of the regional clipmap.
+pub const REGION: usize = 128;
+/// Regional clipmap window bounds in metres, driven by camera altitude.
+const REGION_MIN_WINDOW_M: f64 = 100_000.0;
+const REGION_MAX_WINDOW_M: f64 = 4_000_000.0;
 /// Land array layers, one per cube face, at every mip level.
 pub const LAND_LAYERS: usize = 6;
 /// Water array layers stacked after the land layers. `ground_surface.wesl`
@@ -107,6 +113,67 @@ pub struct BakedAtlas {
     pub duration: Duration,
     /// The texture data, still unuploaded.
     pub image: Image,
+    /// Optional regional clipmap baked with this atlas.
+    pub region: Option<RegionAtlas>,
+}
+
+/// One regional clipmap request.
+#[derive(Clone, Copy, Debug)]
+pub struct RegionSpec {
+    /// View centre direction on the unit sphere.
+    pub center: DVec3,
+    /// Square window edge in metres.
+    pub window_m: f64,
+    /// Texels per side.
+    pub size: usize,
+}
+
+impl RegionSpec {
+    /// Window around the camera's nadir, sized from altitude.
+    ///
+    /// Low air views get a 100 km window; the wide survey caps at 4,000 km so
+    /// the visible continent is covered. 128 texels put the surface spacing near
+    /// 0.8 km at 10 km and about 31 km at the cap.
+    pub fn for_view(eye_m: DVec3, altitude_m: f64) -> Self {
+        Self {
+            center: eye_m.normalize(),
+            window_m: (altitude_m * 8.0).clamp(REGION_MIN_WINDOW_M, REGION_MAX_WINDOW_M),
+            size: REGION,
+        }
+    }
+}
+
+/// A baked regional clipmap and its face-window metadata.
+pub struct RegionAtlas {
+    pub image: Image,
+    pub size: usize,
+    pub bytes: usize,
+    pub duration: Duration,
+    pub face: Face,
+    /// Face-local `u0, v0, u1, v1` covered by the texture.
+    pub uv: [f64; 4],
+    /// Approximate angular size of one texel, used for mip selection.
+    pub texel_angle: f64,
+}
+
+/// Shader-facing regional clipmap metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionMeta {
+    pub face: Face,
+    /// Face-local `u0, v0, u1, v1` covered by the texture.
+    pub uv: [f32; 4],
+    /// Approximate angular size of one texel.
+    pub texel_angle: f32,
+}
+
+impl RegionAtlas {
+    pub fn meta(&self) -> RegionMeta {
+        RegionMeta {
+            face: self.face,
+            uv: self.uv.map(|value| value as f32),
+            texel_angle: self.texel_angle as f32,
+        }
+    }
 }
 
 /// Bake one atlas for the current [`Landscape`].
@@ -150,6 +217,105 @@ pub fn bake(
     })?;
     atlas.duration = started.elapsed();
     Some(atlas)
+}
+
+/// Bake one face-aligned regional clipmap window.
+///
+/// The window is a square in the face's U/V plane, clamped so it never leaves the
+/// chosen face. Directions outside the window use the global atlas; a window that
+/// meets a cube edge therefore falls back across that edge rather than wrapping
+/// into a different face's colour.
+pub fn bake_region(
+    landscape: &Landscape,
+    spec: RegionSpec,
+    view: AtlasView,
+    cancelled: impl Fn() -> bool,
+) -> Option<RegionAtlas> {
+    let started = Instant::now();
+    let size = spec.size.max(2);
+    let (face, center_u, center_v) = Face::coordinates(spec.center.normalize());
+    // Inset from the cube edge: directions on the far side of an edge resolve to
+    // the adjacent face and would fall back to the global atlas as a hard strip.
+    const EDGE_MARGIN: f64 = 0.03;
+    let span = (spec.window_m / (std::f64::consts::FRAC_PI_2 * PLANET_RADIUS_M))
+        .min(1.0 - 2.0 * EDGE_MARGIN);
+    let u0 = (center_u - 0.5 * span).clamp(EDGE_MARGIN, 1.0 - EDGE_MARGIN - span);
+    let v0 = (center_v - 0.5 * span).clamp(EDGE_MARGIN, 1.0 - EDGE_MARGIN - span);
+    let u1 = u0 + span;
+    let v1 = v0 + span;
+    let spacing = spec.window_m / (size - 1) as f64;
+    let appearance = OrbitalAppearance::new(landscape, spacing);
+    let weights = matches!(view, AtlasView::Weights);
+    let mut layers: Vec<Vec4> = Vec::with_capacity(size * size);
+    for y in 0..size {
+        if cancelled() {
+            return None;
+        }
+        for x in 0..size {
+            let u = u0 + (u1 - u0) * x as f64 / (size - 1) as f64;
+            let v = v0 + (v1 - v0) * y as f64 / (size - 1) as f64;
+            // One 2D land texture: water meshes keep the global atlas. This
+            // avoids a second array texture and its layer upload path.
+            let [land, _] = appearance.sample(face.direction(u, v), spacing, weights);
+            layers.push(land);
+        }
+    }
+    let mut bytes = Vec::with_capacity(size * size * 4 * 4 / 3);
+    let mut edge = size;
+    while edge > 0 {
+        if cancelled() {
+            return None;
+        }
+        for value in &layers {
+            bytes.extend(value.truncate().to_array().map(encode_srgb));
+            bytes.push(unit_byte(value.w));
+        }
+        if edge == 1 {
+            break;
+        }
+        layers = downsample_region(&layers, edge);
+        edge /= 2;
+    }
+    let byte_count = bytes.len();
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.label = Some("Terra regional clipmap land");
+    image.texture_descriptor.mip_level_count = size.ilog2() + 1;
+    image.data_order = TextureDataOrder::MipMajor;
+    image.sampler = ImageSampler::linear();
+    image.data = Some(bytes);
+    let span_angle = span * std::f64::consts::FRAC_PI_2;
+    Some(RegionAtlas {
+        image,
+        size,
+        bytes: byte_count,
+        duration: started.elapsed(),
+        face,
+        uv: [u0, v0, u1, v1],
+        texel_angle: span_angle / (size - 1) as f64,
+    })
+}
+
+/// Plain 2x2 box filter for one regional level.
+fn downsample_region(level: &[Vec4], edge: usize) -> Vec<Vec4> {
+    let next = edge / 2;
+    let mut reduced = Vec::with_capacity(next * next);
+    for y in 0..next {
+        for x in 0..next {
+            let i = 2 * (y * edge + x);
+            let sum = level[i] + level[i + 1] + level[i + edge] + level[i + edge + 1];
+            reduced.push(sum * 0.25);
+        }
+    }
+    reduced
 }
 
 /// Sample every face, share edges, then build the mip chain in place.
@@ -228,6 +394,7 @@ fn bake_samples(
         bytes: byte_count,
         duration: started.elapsed(),
         image,
+        region: None,
     })
 }
 

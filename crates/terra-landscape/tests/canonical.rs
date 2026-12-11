@@ -5,7 +5,7 @@
 //! and after building drawable tiles, must return identical values. Equality here
 //! is same-process bit identity; no cross-platform golden float bits are claimed.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use glam::DVec3;
 use terra_core::{
@@ -156,4 +156,35 @@ fn the_deepest_cell_is_ocean_and_the_highest_cell_is_dry() {
             .is_none_or(|water| water.kind != WaterKind::Ocean)
     );
     assert!(landscape.grounded_ice_m(cells[highest].center) >= 0.0);
+}
+
+#[test]
+fn mixed_land_water_patches_report_a_shore_error() {
+    let snapshot = snapshot();
+    let landscape = Landscape::new(Arc::clone(&snapshot));
+    // One representative key per level-4 tile; level 4 is coarse enough that a
+    // coastline crossing a patch is common, and cheap enough to scan.
+    let mut keys = BTreeSet::new();
+    for cell in snapshot.surface.cells() {
+        keys.insert(TileKey::at(cell.center, 4));
+    }
+    let deviations: Vec<_> = keys
+        .iter()
+        .map(|&key| (key, landscape.geometric_error(key)))
+        .collect();
+    let span = std::f64::consts::FRAC_PI_2 * PLANET_RADIUS_M / 16.0;
+    let coastal: Vec<_> = deviations
+        .iter()
+        .filter(|(_, deviation)| deviation.shore_error_m > 0.0)
+        .collect();
+    assert!(!coastal.is_empty(), "the fixture should have a coast");
+    assert!(
+        deviations
+            .iter()
+            .any(|(_, deviation)| deviation.shore_error_m == 0.0),
+        "uniform patches must stay at zero"
+    );
+    for (_, deviation) in coastal {
+        assert!((deviation.shore_error_m - 0.20 * span).abs() < 1e-9);
+    }
 }

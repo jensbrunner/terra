@@ -201,7 +201,7 @@ worker scheduling, but it is not a durable cross-version identifier:
 not for saved feature identity. A feature that must survive a save needs an
 explicit stable record in the snapshot/checkpoint, not a revision hash.
 
-`GENERATOR_VERSION = 5` and `PALETTE_VERSION = 11` are part of the keys, so
+`GENERATOR_VERSION = 5` and `PALETTE_VERSION = 12` are part of the keys, so
 changing reconstruction or palette code invalidates caches even when the physical
 snapshot is unchanged.
 

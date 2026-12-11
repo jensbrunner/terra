@@ -99,6 +99,14 @@ impl Face {
         };
         (face, 0.5 * (u / major + 1.0), 0.5 * (v / major + 1.0))
     }
+
+    /// Face-local U/V in `0..=1` back to a unit direction.
+    ///
+    /// This is the inverse of [`Face::coordinates`] before normalization and
+    /// matches the shader's cube-plane addressing exactly.
+    pub fn direction(self, u: f64, v: f64) -> DVec3 {
+        self.cube(1.0, 2.0 * u - 1.0, 2.0 * v - 1.0).normalize()
+    }
 }
 
 /// A quadtree tile on one cube face.

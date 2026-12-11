@@ -620,7 +620,7 @@ fn relief_factor(site: MacroSample) -> f64 {
 
 /// Deterministic sub-macro relief in metres.
 ///
-/// Three noise octaves at 690 m × 2^scale carry the amplitude. This term is
+/// Three noise octaves at roughly 9.2, 4.6 and 2.3 km carry the amplitude. This term is
 /// analytic in the direction and seed only, so it is identical in neighbouring
 /// domains; it fades out at the coast (`site.bed_m / 170`). It is shared relief,
 /// not a solved residual, and no RNG draw order is involved.
@@ -630,8 +630,10 @@ fn seed_relief(p: DVec3, site: MacroSample, seed: u32, intervals: usize) -> f64 
         return 0.0;
     }
     let c = site.conditioning;
-    let amplitude =
-        (14.0 + 175.0 * relief_factor(site) + 20.0 * c.deformation) * (1.0 - 0.7 * c.foreland);
+    let upland = feather((site.physical_bed_m - 240.0) / 850.0);
+    let alpine = feather((site.physical_bed_m - 810.0) / 510.0);
+    let amplitude = (28.0 + 188.0 * relief_factor(site) + 96.0 * upland + 32.0 * c.deformation)
+        * (1.0 - 0.74 * c.foreland);
     let mut detail = 0.0;
     for (scale, n) in SCALES
         .into_iter()
@@ -640,9 +642,18 @@ fn seed_relief(p: DVec3, site: MacroSample, seed: u32, intervals: usize) -> f64 
     {
         let frequency = 690.0 * f64::from(1 << scale);
         let weight = [1.0, 0.58, 0.33][scale];
-        detail += weight * value_noise(p * frequency, seed.wrapping_add(n as u32));
+        let noise = value_noise(p * frequency, seed.wrapping_add(n as u32));
+        // Rounded crests at high elevations keep steep headwalls and softer
+        // hollows. The same analytic signal crosses all domain boundaries.
+        let crest = 1.0 - (noise * noise + 0.0036).sqrt();
+        let ridge = 2.6 * (crest.powi(3) - 0.37);
+        detail += weight * (noise + 0.85 * upland * (ridge - noise)) * amplitude;
+        // Alpine headwalls are concentrated on connected crests. Excavate
+        // shallower hollows between them while leaving foothills rounded.
+        let headwall = ((crest - 0.38).max(0.0) / 0.56).powi(2);
+        detail += weight * alpine * (740.0 * headwall - 220.0);
     }
-    detail * amplitude * coast
+    detail * coast
 }
 
 /// Approximate great-circle distance in metres from `p` to the chord `a..b`.

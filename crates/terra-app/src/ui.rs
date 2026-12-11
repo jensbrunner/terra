@@ -183,10 +183,14 @@ pub fn controls(
                                         .map_or(world.marker.direction, |(_, cell)| cell.center),
                                     _ => world.marker.direction,
                                 };
-                                if camera.mode == Mode::Ground {
-                                    camera.mode = Mode::Flight;
+                                if name == "Highest relief" {
+                                    camera.show_mountains(p);
+                                } else {
+                                    if camera.mode == Mode::Ground {
+                                        camera.mode = Mode::Flight;
+                                    }
+                                    rotate_front(&mut camera, p);
                                 }
-                                rotate_front(&mut camera, p);
                             }
                         }
                     });

@@ -15,13 +15,14 @@
 //   belong in `ground_surface.wesl` or `clouds.wesl`, not here.
 //
 // Terra's change
-//   One addition: near the top of the shell the LUT result is blended into
+//   Near the top of the shell the LUT result is blended into
 //   `raymarch_atmosphere` (`ray_weight`). The camera-linear LUT would spend slices
 //   outside the scattering medium once the eye is close to `atmosphere.outer_radius`,
 //   so from 14 km below that radius to 2 km below it, raymarched integration takes
 //   over when `rendering_method == 1` (`AtmosphereMode::Raymarched`). The LUT remains
 //   the only path at `Max`. Offsets are deliberately negative: `shell_offset` is
-//   measured towards the planet centre.
+//   measured towards the planet centre. A second blend straddles the inner
+//   tangent, where the transmittance ratio changes LUT branches.
 //
 // Derivative note: the sun radiance is sampled outside the branches so derivative-
 // based filtering happens in uniform control flow.
@@ -66,8 +67,13 @@ fn main(in: FullscreenVertexOutput) -> SkyOutput {
     // camera-linear LUT would spend slices outside the scattering medium.
     // Smoothstep is 0 at 14 km below the outer radius and 1 at 2 km below it.
     let shell_offset = radius - atmosphere.outer_radius;
-    let ray_weight = select(0.0, smoothstep(-14000.0, -2000.0, shell_offset),
-                            settings.rendering_method == 1u);
+    let shell_weight = smoothstep(-14000.0, -2000.0, shell_offset);
+    let inner_ratio = min(atmosphere.inner_radius / radius, 1.0);
+    let ground_tangent = -sqrt(1.0 - inner_ratio * inner_ratio);
+    // The LUT ratio switches integration direction here. The discretized
+    // branches can leave a thin coloured stripe across opaque terrain.
+    let horizon_weight = 1.0 - smoothstep(0.020, 0.045, abs(cosine - ground_tangent));
+    let ray_weight = select(0.0, max(shell_weight, horizon_weight), settings.rendering_method == 1u);
     var distance: f32;
     if sky {
         distance = max_atmosphere_distance(radius, cosine);

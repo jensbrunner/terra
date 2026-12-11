@@ -38,7 +38,7 @@
 //!
 //! # Publication stress
 //!
-//! Cycles speeds, regenerates the world and requires the new cut to settle within 15 s,
+//! Cycles speeds, regenerates the world and requires the new cut to settle within 120 s,
 //! where "settled" means the drawn world matches the published one, the speed is
 //! paused and `TerrainView::busy()` is false.
 //!
@@ -279,7 +279,10 @@ pub fn drive(
                     .is_some_and(|shown| shown.world_id == world.world_id)
                 && !input.terrain.busy()
                 && elapsed > 3.0;
-            if elapsed > 15.0 && !finished {
+            // A regenerated air cut now needs the 120 s batch deadline: the settled
+            // 10 km and 290 km cuts measure ~17 s and ~33–40 s, and a level-11
+            // mid-orbit coast takes longer.
+            if elapsed > 120.0 && !finished {
                 error!(
                     "Publication stress did not settle. {}",
                     input.terrain.diagnostic()

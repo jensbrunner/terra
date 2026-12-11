@@ -6,7 +6,7 @@ renders the same planet at orbital, aircraft and ground scale in a Bevy desktop
 application. A headless CLI exposes the simulation and terrain survey tools.
 
 These documents are a code-grounded handbook for the repository as it stands on
-**10 December 2026**. They describe the implementation in the working tree, not
+**11 December 2026**. They describe the implementation in the working tree, not
 only the last commit.
 
 ## Current state at a glance
@@ -14,17 +14,16 @@ only the last commit.
 | Item | Value |
 | --- | --- |
 | Repository | `terra`, Rust workspace (edition 2024, Rust 1.99) |
-| Base commit | `59b9a1a6d57468d7067cce14609e6b2dcd65d95b` — “Rust rebuilt”, 3 Dec 2026 |
-| Working tree | Phase 01–10 landscape/appearance implementation present but not committed |
+| Base commit | `b082b50` — “Work”, 10 Dec 2026; Phase 01–10 landscape/appearance implementation |
+| Working tree | P0–P5 sharpness and the terrain visual pass present but not committed |
 | Crates | `terra-core`, `terra-landscape`, `terra-app`, `terra-cli` |
 | Default physical grid | Icosahedron frequency 35 → 24,500 triangular cells |
 | Default geological step | 390,625 years at frequency 35 |
 | Desktop stack | Bevy 0.20, wgpu, Metal on macOS; egui atlas |
-| Verification | `cargo fmt`, `cargo check`, `cargo clippy -D warnings`, `cargo test` all pass (55 unit tests + 3 doctests) |
+| Verification | `cargo fmt`, `cargo check`, `cargo clippy -D warnings`, `cargo test` all pass (95 unit/integration tests + 3 doctests) |
 
-The working tree is substantially ahead of `main`. Treat the code as the
-authoritative description; the Git baseline alone does not contain Phases
-01–10.
+The working tree includes the sharpness programme and the subsequent terrain
+visual pass. The root results file records the verification for both.
 
 ## Read this first
 
@@ -100,7 +99,8 @@ terra/
 │   │       ├── invocation.rs   argv parsed once into typed options
 │   │       ├── worker.rs       background simulation thread
 │   │       ├── camera.rs       orbit/aircraft/ground navigation
-│   │       ├── terrain_render.rs  streaming, meshes, orbital atlas
+│   │       ├── terrain_render.rs  streaming, meshes, staged uploads
+│   │       ├── orbital.rs      cube atlas, regional clipmap, mip chain
 │   │       ├── material.rs / ground_surface.wesl  terrain shader
 │   │       ├── lighting.rs / sky_composite.wesl   atmosphere and shadows
 │   │       ├── clouds.rs / clouds.wesl            weather layer

@@ -146,6 +146,7 @@ struct UploadStatus {
     id: u64,
     meshes: Vec<AssetId<Mesh>>,
     atlas: Option<AssetId<Image>>,
+    region: Option<AssetId<Image>>,
     ready: bool,
 }
 
@@ -163,6 +164,7 @@ fn note_uploaded(
     if !upload.ready
         && upload.meshes.iter().all(|id| assets.get(*id).is_some())
         && upload.atlas.is_none_or(|id| images.get(id).is_some())
+        && upload.region.is_none_or(|id| images.get(id).is_some())
     {
         upload.ready = true;
     }
@@ -184,6 +186,7 @@ struct Materials {
     water: Handle<StandardMaterial>,
     natural_solid: Handle<TerrainMaterial>,
     natural_water: Handle<TerrainMaterial>,
+    cover: Handle<StandardMaterial>,
 }
 
 /// Create both material families once, so overlays can swap a live entity's
@@ -206,6 +209,14 @@ fn setup_materials(
         unlit: options.unlit,
         ..default()
     };
+    let cover = StandardMaterial {
+        base_color: Color::srgba(0.86, 0.90, 0.95, 1.0),
+        perceptual_roughness: 0.9,
+        alpha_mode: AlphaMode::Blend,
+        depth_bias: -100.0,
+        cull_mode: None,
+        ..default()
+    };
     commands.insert_resource(Materials {
         natural_solid: terrain_materials.add(TerrainMaterial {
             base: solid.clone(),
@@ -217,6 +228,7 @@ fn setup_materials(
         }),
         solid: materials.add(solid),
         water: materials.add(water),
+        cover: materials.add(cover),
     });
 }
 
@@ -238,6 +250,7 @@ struct Batch {
     source: Option<Landscape>,
     request: Vec<TileRequest>,
     atlas_size: Option<usize>,
+    region_spec: Option<orbital::RegionSpec>,
     submitted: Instant,
     published_at: Instant,
     cancelled: Arc<AtomicBool>,
@@ -287,8 +300,12 @@ impl Selection {
     }
 }
 
-/// Prepared geometry budget: 64 MiB, evicted least-recently-used.
-const PREPARED_BYTES: usize = 64 * 1024 * 1024;
+/// Prepared geometry budget: 128 MiB, evicted least-recently-used.
+///
+/// P0's settled air cuts hold ~2,800 patches at ~24 KiB each (67 MiB observed);
+/// the old 64 MiB cap evicted tiles the same cut still needed. Raised with that
+/// measurement rather than pre-emptively.
+const PREPARED_BYTES: usize = 128 * 1024 * 1024;
 /// Cached geometric-error samples before the map is dropped wholesale.
 const DEVIATION_ENTRIES: usize = 8192;
 
@@ -444,6 +461,7 @@ impl TerrainWorker {
                             if cancelled() {
                                 return Deviation {
                                     error_m: 0.0,
+                                    shore_error_m: 0.0,
                                     min_radius_m: 1.0,
                                     max_radius_m: 1.0,
                                 };
@@ -499,9 +517,10 @@ impl TerrainWorker {
                                     color;
                                     if water { tile.water.position.len() } else { 0 }
                                 ],
+                                cover: Vec::new(),
                             }
                         } else {
-                            let (terrain, material_detail) = if solid {
+                            let (terrain, material_detail, cover) = if solid {
                                 source.paint_solid(
                                     &tile,
                                     recipe.0,
@@ -515,6 +534,7 @@ impl TerrainWorker {
                             TileColors {
                                 terrain,
                                 material_detail,
+                                cover,
                                 water: if water {
                                     source.water_colors(&tile, recipe.0, recipe.1, recipe.2)
                                 } else {
@@ -530,6 +550,17 @@ impl TerrainWorker {
                                 orbital::bake(source, size, job.options.orbital_view, cancelled)
                             })
                             .flatten()
+                    });
+                    let atlas = atlas.map(|mut baked| {
+                        if let Some(spec) = job.region_spec {
+                            baked.region = orbital::bake_region(
+                                source,
+                                spec,
+                                job.options.orbital_view,
+                                cancelled,
+                            );
+                        }
+                        baked
                     });
                     // Publish only a complete, uncancelled batch. A partial set would
                     // let `commit` drop resident tiles that have no replacement yet.
@@ -579,6 +610,7 @@ struct Entry {
     tile: Tile,
     solid: MeshEntry,
     water: Option<MeshEntry>,
+    cover: Option<MeshEntry>,
 }
 
 /// One spawned mesh entity and its handle, so it can be reconfigured or despawned.
@@ -587,6 +619,14 @@ struct MeshEntry {
     mesh: Handle<Mesh>,
 }
 
+/// Diagnostic layer markers for `--only-*` captures.
+#[derive(Component)]
+pub struct SolidLayer;
+#[derive(Component)]
+pub struct WaterLayer;
+#[derive(Component)]
+pub struct CoverLayer;
+
 impl Entry {
     /// Despawn both entities. Commands apply at the end of the frame, so the old
     /// meshes remain drawable until then.
@@ -594,6 +634,9 @@ impl Entry {
         commands.entity(self.solid.entity).despawn();
         if let Some(water) = self.water {
             commands.entity(water.entity).despawn();
+        }
+        if let Some(cover) = self.cover {
+            commands.entity(cover.entity).despawn();
         }
     }
 }
@@ -627,6 +670,7 @@ struct StagedTile {
     tile: Tile,
     solid: Option<MeshEntry>,
     water: Option<MeshEntry>,
+    cover: Option<MeshEntry>,
     replace_water: bool,
     colors: TileColors,
 }
@@ -640,6 +684,16 @@ struct AtlasPublication {
     bake: Duration,
     upload: Duration,
     latency: Duration,
+    region: Option<RegionPublication>,
+}
+
+/// Metrics and face-window metadata for the committed regional clipmap.
+struct RegionPublication {
+    meta: orbital::RegionMeta,
+    size: usize,
+    bytes: usize,
+    bake: Duration,
+    upload: Duration,
 }
 
 /// An atlas image added to assets and waiting for GPU residency.
@@ -649,9 +703,16 @@ struct StagedAtlas {
     publication: AtlasPublication,
 }
 
+/// A regional clipmap image added to assets and waiting for GPU residency.
+struct StagedRegion {
+    handle: Handle<Image>,
+    submitted: Instant,
+}
+
 /// In-progress staged upload: bounded draining of a finished batch.
 struct Uploading {
     atlas: Option<StagedAtlas>,
+    region: Option<StagedRegion>,
     batch: Batch,
     entries: Vec<StagedTile>,
     pending: VecDeque<BakedTile>,
@@ -673,6 +734,15 @@ struct Uploading {
 ///
 /// The cut additionally holds `baking`/`uploading` state and cumulative counters
 /// that only [`TerrainView::diagnostic`] reads.
+/// One lab edge-patch diagnostic.
+pub struct PatchProbe {
+    pub level: u8,
+    pub solid_triangles: usize,
+    pub water_triangles: usize,
+    pub has_water: bool,
+    pub has_cover: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct TerrainView {
     active: Displayed,
@@ -691,6 +761,23 @@ pub struct TerrainView {
 }
 
 impl TerrainView {
+    /// Mesh sizes and entity presence for the patch covering a direction.
+    ///
+    /// Lab `--probe` diagnostics use this to see whether an edge patch carries a
+    /// full solid mesh, a water mesh, and a cover entity.
+    pub fn probe_patch(&self, p: DVec3) -> Option<PatchProbe> {
+        let key = self.patch_at(p)?;
+        let patch = self.active.lookup.get(&key)?;
+        let entry = self.active.entries.get(patch)?;
+        Some(PatchProbe {
+            level: key.level(),
+            solid_triangles: entry.tile.terrain.indices.len() / 3,
+            water_triangles: entry.tile.water.indices.len() / 3,
+            has_water: entry.water.is_some(),
+            has_cover: entry.cover.is_some(),
+        })
+    }
+
     /// Number of resident tile entries in the committed cut.
     pub fn tiles(&self) -> usize {
         self.active.entries.len()
@@ -822,6 +909,20 @@ impl TerrainView {
         self.active.overlay
     }
 
+    /// Deepest resident patch level in the committed cut.
+    pub fn deepest_level(&self) -> Option<u8> {
+        self.world().map(|_| self.active.deepest)
+    }
+
+    /// Regional clipmap metadata, if one is committed.
+    pub fn region_meta(&self) -> Option<orbital::RegionMeta> {
+        self.active
+            .atlas
+            .as_ref()
+            .filter(|atlas| atlas.size == orbital::REFINED)
+            .and_then(|atlas| atlas.region.as_ref().map(|region| region.meta))
+    }
+
     /// Orbital atlas face size in texels, if an atlas is committed.
     pub fn orbital_size(&self) -> Option<usize> {
         self.active.atlas.as_ref().map(|a| a.size)
@@ -853,6 +954,20 @@ impl TerrainView {
                 a.latency.as_secs_f64() * 1000.0,
             )
         });
+        let region = self
+            .active
+            .atlas
+            .as_ref()
+            .filter(|a| a.size == orbital::REFINED)
+            .and_then(|a| a.region.as_ref())
+            .map(|r| {
+                (
+                    r.size,
+                    r.bytes,
+                    r.bake.as_secs_f64() * 1000.0,
+                    r.upload.as_secs_f64() * 1000.0,
+                )
+            });
         let mut counts = [0; 4];
         for entry in self.active.entries.values() {
             counts[0] += entry.tile.terrain.position.len();
@@ -863,7 +978,7 @@ impl TerrainView {
             }
         }
         format!(
-            "commit={} generation={} time_ms={time:?} revisions={:?} overlay={:?} resident={} max_level={} solid_mesh_set={:016x} pending={requested} baking={} uploading={} pending_revisions={:?} solid_builds={} water_builds={} recolors={} atlas_uploads={} orbital_size_bytes_bake_upload_latency_ms={orbital:?} lod_px_budget_level={:?} prepared_bytes_hits_misses={:?} batch_ms={:.2} solid_water_vertices_triangles={counts:?} initial_mesh_upload_bytes={}",
+            "commit={} generation={} time_ms={time:?} revisions={:?} overlay={:?} resident={} max_level={} solid_mesh_set={:016x} pending={requested} baking={} uploading={} pending_revisions={:?} solid_builds={} water_builds={} recolors={} atlas_uploads={} orbital_size_bytes_bake_upload_latency_ms={orbital:?} region_size_bytes_bake_upload_ms={region:?} lod_px_budget_level={:?} prepared_bytes_hits_misses={:?} batch_ms={:.2} solid_water_vertices_triangles={counts:?} initial_mesh_upload_bytes={}",
             self.active.revision,
             self.active.generation,
             self.active.revisions,
@@ -905,9 +1020,23 @@ fn to_mesh(geometry: &Geometry, colors: Vec<[f32; 4]>) -> Mesh {
     .with_inserted_indices(Indices::U32(geometry.indices.clone()))
 }
 
+/// Duplicate solid geometry with snow/ice coverage in vertex alpha. It shares
+/// positions/indices with the cut, so the overlay is seam-safe by construction.
+fn to_cover_mesh(geometry: &Geometry, cover: &[f32]) -> Mesh {
+    let colors: Vec<[f32; 4]> = cover.iter().map(|&a| [1.0, 1.0, 1.0, a]).collect();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, geometry.position.clone())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, geometry.normal.clone())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(geometry.indices.clone()))
+}
+
 fn set_material_detail(mesh: &mut Mesh, channels: [Vec<[f32; 2]>; 2]) {
     // These meshes have no texture UVs. The two standard UV interpolators
-    // carry linear cover fractions to the terrain extension.
+    // carry ecological cover fractions and sample spacing to the terrain extension.
     for (attribute, values) in [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1]
         .into_iter()
         .zip(channels)
@@ -938,7 +1067,15 @@ const FIELD_REFRESH: Duration = Duration::from_millis(500);
 const LIVE_REFINED_REFRESH: Duration = Duration::from_millis(1250);
 /// A batch that has not finished by this deadline is cancelled; the previous cut
 /// stays and `coarse_recovery` forces a root-only rebuild.
-const BATCH_DEADLINE: Duration = Duration::from_secs(5);
+///
+/// Raised from 5 s for P0: the settled 10 km flight cut (~2,800 patches) takes
+/// ~17 s and the 290 km cut ~33–40 s, so 5 s cancelled every batch and the cut
+/// never settled. 80 s still bounds a stuck batch and covers a loaded 40 s
+/// build; settled field refreshes reuse resident tiles and finish in well under
+/// a second. Raised to 120 s so a level-11 mid-orbit coastline (~6,500 tiles)
+/// can finish instead of falling back to roots; the previous cut stays live
+/// until it does.
+const BATCH_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Drive the display cut: cancel stale work, drain staging, commit when resident,
 /// and at most every 90 ms start the next selection.
@@ -976,7 +1113,7 @@ pub fn update_terrain(
             && batch.overlay == overlay
             && (!draining
                 || (batch.selection.is_none()
-                    && batch.atlas_size != Some(orbital::REFINED)
+                    && !matches!(batch.atlas_size, Some(orbital::REFINED | orbital::LARGE))
                     && !batch.cut.is_empty()
                     && batch.cut.iter().all(|p| p.key.level() == 0)))
     };
@@ -1182,6 +1319,8 @@ pub fn update_terrain(
         let had_compatible_bed = active_atlas.is_some_and(|a| a.key.solid.bed == keys.solid.bed);
         let size = if draining || emergency_coarse || !had_compatible_bed {
             orbital::COARSE
+        } else if (500_000.0..5_000_000.0).contains(&camera.altitude_m) {
+            orbital::LARGE
         } else {
             orbital::REFINED
         };
@@ -1199,7 +1338,8 @@ pub fn update_terrain(
     if refresh && active_keys != Some(keys) {
         // Back off the field cadence while a refined atlas is live and the world is
         // running: every refresh can recolour vertices and rebake that atlas.
-        let cadence = if atlas_size == Some(orbital::REFINED) && atlas.latest.speed != Speed::Paused
+        let cadence = if matches!(atlas_size, Some(orbital::REFINED | orbital::LARGE))
+            && atlas.latest.speed != Speed::Paused
         {
             LIVE_REFINED_REFRESH
         } else {
@@ -1220,6 +1360,8 @@ pub fn update_terrain(
         source: None,
         request,
         atlas_size,
+        region_spec: atlas_size
+            .map(|_| orbital::RegionSpec::for_view(camera.eye_m, camera.altitude_m)),
         submitted: now,
         published_at,
         cancelled: Arc::new(AtomicBool::new(false)),
@@ -1233,6 +1375,7 @@ pub fn update_terrain(
             Uploading {
                 batch,
                 atlas: None,
+                region: None,
                 entries: Vec::new(),
                 pending: VecDeque::new(),
                 id: 0,
@@ -1274,6 +1417,19 @@ fn commit(
         active.atlas = Some(atlas.publication);
         terrain.atlas_uploads += 1;
     }
+    for handle in [
+        &resources.materials.natural_solid,
+        &resources.materials.natural_water,
+    ] {
+        let extension = &mut resources.natural.get_mut(handle).unwrap().extension;
+        extension.region = uploading.region.as_ref().map(|r| r.handle.clone());
+    }
+    if let Some(region) = uploading.region
+        && let Some(publication) = active.atlas.as_mut()
+        && let Some(region_publication) = &mut publication.region
+    {
+        region_publication.upload = region.submitted.elapsed();
+    }
     // Drop resident tiles that left the cut. The staged replacements are still
     // hidden at this point, so this is the only moment the patch set can shrink.
     let keep: HashSet<_> = uploading.batch.cut.iter().copied().collect();
@@ -1308,18 +1464,39 @@ fn commit(
                 commands.entity(water.entity).insert(Visibility::Visible);
                 terrain.water_builds += 1;
             }
+            if let Some(cover) = &staged.cover {
+                commands.entity(cover.entity).insert((
+                    MeshMaterial3d(resources.materials.cover.clone()),
+                    bevy::light::NotShadowCaster,
+                    Visibility::Visible,
+                    CoverLayer,
+                ));
+            }
             active.entries.insert(
                 patch,
                 Entry {
                     tile: staged.tile,
                     solid,
                     water: staged.water,
+                    cover: staged.cover,
                 },
             );
         } else {
             // Reused solid entity: only attributes, water or material change here.
             let entry = active.entries.get_mut(&patch).unwrap();
             entry.tile = staged.tile;
+            if let Some(old) = entry.cover.take() {
+                commands.entity(old.entity).despawn();
+            }
+            entry.cover = staged.cover;
+            if let Some(cover) = &entry.cover {
+                commands.entity(cover.entity).insert((
+                    MeshMaterial3d(resources.materials.cover.clone()),
+                    bevy::light::NotShadowCaster,
+                    Visibility::Visible,
+                    CoverLayer,
+                ));
+            }
             if active.overlay != uploading.batch.overlay {
                 configure_solid(
                     commands,
@@ -1462,6 +1639,7 @@ fn stage_tiles(
                     translate,
                     PlanetPosition(tile.origin_m),
                     Visibility::Hidden,
+                    SolidLayer,
                 ))
                 .id();
             MeshEntry { entity, mesh }
@@ -1473,19 +1651,25 @@ fn stage_tiles(
         });
         let water = (replace_water && batch.options.water && !tile.water.indices.is_empty())
             .then(|| spawn(to_mesh(&tile.water, std::mem::take(&mut colors.water))));
+        let cover = (batch.overlay == Overlay::Natural
+            && !batch.options.nearest
+            && tile.patch.key.level() >= 7
+            && colors.cover.iter().any(|&value| value > 0.02))
+        .then(|| spawn(to_cover_mesh(&tile.terrain, &colors.cover)));
         if let Some(solid) = &solid {
             configure_solid(commands, solid.entity, batch, &resources.materials);
         }
         if let Some(water) = &water {
             commands
                 .entity(water.entity)
-                .insert(bevy::light::NotShadowCaster);
+                .insert((bevy::light::NotShadowCaster, WaterLayer));
             configure_water(commands, water.entity, batch, &resources.materials);
         }
         uploading.entries.push(StagedTile {
             tile,
             solid,
             water,
+            cover,
             replace_water,
             colors,
         });
@@ -1508,28 +1692,57 @@ fn stage(
     baked_atlas: Option<BakedAtlas>,
     id: u64,
 ) -> Uploading {
-    let atlas = baked_atlas.map(|baked| StagedAtlas {
-        handle: resources.images.add(baked.image),
-        submitted: Instant::now(),
-        publication: AtlasPublication {
-            generation: batch.generation,
-            key: batch.revisions.appearance,
-            size: baked.size,
-            bytes: baked.bytes,
-            bake: baked.duration,
-            upload: Duration::ZERO,
-            latency: Duration::ZERO,
-        },
-    });
+    let (atlas, region) = match baked_atlas {
+        None => (None, None),
+        Some(BakedAtlas {
+            size,
+            bytes,
+            duration,
+            image,
+            region,
+        }) => {
+            let region_meta = region.as_ref().map(|region| {
+                let meta = region.meta();
+                RegionPublication {
+                    meta,
+                    size: region.size,
+                    bytes: region.bytes,
+                    bake: region.duration,
+                    upload: Duration::ZERO,
+                }
+            });
+            let atlas = StagedAtlas {
+                handle: resources.images.add(image),
+                submitted: Instant::now(),
+                publication: AtlasPublication {
+                    generation: batch.generation,
+                    key: batch.revisions.appearance,
+                    size,
+                    bytes,
+                    bake: duration,
+                    upload: Duration::ZERO,
+                    latency: Duration::ZERO,
+                    region: region_meta,
+                },
+            };
+            let region = region.map(|region| StagedRegion {
+                handle: resources.images.add(region.image),
+                submitted: Instant::now(),
+            });
+            (Some(atlas), region)
+        }
+    };
     *resources.uploads.0.lock().unwrap() = UploadStatus {
         id,
         meshes: Vec::new(),
         atlas: atlas.as_ref().map(|a| a.handle.id()),
+        region: region.as_ref().map(|r| r.handle.id()),
         ready: false,
     };
     Uploading {
         batch,
         atlas,
+        region,
         entries: Vec::with_capacity(tiles.len()),
         pending: tiles.into(),
         id,

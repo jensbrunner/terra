@@ -212,7 +212,7 @@ run on 8 Myr and 4 Myr schedules respectively.
 | `ecology` | Derived cover fractions, sediment, grade, rooting |
 | `appearance` | Orbital cover, palette, reflectance, frozen filtering |
 | `revision` | Dependency keys |
-| `cut` | Error-driven cut selection with 2:1 stitching and a patch budget |
+| `cut` | Error-driven cut selection with radial, shoreline and vertex-spacing terms, 2:1 stitching and a patch budget |
 
 ### `terra-app`
 
@@ -226,7 +226,7 @@ run on 8 Myr and 4 Myr schedules respectively.
 | `lighting` | Atmosphere medium, cascades, sky fill, inspection lighting |
 | `clouds` | Weather-driven cloud shell |
 | `vegetation` | Deterministic plant blocks, meshes, streaming, collision |
-| `orbital` | Cube atlas bake, mip chain, sampling |
+| `orbital` | Cube atlas bake, regional clipmap, mip chain, sampling |
 | `ui` | egui atlas, inspection panel, shortcuts |
 | `photo` | PNG capture from the render target |
 | `lab` | Fixed-pose visual fixtures and diagnostics |

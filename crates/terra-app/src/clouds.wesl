@@ -67,6 +67,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
     out.color = vec4(0.0);
     let up = normalize(in.world_normal);
+    let footprint = 38.0 * max(length(dpdx(up)), length(dpdy(up)));
     let toward_eye = view.world_position.xyz - in.world_position.xyz;
     let distance = length(toward_eye);
     let ray = toward_eye / max(distance, 1.0);
@@ -90,21 +91,27 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let wind = east * in.uv.x + cross(up, east) * in.uv.y;
     let p = up * 38.0 + vec3(settings.y, -0.7 * settings.y, 1.1 * settings.y);
     let folded = noise(p * 0.42 - wind * 0.045);
-    let bands = noise(p * vec3(0.65, 0.65, 1.8) + folded * 2.1 - wind * 0.06);
-    let clusters = noise(p * 3.4 + folded * 2.9 - wind * 0.1);
+    let bands = noise(p * vec3(0.65, 0.65, 1.8) + folded * 3.2 - wind * 0.06);
+    let clusters = noise(p * 3.4 + folded * 3.6 - wind * 0.1);
     let weather = clamp(0.76 * in.color.r + 0.20 * in.color.g + 0.10 * in.color.b, 0.0, 1.0);
-    let coarse = 0.44 * bands + 0.29 * clusters + 0.66 * weather - 0.11;
-    // Details and wisps can contribute at most another 0.27. Clear
-    // fragments below the density threshold need neither high octave.
-    if coarse < 0.2999 {
+    let coarse = 0.52 * bands + 0.40 * clusters + 0.42 * weather;
+    // The finer octaves can add at most 0.16 to the coverage signal.
+    if coarse < 0.49 {
         return out;
     }
-    let details = noise(p * 15.0 + clusters * 1.4);
-    let wisps = noise(p * 132.0 + details * 2.3);
-    let structure = 0.44 * bands + 0.29 * clusters + 0.16 * details + 0.11 * wisps;
-    let density = smoothstep(0.57, 0.82, structure + 0.66 * weather - 0.11);
-    let thickness = density * (0.16 + 1.45 * weather + 0.5 * in.color.b);
-    let opacity = 0.91 * visible * (1.0 - exp(-thickness / max(cosine, 0.45)));
+    var details = 0.5;
+    if footprint < 0.075 {
+        let keep = 1.0 - smoothstep(0.018, 0.075, footprint);
+        details = mix(0.5, noise(p * 15.0 + clusters * 1.4), keep);
+    }
+    var wisps = 0.5;
+    if footprint < 0.016 {
+        let keep = 1.0 - smoothstep(0.004, 0.016, footprint);
+        wisps = mix(0.5, noise(p * 64.0 + details * 2.3), keep);
+    }
+    let density = smoothstep(0.65, 0.97, coarse + 0.12 * details + 0.04 * wisps);
+    let thickness = density * (0.12 + 1.48 * weather + 0.5 * in.color.b);
+    let opacity = 0.87 * visible * (1.0 - exp(-thickness / max(cosine, 0.57)));
     if opacity < 0.004 {
         return out;
     }

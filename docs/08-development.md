@@ -39,30 +39,28 @@ usable. Release is the reference for performance.
 
 ## 3. Verified baseline for this documentation
 
-The current baseline, verified on **10 December 2026** after the closeout
-changes, from the working tree based on
-`59b9a1a6d57468d7067cce14609e6b2dcd65d95b`:
+The current baseline, verified on **11 December 2026** from the working tree
+based on `b082b50`:
 
 | Check | Result |
 | --- | --- |
 | `cargo fmt --all --check` | passed |
 | `cargo check --locked --workspace` | passed |
-| `cargo test --locked --workspace` | **55 unit tests + 3 doc-tests, 0 failed** |
+| `cargo test --locked --workspace` | **95 unit/integration tests + 3 doc-tests, 0 failed** |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | passed |
 
 Test breakdown:
 
 | Crate | Tests |
 | --- | ---: |
-| `terra-app` | 15 |
-| `terra-core` | 7 |
-| `terra-landscape` | 33 |
-| `terra-cli` | 0 |
+| `terra-app` | 34 |
+| `terra-core` | 7 unit + 4 integration |
+| `terra-landscape` | 37 unit + 4 integration |
+| `terra-cli` | 9 |
 | doc-tests | 3 |
 
-Logs from the original baseline are in `build/docs-verify/` (`check.log`,
-`test.log`, `clippy.log`).
-CI runs a subset as described in
+Logs from the earlier 10 December baseline remain in `build/docs-verify/`; the
+counts above come from a fresh 11 December run. CI runs a subset as described in
 [CLI and tools](06-cli-and-tools.md#5-continuous-integration).
 
 ## 4. Where to make a change
@@ -198,7 +196,7 @@ model.
 
 The physical mesh is 24,500 cells by default. Ensure you are looking at the
 macro/regional reconstruction and the orbital atlas, not the raw bed, and that
-the atlas size is `REFINED` (512), not the 64-texel Max atlas.
+the atlas size is `REFINED` (512) or `LARGE` (1024), not the 64-texel Max atlas.
 
 ### “Ground mode never becomes ready”
 
@@ -261,13 +259,15 @@ cross-crate.
 
 ## 10. Repository hygiene and current state
 
-- `main` is at `59b9a1a`; the entire Phase 01–10 implementation is
-  **uncommitted** in the working tree.
-- `REBUILD-RESULTS.md` is deleted in the working tree but present at `HEAD`.
+- `b082b50` contains the Phase 01–10 landscape and appearance implementation.
+- The P0–P5 visual sharpness changes are **uncommitted** in the working tree.
+- `REBUILD-RESULTS.md` was deleted in `b082b50`; its content is preserved in Git
+  history.
 - Legacy Kotlin source is preserved in Git history (`f79fc43`) and is not active;
   `src/` is an empty directory shell.
 - `build/`, `target/`, `.gradle/`, `.kotlin/` are ignored.
-- The active visual sharpness plan is the root `PLAN.md`.
+- The active visual sharpness plan is the root `PLAN.md`; evidence is in
+  `PLAN-RESULTS.md`.
 
 Before committing a phase, make sure the working tree contains the intended
 results note, the fixture manifest, and all new source files, and that the four

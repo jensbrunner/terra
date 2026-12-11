@@ -1,8 +1,11 @@
 # Terra visual sharpness plan
 
-**Status:** ready for implementation  
-**Snapshot:** 2026-12-10, working tree based on `59b9a1a` with Phase 01–10 uncommitted  
-**Scope:** `terra-app` terrain LOD, terrain material, orbital atlas, coastline error, anti-aliasing, documentation  
+**Status:** implemented (P0–P5); results in `PLAN-RESULTS.md`
+
+**Snapshot:** 2026-12-11, working tree based on `b082b50` with P0–P5 uncommitted
+
+**Scope:** `terra-app` terrain LOD, terrain material, orbital atlas, coastline error, anti-aliasing, documentation
+
 **Non-goals:** simulation or climate changes, seed/fixture drift, checkpoint format changes, Max-mode redesign, vegetation/cloud redesign
 
 This plan covers the full sharpness programme, not only the first fix. Each phase is one bounded session. Finish and verify a phase before starting the next; a smaller fully verified change beats a half-finished phase. Record evidence beside the phase that produced it.

@@ -312,9 +312,14 @@ pub struct TileColors {
     pub terrain: Vec<[f32; 4]>,
     /// Water vertex colours in linear RGBA.
     pub water: Vec<[f32; 4]>,
-    /// Two linear vertex pairs containing rock/vegetation and soil/ice coverage.
+    /// Two vertex pairs containing rock/vegetation, then soil and sample spacing.
     pub material_detail: [Vec<[f32; 2]>; 2],
+    /// Display-only snow + grounded-ice coverage per solid vertex.
+    pub cover: Vec<f32>,
 }
+
+/// Painted solid colours, two material-detail channels and snow/ice cover.
+pub type PaintedSolid = (Vec<[f32; 4]>, [Vec<[f32; 2]>; 2], Vec<f32>);
 
 /// Display geometry for one surface of a tile.
 ///
@@ -407,6 +412,54 @@ impl Landscape {
         self.regional_sample(direction).bed_m
     }
 
+    /// Whether a patch interior straddles the regional land/water datum.
+    ///
+    /// The coast buffer asks this for many patches. It evaluates the expensive
+    /// macro parent once at the patch centre and shares that sample across the
+    /// 3x3 interior grid, so the cost is dominated by the regional refinement
+    /// rather than nine macro reconstructions.
+    pub fn coastal_mixed(&self, key: TileKey) -> bool {
+        // Share the region derivation across the patch, but evaluate the macro
+        // parent per point: a single centre sample is invalid across a coarse
+        // patch and would hide the coastline.
+        let region = self.region_at(key.center(), regional::LEVEL);
+        // Coarse patches need a denser grid: a 3x3 sample can slip between a
+        // near-straight shoreline. Finer patches are small enough for 3x3.
+        // The live cut currently uses `select`; `select_coastal` consumes this.
+        let n = if key.level() <= 8 { 4 } else { 2 };
+        let mut land = false;
+        let mut water = false;
+        for gy in 0..=n {
+            for gx in 0..=n {
+                let p = key.sample(n, gx, gy);
+                let base = self
+                    .snapshot
+                    .surface
+                    .interpolate(p, |i| self.snapshot.bed_m[i])
+                    .unwrap();
+                let bed = self.refine_bed(p, base, region.as_deref()).bed_m;
+                if bed > 0.0 {
+                    land = true;
+                } else {
+                    water = true;
+                }
+            }
+        }
+        land && water
+    }
+
+    /// Cheap land/water class from the authoritative bed interpolation.
+    ///
+    /// The coast buffer calls this for many keys; it deliberately skips the
+    /// regional solve that `bed_m` pays, because it only needs the sign.
+    pub fn base_land(&self, direction: DVec3) -> bool {
+        self.snapshot
+            .surface
+            .interpolate(direction.normalize(), |i| self.snapshot.bed_m[i])
+            .unwrap()
+            > 0.0
+    }
+
     /// Canonical, camera-independent bed and derived regional drainage at a planet direction.
     ///
     /// Region solves are only used at level 8 and finer; coarser queries fall back
@@ -480,21 +533,37 @@ impl Landscape {
         let mut unresolved: f64 = 0.0;
         let mut min_radius = f64::INFINITY;
         let mut max_radius = f64::NEG_INFINITY;
+        let mut land = false;
+        let mut water = false;
+        // The centre is not one of the sampled probes; a small coastal patch can
+        // otherwise look uniform even when the datum crosses it.
+        let centre_bed = self.solid_sample(key.center(), region.as_deref()).0;
+        land |= centre_bed > 0.0;
+        water |= centre_bed <= 0.0;
         let error = sampled_error(key, |p| {
             let (bed, solid) = self.solid_sample(p, region.as_deref());
+            land |= bed > 0.0;
+            water |= bed <= 0.0;
             if region.is_none() && self.parent_source == ParentSource::Macro && bed > 0.0 {
                 // Seed relief and erosion allowance plus the maximum possible local
                 // corridor incision, which preserves the parent shoreline sign.
-                unresolved = unresolved.max(600.0 + bed);
+                let alpine = smoothstep((bed - 650.0) / 850.0);
+                unresolved = unresolved.max(600.0 + bed + 420.0 * alpine);
             }
             let radius = radius + solid.height_m;
             min_radius = min_radius.min(radius);
             max_radius = max_radius.max(radius);
             radius
         });
+        // A mixed patch hides the true shoreline somewhere inside it. The bound
+        // is a fraction of the patch edge, not half: half the span over-refines
+        // every coast. It shrinks with the level, so the cut stops on its own.
+        let span = std::f64::consts::FRAC_PI_2 * PLANET_RADIUS_M / f64::from(1u32 << key.level());
+        let shore_error_m = if land && water { 0.20 * span } else { 0.0 };
         let padding = unresolved + error + 25.0;
         Deviation {
             error_m: error + unresolved,
+            shore_error_m,
             min_radius_m: min_radius - padding,
             max_radius_m: max_radius + padding,
         }
@@ -804,16 +873,23 @@ impl Landscape {
         if bed > 0.0 && level >= regional::LEVEL && self.parent_source == ParentSource::Macro {
             let east = DVec3::Z.cross(p).try_normalize().unwrap_or(DVec3::Y);
             let north = p.cross(east);
+            let radius = ECOLOGY_RADIUS_M;
             let [e, w, n, s] = [east, -east, north, -north].map(|axis| {
-                let q = (p + (ECOLOGY_RADIUS_M / PLANET_RADIUS_M) * axis).normalize();
+                let q = (p + (radius / PLANET_RADIUS_M) * axis).normalize();
                 self.regional_sample(q).bed_m
             });
-            site.grade = (e - w).hypot(n - s) / (2.0 * ECOLOGY_RADIUS_M);
+            site.grade = (e - w).hypot(n - s) / (2.0 * radius);
             site.depression_m = 0.25 * (e + w + n + s) - bed;
             site.sediment_m = self
                 .region(TileKey::at(p, regional::LEVEL))
                 .at(p, parent)
                 .sediment_m;
+            // Regional sediment and depression vary on the ~400 m region grid.
+            // At coarse vertex spacing they alias into a per-vertex colour
+            // checkerboard, so fade them out with the sampling resolution.
+            let resolved = 1.0 - smoothstep((spacing_m - 120.0) / 300.0);
+            site.sediment_m *= resolved;
+            site.depression_m *= resolved;
         }
         reconstruct(field, site, p, self.snapshot.settings.seed as u32)
     }
@@ -832,32 +908,37 @@ impl Landscape {
         nearest: bool,
         detail: bool,
         use_ecology: bool,
-    ) -> (Vec<[f32; 4]>, [Vec<[f32; 2]>; 2]) {
+    ) -> PaintedSolid {
         if !use_ecology || overlay != Overlay::Natural || nearest || tile.patch.key.level() == 0 {
             return (
                 self.solid_colors(tile, overlay, nearest, detail),
                 Default::default(),
+                Vec::new(),
             );
         }
         let count = tile.solid_samples.len();
         let mut colors = Vec::with_capacity(count);
         let mut weights = [Vec::with_capacity(count), Vec::with_capacity(count)];
+        let mut cover = Vec::with_capacity(count);
         for (i, (p, level)) in tile.vertices().enumerate() {
             let (field, _) = sample_environment(&self.snapshot, p).unwrap();
+            let spacing_m =
+                2.0 * PLANET_RADIUS_M / (f64::from(1_u32 << level) * f64::from(SEGMENTS));
             let ecology = self.ecological_surface(
                 p,
                 field,
                 f64::from(tile.bed_m[i]),
                 tile.solid_samples[i].ice_m,
                 level,
-                2.0 * PLANET_RADIUS_M / (f64::from(1_u32 << level) * f64::from(SEGMENTS)),
+                spacing_m,
             );
+            let [rock_vegetation, [soil, _]] = ecology.detail_weights();
             colors.push(ecology.reflectance_roughness.to_array());
-            for (channel, value) in weights.iter_mut().zip(ecology.detail_weights()) {
-                channel.push(value);
-            }
+            cover.push((ecology.cover.snow + ecology.cover.land_ice) as f32);
+            weights[0].push(rock_vegetation);
+            weights[1].push([soil, spacing_m as f32]);
         }
-        (colors, weights)
+        (colors, weights, cover)
     }
 
     /// Terrain and water vertex colours for a prepared tile.
@@ -865,12 +946,14 @@ impl Landscape {
     /// `terrain` is indexed like `tile.vertices()`; `water` like the water
     /// geometry's vertex positions. This is display data only.
     pub fn colors(&self, tile: &Tile, overlay: Overlay, nearest: bool, detail: bool) -> TileColors {
-        let (terrain, material_detail) = self.paint_solid(tile, overlay, nearest, detail, true);
+        let (terrain, material_detail, cover) =
+            self.paint_solid(tile, overlay, nearest, detail, true);
         let water = self.water_colors(tile, overlay, nearest, detail);
         TileColors {
             terrain,
             water,
             material_detail,
+            cover,
         }
     }
 
@@ -1811,6 +1894,7 @@ mod tests {
         for cell in Arc::make_mut(&mut world.climate) {
             cell.tree_fraction = 0.5;
             cell.grass_fraction = 0.2;
+            cell.snow_mm = 0.0;
             cell.grounded_ice_m = 0.0;
             cell.lake_depth_m = 0.0;
         }
@@ -1821,6 +1905,8 @@ mod tests {
         let tile = |key| landscape.tile(Patch::unstitched(key));
         let a = landscape.colors(&tile(east), Overlay::Natural, false, true);
         let b = landscape.colors(&tile(forward), Overlay::Natural, false, true);
+        assert!(a.cover.iter().all(|&cover| cover == 0.0));
+        assert!(a.terrain.iter().all(|rgba| (0.08..=1.0).contains(&rgba[3])));
         let stride = SEGMENTS as usize + 1;
         for y in 0..stride {
             let i = y * stride + stride - 1;

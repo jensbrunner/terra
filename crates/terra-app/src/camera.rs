@@ -40,7 +40,7 @@ use bevy::{
 };
 use glam::{DQuat, DVec3};
 use terra_core::PLANET_RADIUS_M;
-use terra_landscape::cut::View;
+use terra_landscape::cut::{SEGMENTS, View};
 
 use crate::{Atlas, terrain_render::TerrainView};
 
@@ -53,6 +53,43 @@ const FIELD_OF_VIEW: f64 = 54.0 * std::f64::consts::PI / 180.0;
 const GROUND_LEVEL: u8 = 17;
 /// Minimum eye clearance above drawn geometry while zooming through the air.
 const MIN_AIR_CLEARANCE_M: f64 = 12.0;
+/// Resident-patch budget for Orbit. The settled 290 km cut needs ~1,530
+/// patches and the 12,000 km coast ~1,810, so 2,000 covers both; a larger
+/// orbit cap only produced a 3,000-patch transition batch that outlived its
+/// deadline during an orbit move.
+const ORBIT_BUDGET: usize = 2_000;
+/// Intermediate orbit altitudes see a wider visible area than the settled 290 km
+/// focus; 2,000 patches leaves the moving coast budget-limited.
+/// 500 km–5,000 km orbit budget. Raised from 3,500 so a level-11 coastline
+/// fits with `budget_limited == 0`: the measured forced-coast cut needs
+/// ~8,200 patches, and level 8 still leaves 40-80 km blocky shore patches.
+const MID_ORBIT_BUDGET: usize = 10_000;
+const MID_ORBIT_MIN_ALTITUDE_M: f64 = 500_000.0;
+/// Resident-patch budget for Flight. The settled 10 km cut measures 2,793
+/// patches; 3,000 clears the 4 px target with no budget-limited patches.
+const FLIGHT_BUDGET: usize = 3_000;
+/// Above this viewport height the Orbit cut is treated as a high-DPI still.
+/// The 2x 12,000 km cut needs ~4x the 1x coast patches to stay at 4 px.
+const HIGH_DPI_VIEWPORT_Y: f32 = 2_000.0;
+const HIGH_DPI_ORBIT_BUDGET: usize = 4_000;
+/// Resident-patch budget for Ground, which also drives `GROUND_LEVEL` focus.
+const GROUND_BUDGET: usize = 360;
+/// Radial error target in pixels for air cuts. The plan allows up to 4 px; 1.8 px
+/// forced ~4x the patches and never settled inside the budget.
+const AIR_TARGET_ERROR_PIXELS: f64 = 4.0;
+/// Radial error target for Ground, unchanged from the pre-P0 cut.
+const GROUND_TARGET_ERROR_PIXELS: f64 = 1.8;
+/// Target drawn vertex spacing in pixels: `2.5 px` per interval at nadir.
+const TARGET_VERTEX_PIXELS: f64 = 2.5;
+/// Below this altitude the cut also refines to screen-space vertex density. The
+/// 12,000 km survey keeps the coarse atlas cut because vertex colour aliases
+/// there; close air views need geometry at roughly pixel scale.
+const VERTEX_TARGET_MAX_ALTITUDE_M: f64 = 2_000_000.0;
+/// Split while a drawn vertex spans more than this many pixels. Orbit fits
+/// ~1,500 patches at level 10 (290 km) inside the 3,000 budget; the flight view
+/// covers a much wider relief field, so it needs a coarser target to settle.
+const ORBIT_VERTEX_PIXELS: f64 = 5.5;
+const FLIGHT_VERTEX_PIXELS: f64 = 9.0;
 
 /// Navigation archetype. Each mode fixes starting altitude/tilt on entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,11 +196,15 @@ impl CameraRig {
         self.direction = next;
     }
 
+    pub(crate) fn show_mountains(&mut self, summit: DVec3) {
+        self.start_pose = Some(mountain_approach(summit));
+    }
+
     /// Studio light used when the orbit is wide: a fixed offset from the current
     /// view direction, not a physical sun.
     pub fn orbital_inspection_light(&self) -> DVec3 {
         let right = self.forward.cross(self.up);
-        (self.direction + 0.37 * self.up - 0.32 * right).normalize()
+        (self.direction + 0.59 * self.up - 0.47 * right).normalize()
     }
 
     /// Blend weight from survey daylight (0) to inspection light (1).
@@ -180,12 +221,18 @@ impl CameraRig {
 
     /// Build the LOD request from the current pose.
     ///
-    /// `maximum_level` is 12 in Orbit/Flight until the camera drops below 500 m,
-    /// where the focus level rises toward 17 and `refine_at` pins the patch under
-    /// the camera to it; Ground always asks for 17 and the largest budget. The
-    /// focal length comes from the viewport height, so `viewport` must reflect the
-    /// current window before this is called (it is refreshed at the top of
-    /// [`update`]).
+    /// `maximum_level` follows the camera's pixel footprint: [`detail_level`]
+    /// solves for a level whose vertex spacing is about `2.5` pixels at nadir,
+    /// clamped to `[4, 15]`. Below 500 m the focus level additionally rises
+    /// toward 17 and `refine_at` pins the patch under the camera to it; Ground
+    /// always asks for 17. Orbit uses a 2,000-patch budget and Flight 3,000, both
+    /// with a 4 px radial target, so the budget, not the error target, stops a
+    /// settled cut. Below 2,000 km the request also sets [`View::target_vertex_pixels`],
+    /// which keeps close air cuts at screen-space vertex density even where
+    /// radial relief is already under target; the 12,000 km survey leaves it off
+    /// and stays on the atlas. The focal length comes from the viewport height,
+    /// so `viewport` must reflect the current window before this is called (it is
+    /// refreshed at the top of [`update`]).
     pub fn terrain_view(&self) -> View {
         let aspect = f64::from(self.viewport.x / self.viewport.y.max(1.0)).max(1.0);
         let focus_level = if self.mode == Mode::Ground {
@@ -196,22 +243,69 @@ impl CameraRig {
         } else {
             None
         };
+        let maximum_level = if self.mode == Mode::Ground {
+            GROUND_LEVEL
+        } else {
+            // The 8 floor lets the P2 shore term reach its ~level-7 stop at
+            // 12,000 km; it does not split non-coastal patches, whose radial
+            // error is already below target.
+            let detail = detail_level(self.altitude_m, f64::from(self.viewport.y)).max(8);
+            let intermediate = if (500_000.0..5_000_000.0).contains(&self.altitude_m) {
+                11
+            } else {
+                0
+            };
+            detail.max(intermediate).max(focus_level.unwrap_or(0))
+        };
         View {
             eye_m: self.eye_m,
             forward: self.forward,
             focal_pixels: f64::from(self.viewport.y) / (2.0 * (FIELD_OF_VIEW / 2.0).tan()),
             half_angle: ((FIELD_OF_VIEW / 2.0).tan() * aspect.hypot(1.0)).atan(),
-            target_error_pixels: 1.8,
-            maximum_level: focus_level.unwrap_or(12),
+            target_error_pixels: match self.mode {
+                Mode::Ground => GROUND_TARGET_ERROR_PIXELS,
+                Mode::Orbit | Mode::Flight => AIR_TARGET_ERROR_PIXELS,
+            },
+            maximum_level,
             budget: match self.mode {
-                Mode::Orbit if focus_level.is_none() => 100,
-                Mode::Flight if focus_level.is_none() => 190,
-                _ => 360,
+                Mode::Ground => GROUND_BUDGET,
+                Mode::Orbit if self.viewport.y >= HIGH_DPI_VIEWPORT_Y => HIGH_DPI_ORBIT_BUDGET,
+                Mode::Orbit if self.altitude_m > MID_ORBIT_MIN_ALTITUDE_M => MID_ORBIT_BUDGET,
+                Mode::Orbit => ORBIT_BUDGET,
+                Mode::Flight => FLIGHT_BUDGET,
             },
             minimum_level: 1,
             refine_at: focus_level.map(|level| (self.direction, level)),
+            target_vertex_pixels: match self.mode {
+                Mode::Orbit
+                    if (500.0..=VERTEX_TARGET_MAX_ALTITUDE_M).contains(&self.altitude_m) =>
+                {
+                    Some(ORBIT_VERTEX_PIXELS)
+                }
+                Mode::Flight
+                    if (500.0..=VERTEX_TARGET_MAX_ALTITUDE_M).contains(&self.altitude_m) =>
+                {
+                    Some(FLIGHT_VERTEX_PIXELS)
+                }
+                Mode::Orbit | Mode::Flight | Mode::Ground => None,
+            },
         }
     }
+}
+
+/// Quadtree level whose drawn vertex spacing matches the pixel footprint.
+///
+/// `pixel_m = 2·altitude·tan(FOV/2) / viewport_y` is the ground size of one
+/// pixel at nadir; `vertex_m = 2·R / (2^level · SEGMENTS)` is the spacing of a
+/// level patch with `SEGMENTS` intervals. The smallest level that keeps
+/// `vertex_m` within [`TARGET_VERTEX_PIXELS`] is clamped to `[4, 15]` so a wide
+/// orbit does not ask for a needless cut and an aircraft does not exceed the
+/// ground-focus range. A pure helper so the pose policy is unit-testable.
+pub fn detail_level(altitude_m: f64, viewport_y: f64) -> u8 {
+    let pixel_m = 2.0 * altitude_m * (FIELD_OF_VIEW / 2.0).tan() / viewport_y.max(1.0);
+    let ratio =
+        2.0 * PLANET_RADIUS_M / (TARGET_VERTEX_PIXELS * pixel_m.max(1e-6) * f64::from(SEGMENTS));
+    (ratio.log2().ceil() as i32).clamp(4, 15) as u8
 }
 
 /// Inputs the rig needs; bundled because `update` exceeds the argument budget.
@@ -263,11 +357,20 @@ pub fn update(
         cursor.visible = !mouse_look;
     }
     // The LOD request and focal length use this viewport, so refresh it before any
-    // mode logic that could change the pose.
-    rig.viewport = Vec2::new(
-        window.physical_width() as f32,
-        window.physical_height() as f32,
-    );
+    // mode logic that could change the pose. A lab fixture keeps its requested
+    // viewport even when the OS window is clamped to the display, which is what
+    // lets the offscreen photo target render a true 2x still.
+    rig.viewport = if let Some(lab) = &lab {
+        Vec2::new(
+            lab.fixture.viewport[0].max(1) as f32,
+            lab.fixture.viewport[1].max(1) as f32,
+        )
+    } else {
+        Vec2::new(
+            window.physical_width() as f32,
+            window.physical_height() as f32,
+        )
+    };
     let mut ground = None;
     if let Some(active) = terrain.world() {
         // A new drawn world resets anchors but keeps the camera unless the mode
@@ -503,6 +606,21 @@ pub fn rotate_front(rig: &mut CameraRig, direction: DVec3) {
     rig.tilt = if rig.mode == Mode::Flight { 1.17 } else { 0.0 };
 }
 
+/// Oblique approach to a summit. The offset puts the foreground slopes and
+/// skyline in the same frame when starting a flight from the atlas.
+pub(crate) fn mountain_approach(summit: DVec3) -> crate::lab::Pose {
+    let (east, north) = tangent(summit);
+    let direction = (summit - (9_500.0 * north + 3_000.0 * east) / PLANET_RADIUS_M).normalize();
+    let (east, north) = tangent(direction);
+    crate::lab::Pose {
+        direction,
+        mode: Mode::Flight,
+        clearance: 950.0,
+        heading: summit.dot(east).atan2(summit.dot(north)),
+        tilt: 1.38,
+    }
+}
+
 /// Yaw that aligns the marker model's `+Y` with the local radial direction.
 pub fn marker_rotation(radial: DVec3) -> Quat {
     DQuat::from_rotation_arc(DVec3::Y, radial).as_quat()
@@ -553,6 +671,62 @@ mod tests {
         app.world_mut()
             .spawn((PlayerCamera, Transform::default(), Projection::default()));
         (app, window)
+    }
+
+    #[test]
+    fn detail_level_follows_altitude_and_viewport_footprint() {
+        // 1600×1580 is the plan's diagnostic viewport.
+        assert_eq!(detail_level(12_000_000.0, 1580.0), 5);
+        assert_eq!(detail_level(1_900_000.0, 1580.0), 8);
+        assert_eq!(detail_level(290_000.0, 1580.0), 11);
+        assert_eq!(detail_level(10_000.0, 1580.0), 15);
+        // A shorter viewport has a coarser pixel footprint, so it needs less cut.
+        assert_eq!(detail_level(290_000.0, 760.0), 10);
+        assert!(detail_level(290_000.0, 760.0) < detail_level(290_000.0, 1580.0));
+        // The waterline stays inside the documented [4, 15] band.
+        assert_eq!(detail_level(400_000_000.0, 1580.0), 4);
+        assert_eq!(detail_level(0.0, 1580.0), 15);
+    }
+
+    #[test]
+    fn aircraft_view_uses_adaptive_level_and_the_air_budget() {
+        let mut rig = CameraRig {
+            mode: Mode::Flight,
+            altitude_m: 10_000.0,
+            viewport: Vec2::new(1600.0, 1580.0),
+            ..default()
+        };
+        let flight = rig.terrain_view();
+        assert_eq!(flight.maximum_level, 15);
+        assert_eq!(flight.budget, FLIGHT_BUDGET);
+        assert_eq!(flight.target_error_pixels, AIR_TARGET_ERROR_PIXELS);
+        assert_eq!(flight.target_vertex_pixels, Some(FLIGHT_VERTEX_PIXELS));
+
+        rig.mode = Mode::Orbit;
+        rig.altitude_m = 12_000_000.0;
+        let orbit = rig.terrain_view();
+        assert_eq!(orbit.maximum_level, 8);
+        assert_eq!(orbit.budget, MID_ORBIT_BUDGET);
+        assert_eq!(orbit.target_vertex_pixels, None);
+
+        rig.viewport = Vec2::new(3200.0, 3160.0);
+        rig.altitude_m = 12_000_000.0;
+        assert_eq!(rig.terrain_view().budget, HIGH_DPI_ORBIT_BUDGET);
+
+        rig.viewport = Vec2::new(1600.0, 1580.0);
+        rig.altitude_m = 290_000.0;
+        let local = rig.terrain_view();
+        assert_eq!(local.maximum_level, 11);
+        assert_eq!(local.target_vertex_pixels, Some(ORBIT_VERTEX_PIXELS));
+
+        rig.mode = Mode::Ground;
+        rig.altitude_m = 1.68;
+        let ground = rig.terrain_view();
+        assert_eq!(ground.maximum_level, GROUND_LEVEL);
+        assert_eq!(ground.budget, GROUND_BUDGET);
+        assert_eq!(ground.target_error_pixels, GROUND_TARGET_ERROR_PIXELS);
+        assert_eq!(ground.refine_at.map(|(_, level)| level), Some(GROUND_LEVEL));
+        assert_eq!(ground.target_vertex_pixels, None);
     }
 
     #[test]

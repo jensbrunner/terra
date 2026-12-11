@@ -75,6 +75,10 @@ fn earth_medium() -> ScatteringMedium {
             (-height_m.max(0.0) / scale_m).exp()
         }));
     }
+    // Clear survey air retains depth cues without obscuring the near ridges.
+    medium.terms[0].scattering *= 0.75;
+    medium.terms[1].scattering *= 0.62;
+    medium.terms[1].absorption *= 0.62;
     // A broad ozone layer centred 25 km above the sea datum.
     medium.terms[2].falloff = Falloff::Tent {
         center: (TOP_M - 25_000.0) / MEDIUM_HEIGHT_M,
@@ -228,7 +232,7 @@ pub fn update(
 fn sky_fill(incidence: f64, height_m: f64) -> f32 {
     let daylight = ((incidence + 0.065) / 0.50).clamp(0.0, 1.0);
     let near = 1.0 - ((height_m - 25_000.0) / 120_000.0).clamp(0.0, 1.0);
-    (daylight * daylight * (3.0 - 2.0 * daylight) * near * 9_500.0) as f32
+    (daylight * daylight * (3.0 - 2.0 * daylight) * near * 13_500.0) as f32
 }
 
 /// Install the sky-composite shader override and the cascade anchor system.

@@ -31,7 +31,13 @@ The atlas shows **Visible terrain** when the displayed terrain and simulation ar
 
 Shift-click to inspect the displayed surface. A wet hit shows water type, level, depth, and available basin or reach IDs. Levels are relative to the current sea datum. Grounded ice contributes to terrain height. Seasonal snow and floating sea ice affect surface appearance.
 
-Enable **Day/night lighting** in the atlas to follow the simulated sun. It starts off. The optional **Clouds** checkbox displays a weather-driven layer in Natural views from orbit and higher aircraft altitudes. Clouds start off and are suspended at Max. Use `--clouds` to start with the layer enabled. Choose **Paused** for close ground inspection. **Max** prioritizes simulation throughput and uses aggregate canopy colour. Trees and ground refinement return when you pause.
+Enable **Day/night lighting** in the atlas to follow the simulated sun. It starts off. The **Clouds** checkbox controls the weather layer in Natural views from orbit and higher aircraft altitudes. Clouds are suspended at Max. Use `--no-clouds` to start without them. Choose **Paused** for close ground inspection. **Max** prioritizes simulation throughput and uses aggregate canopy colour. Trees and ground refinement return when you pause.
+
+Choose **Scenic views → Highest relief** for a low aircraft approach to the world's highest land cell. To fly the default world's mountain fixture directly, run:
+
+```sh
+cargo run --locked --release -p terra-app -- --start-at mountains
+```
 
 Open the north-bank clearing in the shared valley and explore it on foot with WASD. Trunks block movement once the nearby plants load. You can also Shift-click a dry landing spot in the normal view, then choose **Ground**.
 
