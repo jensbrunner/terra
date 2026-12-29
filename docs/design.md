@@ -77,5 +77,7 @@ cull → shadow → ground → clouds → light → expose → taa → post     
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
+- **Changing worlds.** `app.rs` builds a second `Renderer` on its own thread, from simulation
+  to settled tiles, and swaps it in behind a short fade. `ui.rs` draws the interface with egui.
 - **Walking.** The GPU evaluates the ground under the camera each frame and the answer comes
   back a frame or two later with its slope, so the CPU needs no copy of the terrain.

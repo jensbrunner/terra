@@ -18,7 +18,7 @@ Not: saturated greens, uniform noise, floating detail, fog that hides missing co
 | 1 | Land worth flying over: real mountains, visible rivers and lakes, believable materials | done |
 | 2 | Weather and light: volumetric clouds with shadows, better light | done |
 | 3 | Ground worth walking on: forests, grass, rocks, close-up materials | done |
-| 4 | A living world: on-screen interface, change seed and age live, watch deep time, sound | next |
+| 4 | A living world: on-screen interface, change seed and age live, watch deep time, sound | begun |
 
 ## Log
 
@@ -43,6 +43,15 @@ Standing in dense forest costs 7.6 ms of GPU time at 4K. 4K flight, three runs:
 median 7.02 ms · p95 7.85 · p99 8.15 · worst 10.46;
 median 7.04 ms · p95 7.98 · p99 8.64 · worst 11.47;
 median 7.00 ms · p95 7.83 · p99 8.29 · worst 10.52.
+
+**4 · A living world, first part (29 December 2026).** A line of facts (place, height,
+position, climate, time) and a panel for time of day, seed and age, drawn with egui because
+text input and sliders are not worth writing. A new world is simulated and baked on a quarter
+of the processor while the old one stays flyable, then fades in at the same spot and height:
+about 40 s for 45 million years, minutes for 200. The picture holds 120 Hz meanwhile, except
+for single hitches of 30 to 160 ms when the new world is loaded. Baked worlds are 570 MB
+each, so only the latest five stay on disk.
+Next here: watch deep time as a sequence, sound, collision with trees.
 
 Still weak: you can walk through trees; tree shapes repeat, only four; no ferns, flowers or
 fallen wood; tree cards change to canopy texture visibly at 2 to 3 km; rivers run too

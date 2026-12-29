@@ -19,12 +19,28 @@ mod rivers;
 #[cfg(test)]
 mod shader_check;
 mod shots;
+mod ui;
 mod world;
 
 use std::path::PathBuf;
 
+const HELP: &str = "\
+terra                 explore (Tab opens the panel)
+terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth]
+terra flight          orbit to ground, with frame times, to build/look/flight
+terra panel           the interface, to build/look/panel.png
+terra map | massif    debug pictures
+terra sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
+
+--seed N  --age MYR   which world        --size WxH  --scale S   picture size and shading scale
+--out PATH            where to write     --frames N  --change SEED   smoke tests of the window";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{HELP}");
+        return;
+    }
     let value = |name: &str| {
         args.iter()
             .position(|a| a == name)
@@ -67,7 +83,10 @@ fn main() {
     if let Some(size) = value("--bake") {
         id.size = size.parse().expect("--bake expects texels per face");
     }
-    let bake = world::load(id, args.iter().any(|a| a == "--rebake")).expect("load world");
+    let bake = world::load(id, args.iter().any(|a| a == "--rebake"), &|step| {
+        println!("{step}")
+    })
+    .expect("load world");
     if args.first().is_some_and(|a| a == "map") {
         let numbers: Vec<f64> = value("--window")
             .map_or("0,0,360", String::as_str)
@@ -87,12 +106,13 @@ fn main() {
     }
     let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
     let command = args.first().map_or("", String::as_str);
-    if !matches!(command, "shots" | "flight") {
+    if !matches!(command, "shots" | "flight" | "panel") {
         app::run(
             bake,
             app::Options {
-                title: format!("Terra · seed {} · {} Myr", id.seed, id.age_myr),
+                world: id,
                 frames: value("--frames").map(|n| n.parse().expect("--frames expects a count")),
+                change: value("--change").map(|s| s.parse().expect("--change expects a seed")),
                 scale,
             },
         );
@@ -108,6 +128,18 @@ fn main() {
         "build/look/now"
     };
     let out = PathBuf::from(value("--out").map_or(folder, String::as_str));
+    if command == "panel" {
+        let gpu = gpu::Gpu::new(&gpu::instance(), None);
+        let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);
+        shots::panel(
+            &gpu,
+            &mut renderer,
+            id,
+            size,
+            std::path::Path::new("build/look/panel.png"),
+        );
+        return;
+    }
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);

@@ -77,6 +77,13 @@ impl Pilot {
         self.position.length() - PLANET_RADIUS_M - ground.below(self.position.normalize())
     }
 
+    /// Keep the same distance to other ground.
+    pub fn rise_to(&mut self, ground: Ground, clearance: f64) {
+        let up = self.position.normalize();
+        self.position = up * (PLANET_RADIUS_M + ground.below(up) + clearance.max(EYE_M));
+        self.velocity = DVec3::ZERO;
+    }
+
     /// Cruise speed grows with height, so any altitude takes a similar time to cross.
     fn cruise(&self, clearance: f64) -> f64 {
         (4.0 + (clearance - EYE_M).max(0.0) * 0.8).min(6_000_000.0) * self.throttle

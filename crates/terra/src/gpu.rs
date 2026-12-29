@@ -4,6 +4,7 @@ use std::{fs, path::PathBuf};
 
 use wgpu::*;
 
+#[derive(Clone)]
 pub struct Gpu {
     pub adapter: Adapter,
     pub device: Device,
@@ -325,6 +326,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
 ];
 
 /// Shader sources, read from the working tree when it is there so edits need no rebuild.
+#[derive(Clone)]
 pub struct Shaders {
     directory: Option<PathBuf>,
 }

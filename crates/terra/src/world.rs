@@ -19,6 +19,8 @@ use crate::{
 
 /// Bump whenever `bake.rs` changes its output or layout.
 const CACHE_VERSION: u32 = 3;
+/// Baked worlds kept on disk. Simulated ones are small and all stay.
+const KEPT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldId {
@@ -41,7 +43,8 @@ fn cache_directory() -> PathBuf {
     PathBuf::from("build/worlds")
 }
 
-pub fn load(id: WorldId, rebake: bool) -> io::Result<Bake> {
+/// Read a baked world, or simulate and bake it. `say` hears what is happening.
+pub fn load(id: WorldId, rebake: bool, say: &dyn Fn(&str)) -> io::Result<Bake> {
     let directory = cache_directory();
     fs::create_dir_all(&directory)?;
     let baked = directory.join(format!(
@@ -56,7 +59,7 @@ pub fn load(id: WorldId, rebake: bool) -> io::Result<Bake> {
     let mut simulation = match Simulation::load(&checkpoint) {
         Ok(simulation) => simulation,
         Err(_) => {
-            println!("simulating seed {} to {} Myr", id.seed, id.age_myr);
+            say(&format!("simulating {} million years", id.age_myr));
             let mut simulation = Simulation::new(WorldSettings {
                 seed: id.seed,
                 ..Default::default()
@@ -69,12 +72,35 @@ pub fn load(id: WorldId, rebake: bool) -> io::Result<Bake> {
             simulation
         }
     };
-    println!("simulation ready in {:.1?}", started.elapsed());
-    let started = Instant::now();
+    say("carving mountains and rivers");
     let bake = bake::bake(&simulation.snapshot(), id.size);
-    println!("baked {}² × 6 in {:.1?}", id.size, started.elapsed());
+    say(&format!(
+        "done after {:.0} s",
+        started.elapsed().as_secs_f32()
+    ));
     write(&baked, &bake)?;
+    prune(&directory)?;
     Ok(bake)
+}
+
+/// Baked worlds are half a gigabyte each: drop old formats and all but the latest few.
+fn prune(directory: &Path) -> io::Result<()> {
+    let current = format!(".v{CACHE_VERSION}.bake");
+    let mut kept = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(&current) {
+            kept.push((entry.metadata()?.modified()?, entry.path()));
+        } else if name.ends_with(".bake") {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    kept.sort();
+    for (_, path) in kept.iter().rev().skip(KEPT) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn write(path: &Path, bake: &Bake) -> io::Result<()> {

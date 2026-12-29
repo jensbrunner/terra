@@ -33,6 +33,18 @@ pub struct Bake {
     pub rivers: Rivers,
 }
 
+impl Bake {
+    /// Texel nearest to a point on a face.
+    pub fn index(&self, face: usize, uv: DVec2) -> usize {
+        let stride = self.size + 2 * GUTTER;
+        let texel = |v: f64| {
+            let t = (v * 0.5 + 0.5) * self.size as f64;
+            (t.max(0.0) as usize).min(self.size - 1) + GUTTER
+        };
+        (face * stride + texel(uv.y)) * stride + texel(uv.x)
+    }
+}
+
 /// A cube-sphere scalar map with gutters.
 pub struct Map {
     pub size: usize,

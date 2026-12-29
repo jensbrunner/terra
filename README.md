@@ -19,12 +19,13 @@ start simulates the world for about 20 seconds; later starts read it from `build
 | Faster, slower | Shift, Ctrl; scroll changes cruising speed |
 | Move the sun | [ and ] |
 | Let time pass | T |
+| Time of day, seed and age | Tab |
 | Photo, fullscreen, quit | F12, F11, Esc |
 
 Speed follows height, so hold Q to land from anywhere. Near the ground you settle to
 walking height; E lifts off again.
 
-Another world: `cargo run --release -- --seed 60821 --age 80` (age in millions of years).
+Another world: press Tab, or `cargo run --release -- --seed 60821 --age 80` (age in millions of years).
 
 [ROADMAP.md](ROADMAP.md) says where this is going, [docs/design.md](docs/design.md)
 how it works, [AGENTS.md](AGENTS.md) how it is developed.

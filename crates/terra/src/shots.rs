@@ -12,6 +12,8 @@ use crate::{
     gpu::Gpu,
     image,
     render::{Renderer, View, read_buffer},
+    ui::{self, Overlay, State},
+    world::WorldId,
 };
 
 #[derive(Clone, Copy)]
@@ -399,4 +401,49 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
         at(0.99),
         at(1.0)
     );
+}
+
+/// The interface with its panel open, over the opening site.
+pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], out: &Path) {
+    let site = opening(&renderer.planet.bake);
+    let clearance = 900.0;
+    let ground = renderer.probe(gpu, &[site])[0].max(0.0);
+    let view = View {
+        camera: Camera::looking(site, ground + clearance, 40.0, -8.0),
+        sun: sun_for(site, 40.0, [30.0, 80.0]),
+        time: 100.0,
+        delta: 1.0 / 60.0,
+        clearance,
+        snap: true,
+        cut: false,
+        scale: 1.0,
+    };
+    renderer.settle(gpu, &view.camera, clearance);
+    let studio = Studio::new(gpu, renderer.output, size);
+    for _ in 0..32 {
+        renderer.render(gpu, &studio.view, size, &view);
+    }
+    let mut overlay = Overlay::new(gpu, renderer.output);
+    let mut state = State {
+        open: true,
+        place: ui::place(&renderer.planet.bake, site),
+        clearance,
+        building: Some(String::from("carving mountains and rivers")),
+        ..State::new(id)
+    };
+    state.draft.seed += 1;
+    // A panel knows its size only after its first layout, so draw a few times.
+    let input = |time: f64| egui::RawInput {
+        time: Some(time),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size[0] as f32, size[1] as f32),
+        )),
+        ..Default::default()
+    };
+    for k in 0..12 {
+        renderer.render(gpu, &studio.view, size, &view);
+        overlay.draw(gpu, &studio.view, size, input(f64::from(k)), &mut state);
+    }
+    studio.save(gpu, out);
 }
