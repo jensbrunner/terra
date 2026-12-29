@@ -3,7 +3,7 @@
 
 use terra_world::{PLANET_RADIUS_M, climate, sphere::GUTTER};
 
-use crate::{clouds, flora, massif, ocean, tree};
+use crate::{clouds, flora, massif, ocean, shadows, tree};
 
 pub fn wgsl() -> String {
     let float = |name, v: f64| format!("const {name}: f32 = {v:?};\n");
@@ -19,11 +19,13 @@ pub fn wgsl() -> String {
         float("MASSIF", massif::SIZE as f64),
         float("MASSIF_CELL", f64::from(massif::CELL_M)),
         float("CLOUD_PERIOD", clouds::PERIOD_M),
-        float("PLANTED", flora::LAYERS[0].1),
+        float("PLANTED", f64::from(flora::REACH[0][2])),
         count("PER_GROVE", flora::PER_GROVE),
         count("LIST", flora::LIST),
         count("MESHES", u64::from(flora::MESHES)),
         count("CARDS", u64::from(flora::CARDS)),
+        count("CASCADES", shadows::CASCADES as u64),
+        float("SHADOW_SIZE", f64::from(shadows::SIZE)),
         int("SIDE", ocean::SIDE as usize),
         count("PER_SHEET", ocean::WAVES as u64),
     ]

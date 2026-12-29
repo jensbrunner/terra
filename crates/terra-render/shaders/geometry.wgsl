@@ -22,12 +22,15 @@ fn wood_mask(p: vec3f, n: vec3f, layer: u32, span: f32, texel: f32) -> vec4f {
     let a = abs(n);
     var uv = p.xy;
     if (a.x > a.y && a.x > a.z) { uv = p.yz; } else if (a.y > a.z) { uv = p.zx; }
-    return textureSampleLevel(materials, repeat, uv / span, layer, log2(max(texel * 512.0 / span, 1.0)));
+    return textureSampleLevel(materials, repeat, uv / span, layer, log2(max(texel * 1024.0 / span, 1.0)));
 }
 
 fn wood_lift(t: Tile, g: vec2<i32>, height: f32, distance: f32) -> f32 {
     if (distance < WOOD_NEAR || distance > WOOD_FAR || height < 1.0) { return 0.0; }
     let data = textureLoad(normals, g * 2 + 1, t.layer, 0);
+    // Too steep for trees, or ice.
+    let flat_ = sqrt(max(0.0, 1.0 - dot(data.xy, data.xy)));
+    if (flat_ < 0.60 || data.z > 2.5) { return 0.0; }
     let angle = (vec2f(g) / 64.0 - 1.0) * t.half;
     let q = sphere_offset(t, angle);
     let up = normalize(normalize(t.normal + t.u * tan(t.au) + t.v * tan(t.av)) + q / RADIUS);
@@ -39,10 +42,14 @@ fn wood_lift(t: Tile, g: vec2<i32>, height: f32, distance: f32) -> f32 {
     let wander = stray(up);
     let broad = broad_of(wood_mask(p, n, 2u, 1024.0, step).a - 0.5, wander);
     let patches = patches_of(wood_mask(p, n, 5u, 512.0, step).r - 0.5, broad, wander);
+    // Every vertex far off asks this: the plain map will do, and most ground is soon ruled out.
+    let soil = soil_of(textureSampleLevel(land_ground, linear, map, t.face, 0.0));
+    if (soil.trees * 1.05 + patches * 1.1 < 0.0) { return 0.0; }
     let small = wood_mask(p, n, 2u, 64.0, step).a - 0.5;
-    var nature = nature_at(map, t.face);
-    nature.climate.warmth -= chill_at(up);
-    let c = cover_at(Place(height, 1.0 - local.z, data.z, data.w, nature.climate, nature.soil, nature.base, broad, patches, small));
+    var climate = climate_of(textureSampleLevel(land_climate, linear, map, t.face, 0.0));
+    climate.warmth -= chill_at(up);
+    let base = textureSampleLevel(land_height, linear, map, t.face, 0.0).x;
+    let c = cover_at(Place(height, 1.0 - local.z, data.z, data.w, climate, soil, base, broad, patches, small));
     let crowns = wood_mask(p, n, 6u, 128.0, step).r;
     let tall = 15.0 * smoothstep(1.0, 9.0, c.temperature) * mix(0.55, 1.0, c.wooded);
     return c.wooded * tall * (0.45 + 0.75 * crowns)

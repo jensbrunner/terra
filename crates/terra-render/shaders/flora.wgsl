@@ -5,16 +5,34 @@
 
 // The first CARDS kinds also exist as impostors.
 const GRASS: u32 = 7u;
+const BARK_LAYER: u32 = 8u;           // of the materials
 const VIEWS: f32 = 8.0;              // impostor views along each side of the atlas
 
 struct Kind {
     height: f32, reach: f32,         // model height, radius of its bounding ball
-    near: f32, range: f32,           // mesh until `near`, nothing beyond `range`, metres
+    close: f32, near: f32,           // fine mesh until `close`, plain mesh until `near`, metres
+    range: f32,                      // nothing beyond
 };
 
 // Offset from the tile centre in metres; w packs kind, size, turn and colour.
 struct Plant { at: vec3f, look: u32 };
 struct Grove { center: vec3f, slot: u32 };
+
+// An entry of a draw list: candidate (12 bits), grove (11), and which share of its pixels it draws (8).
+// Two entries of one plant with the same share, one of them `rest`, fill each other's gaps.
+fn named(id: vec2<u32>, share: f32, rest: bool) -> u32 {
+    return u32(clamp(share, 0.0, 1.0) * 255.0 + 0.5) << 24u | select(0u, 1u << 23u, rest) | id.y << 12u | id.x;
+}
+struct Name { spot: u32, grove: u32, share: f32 };
+fn name_of(entry: u32) -> Name {
+    let share = f32(entry >> 24u) / 255.0;
+    return Name(entry & 4095u, (entry >> 12u) & 2047u, select(share, share - 1.0, (entry & (1u << 23u)) != 0u));
+}
+// Whether a pixel belongs to the share; negative shares are the rest of another.
+fn mine(share: f32, dither: f32) -> bool {
+    if (share < 0.0) { return dither >= share + 1.0; }
+    return dither < share || share >= 1.0;
+}
 
 fn pack(kind: u32, size: f32, turn: f32, color: vec3f) -> u32 {
     // Colour keeps its square root, which spends bits where eyes see them.

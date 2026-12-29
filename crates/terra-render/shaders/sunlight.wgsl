@@ -10,8 +10,8 @@ fn sun_visibility(at: vec3f, normal: vec3f, dither: f32) -> f32 {
     if (dot(normal, frame.sun) <= 0.0) { return 0.0; }
     let a = dither * 6.2831853;
     let turn = mat2x2f(cos(a), sin(a), -sin(a), cos(a));
-    for (var c = 0; c < 4; c++) {
-        let texel = frame.shadow_texel[c];
+    for (var c = 0; c < i32(CASCADES); c++) {
+        let texel = frame.shadow_texel[c].x;
         // Push along the normal so slopes do not shade themselves.
         let grazing = 1.0 - dot(normal, frame.sun);
         let p = frame.shadow_clip[c] * vec4f(at + normal * texel * (1.0 + 3.0 * grazing) + frame.sun * texel, 1.0);
@@ -21,7 +21,7 @@ fn sun_visibility(at: vec3f, normal: vec3f, dither: f32) -> f32 {
         let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
         var lit = 0.0;
         for (var k = 0; k < 8; k++) {
-            let o = turn * DISC[k] * 1.7 / f32(textureDimensions(shadow_map).x);
+            let o = turn * DISC[k] * 1.7 / SHADOW_SIZE;
             lit += textureSampleCompareLevel(shadow_map, compare, uv + o, c, p.z);
         }
         return lit / 8.0;

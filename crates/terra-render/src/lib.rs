@@ -349,13 +349,26 @@ impl Renderer {
                 load: LoadOp::Clear(Color::TRANSPARENT),
                 store: StoreOp::Store,
             };
+            // Depth first among the trees: the ground is costly to paint, and leaves and hills hide
+            // much of it. From higher up hardly any is hidden.
+            let depth_first = !show.globe && view.clearance < 120.0;
+            if depth_first {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("ground depth"),
+                    depth_stencil_attachment: Some(depth_attachment(&gbuffer.depth, true)),
+                    timestamp_writes: self.timer.raster("ground"),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, scene, &[]);
+                self.tiles.draw_depth(&mut pass, &seen);
+            }
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("ground"),
                 color_attachments: &[
                     attachment(&gbuffer.albedo, clear),
                     attachment(&gbuffer.normal, clear),
                 ],
-                depth_stencil_attachment: Some(depth_attachment(&gbuffer.depth)),
+                depth_stencil_attachment: Some(depth_attachment(&gbuffer.depth, !depth_first)),
                 timestamp_writes: self.timer.raster("ground"),
                 ..Default::default()
             });
@@ -363,8 +376,13 @@ impl Renderer {
             if show.globe {
                 self.globe.draw(&mut pass);
             } else {
+                if depth_first {
+                    self.flora.draw(&mut pass);
+                }
                 self.tiles.draw(&mut pass, &seen);
-                self.flora.draw(&mut pass);
+                if !depth_first {
+                    self.flora.draw(&mut pass);
+                }
             }
         }
         self.sky

@@ -5,7 +5,11 @@ use glam::{DVec3, Mat4, Vec3};
 
 use terra_world::cube;
 
-use crate::{camera::Camera, clouds, shadows::Fit};
+use crate::{
+    camera::Camera,
+    clouds,
+    shadows::{CASCADES, Fit},
+};
 
 /// Mirror of `Frame` in `scene.wgsl`.
 #[repr(C)]
@@ -14,9 +18,8 @@ pub(super) struct FrameData {
     clip_from_view: Mat4,
     view_from_clip: Mat4,
     previous_clip: Mat4,
-    shadow_clip: [Mat4; 4],
-    shadow_range: [f32; 4],
-    shadow_texel: [f32; 4],
+    shadow_clip: [Mat4; CASCADES],
+    shadow_texel: [[f32; 4]; CASCADES],
     up: Vec3,
     altitude: f32,
     sun: Vec3,
@@ -89,10 +92,9 @@ impl FrameData {
                     glam::Vec4::ZERO,
                     glam::Vec4::ZERO,
                     glam::vec4(1e6, 1e6, 2.0, 1.0),
-                ); 4]
+                ); CASCADES]
             },
-            shadow_range: fit.extents.map(|e| e as f32),
-            shadow_texel: fit.texels(),
+            shadow_texel: fit.texels().map(|t| [t, 0.0, 0.0, 0.0]),
             up: up.as_vec3(),
             altitude: camera.altitude() as f32,
             sun: view.sun.as_vec3(),

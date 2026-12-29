@@ -20,11 +20,15 @@ pub fn attachment(
     })
 }
 
-pub fn depth_attachment(view: &TextureView) -> RenderPassDepthStencilAttachment<'_> {
+pub fn depth_attachment(view: &TextureView, fresh: bool) -> RenderPassDepthStencilAttachment<'_> {
     RenderPassDepthStencilAttachment {
         view,
         depth_ops: Some(Operations {
-            load: LoadOp::Clear(0.0),
+            load: if fresh {
+                LoadOp::Clear(0.0)
+            } else {
+                LoadOp::Load
+            },
             store: StoreOp::Store,
         }),
         stencil_ops: None,

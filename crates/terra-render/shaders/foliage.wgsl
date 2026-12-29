@@ -12,7 +12,7 @@
 struct Draw { list: u32, kind: u32, cascade: u32, spare: u32 };
 @group(2) @binding(0) var<uniform> draw: Draw;
 
-struct Corner { at: vec3f, u: f32, normal: vec3f, v: f32, skin: f32, open: f32, sway: f32, spare: f32 };
+struct Corner { at: vec3f, u: f32, normal: vec3f, v: f32, skin: f32, open: f32, sway: f32, luck: f32 };
 struct Gbuffer { @location(0) albedo: vec4f, @location(1) normal: vec4f };
 struct Bit {
     @builtin(position) position: vec4f,
@@ -21,6 +21,10 @@ struct Bit {
     @location(2) color: vec3f,
     @location(3) @interpolate(flat) skin: u32,
     @location(4) open: f32,
+    @location(5) at: vec3f,
+    @location(6) @interpolate(flat) share: f32,
+    @location(7) @interpolate(flat) luck: f32,
+    @location(8) rise: f32,          // metres above the foot
 };
 
 const LEAF_SKINS: u32 = 2u;          // skins below this are cut-out leaves
@@ -49,20 +53,79 @@ fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
     return Now(leaves_now(color, s, select(needles_at(t), 1.0, kind == 0u), luck), stands);
 }
 
-fn paint(skin: u32, uv: vec2f, color: vec3f) -> vec4f {
-    if (skin == BLADE) { return vec4f(color * mix(0.5, 1.2, uv.y), 1.0); }
-    if (skin == STONE) { return vec4f(color, 1.0); }
-    let t = textureSample(leaf, repeat, uv, min(skin, 2u));
-    if (skin == BARK) { return vec4f(mix(vec3f(0.026, 0.021, 0.017), vec3f(0.115, 0.096, 0.078), t.r), 1.0); }
-    return vec4f(color * (0.25 + 1.25 * t.r), t.g);
+// No two sprays of a crown have quite the same green; blades of grass go to straw.
+fn varied(color: vec3f, skin: u32, luck: f32) -> vec3f {
+    if (skin == BLADE) { return mix(color * mix(0.8, 1.2, luck), dot(color, vec3f(0.5, 0.9, 0.3)) * vec3f(1.25, 1.0, 0.52), smoothstep(0.8, 1.0, luck) * 0.7); }
+    if (skin >= LEAF_SKINS) { return color; }
+    return color * mix(vec3f(0.62, 0.74, 0.80), vec3f(1.02, 1.12, 0.72), luck);
+}
+fn bark_of(tone: f32) -> vec3f {
+    // Pines are red, the second broadleaf is greyer, the others a warm brown.
+    let tops = array<vec3f, 5>(vec3f(0.130, 0.072, 0.043), vec3f(0.140, 0.092, 0.055), vec3f(0.125, 0.088, 0.056), vec3f(0.135, 0.104, 0.074), vec3f(0.085, 0.060, 0.040));
+    return mix(vec3f(0.017, 0.010, 0.006), tops[min(draw.kind, 4u)], clamp(tone / 0.65, 0.0, 1.5));
+}
+
+struct Bark { color: vec3f, normal: vec3f, open: f32 };
+// `right` and `down` are the directions the texture runs in, `n` points away from the trunk.
+fn bark_at(in: Bit, right: vec3f, down: vec3f, n: vec3f, ux: vec2f, uy: vec2f) -> Bark {
+    let ray = normalize(in.at);
+    let distance = length(in.at);
+    var uv = in.uv;
+    var shut = 0.0;
+    let deep = 0.055 * (1.0 - smoothstep(8.0, 20.0, distance)) * select(1.0, 0.45, draw.kind == 3u);
+    if (deep > 0.0) {
+        // Follow the ray down into the furrows.
+        let into = max(-dot(ray, n), 0.18);
+        let slide = vec2f(dot(ray, right), dot(ray, down)) / into * deep;
+        const STEPS: f32 = 14.0;
+        var level = 1.0;
+        var last = 1.0;
+        for (var i = 1.0; i <= STEPS; i += 1.0) {
+            let h = textureSampleGrad(materials, repeat, in.uv + slide * i / STEPS, BARK_LAYER, ux, uy).x;
+            level = 1.0 - i / STEPS;
+            if (h >= level) {
+                let under = h - level;
+                let over = max(level + 1.0 / STEPS - last, 0.0);
+                uv = in.uv + slide * (i - under / max(under + over, 1e-4)) / STEPS;
+                break;
+            }
+            last = h;
+        }
+        // The sun throws the ridges' shadow into the furrows.
+        let sun = vec2f(dot(frame.sun, right), dot(frame.sun, down)) / max(dot(frame.sun, n), 0.2) * deep;
+        let here = textureSampleGrad(materials, repeat, uv, BARK_LAYER, ux, uy).x;
+        for (var i = 1.0; i <= 4.0; i += 1.0) {
+            let h = textureSampleGrad(materials, repeat, uv + sun * i * 0.12, BARK_LAYER, ux, uy).x;
+            shut = max(shut, (h - here - i * 0.12) * 5.0);
+        }
+    }
+    let t = textureSampleGrad(materials, repeat, uv, BARK_LAYER, ux, uy);
+    let lean = t.yz * 2.0 - 1.0;
+    var bark = Bark(bark_of(t.a), normalize(n + (right * lean.x + down * lean.y) * 1.7), mix(0.22, 1.0, smoothstep(0.04, 0.55, t.x)));
+    // A breath of moss low on the shaded side of some trees; none in dry country.
+    let up = normalize(frame.up * (RADIUS + frame.altitude) + in.at);
+    let pole = normalize(vec3f(0.0, 0.0, select(-1.0, 1.0, up.z > 0.0)) - up * abs(up.z) + 1e-4);
+    let patches = textureSampleGrad(materials, repeat, uv * 0.31 + in.luck, 2u, ux * 0.31, uy * 0.31).a - 0.5;
+    let want = 0.20 * dot(n, pole) + 0.55 * exp(-max(in.rise, 0.0) * 2.2) - 0.30 + patches * 1.2 + (in.luck - 0.5) * 0.6;
+    let mossy = select(smoothstep(0.10, 0.45, want) * 0.55, 0.0, draw.kind == 2u || draw.kind == 4u);
+    if (mossy > 0.0) {
+        let m = textureSampleGrad(materials, repeat, uv * 3.0, 6u, ux * 3.0, uy * 3.0);
+        let fur = textureSampleGrad(materials, repeat, uv * 2.0, 3u, ux * 2.0, uy * 2.0);
+        let tilt = (m.yz + fur.yz - 1.0) * 1.0;
+        let green = mix(vec3f(0.018, 0.022, 0.007), vec3f(0.085, 0.092, 0.030), smoothstep(0.15, 0.8, m.a * 0.6 + fur.a * 0.6));
+        bark.color = mix(bark.color, green * mix(0.45, 1.0, bark.open), mossy);
+        bark.normal = normalize(mix(bark.normal, normalize(n + right * tilt.x + down * tilt.y), mossy * 0.75));
+    }
+    bark.color *= 1.0 - 0.75 * clamp(shut, 0.0, 1.0) * max(dot(n, frame.sun), 0.0);
+    return bark;
 }
 
 @vertex
 fn mesh(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Bit {
-    let name = visible[draw.list * LIST + n];
-    let plant = pool[groves[name >> 12u].slot * PER_GROVE + (name & 4095u)];
+    let name = name_of(visible[draw.list * LIST + n]);
+    let plant = pool[groves[name.grove].slot * PER_GROVE + name.spot];
     let v = vertices[i];
-    let foot = groves[name >> 12u].center + plant.at;
+    let foot = groves[name.grove].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
     let axes = stand(up, turn_of(plant.look));
     let now = now_of(plant.look, foot, up);
@@ -75,17 +138,42 @@ fn mesh(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Bit {
     out.position = frame.clip_from_view * vec4f(at, 1.0);
     out.normal = axes * v.normal;
     out.uv = vec2f(v.u, v.v);
-    out.color = now.color;
+    out.color = varied(now.color, u32(v.skin), v.luck);
     out.skin = u32(v.skin);
     out.open = v.open;
+    out.at = at;
+    out.share = name.share;
+    out.luck = fract(turn_of(plant.look) * 3.77);
+    out.rise = v.at.y * now.size;
     return out;
 }
 
 @fragment
 fn mesh_color(in: Bit) -> Gbuffer {
-    var c = paint(in.skin, in.uv, in.color);
-    if (c.a < 0.42) { discard; }
+    // Which way the skin runs, from how place and texture change across the pixel.
+    let px = dpdx(in.at);
+    let py = dpdy(in.at);
+    let ux = dpdx(in.uv);
+    let uy = dpdy(in.uv);
+    let t = textureSample(leaf, repeat, in.uv, min(in.skin, 1u));
+    if (!mine(in.share, interleaved(in.position.xy, frame.frame))) { discard; }
+    if (in.skin < LEAF_SKINS && t.g < 0.42) { discard; }
+    var c = vec4f(in.color, 1.0);
     var n = normalize(in.normal);
+    if (in.skin == BLADE) { c = vec4f(in.color * mix(0.45, 1.25, in.uv.y), 1.0); }
+    if (in.skin <= BARK) {
+        let turn = ux.x * uy.y - ux.y * uy.x;
+        let along = (px * uy.y - py * ux.y) * sign(turn);
+        let down = (py * ux.x - px * uy.x) * sign(turn);
+        let lean = t.ba * 2.0 - 1.0;
+        let size = 1.0 / max(max(length(along), length(down)), 1e-9);
+        if (in.skin == BARK) {
+            let b = bark_at(in, normalize(along), normalize(down), n, ux, uy);
+            return Gbuffer(vec4f(b.color, max(in.open * b.open, 0.02)), vec4f(b.normal, 0.9));
+        }
+        n = normalize(n + (along * lean.x - down * lean.y) * size * 0.75);
+        c = vec4f(in.color * (0.25 + 1.25 * t.r), 1.0);
+    }
     let green = in.skin < LEAF_SKINS || in.skin == BLADE;
     if (in.skin == STONE) {
         // World-space rock texture, one axis per pixel.
@@ -103,13 +191,14 @@ struct Card {
     @location(2) @interpolate(flat) x: vec3f,
     @location(3) @interpolate(flat) up: vec3f,
     @location(4) @interpolate(flat) lod: f32,
+    @location(5) @interpolate(flat) share: f32,
 };
 
 fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
-    let name = visible[draw.list * LIST + n];
-    let plant = pool[groves[name >> 12u].slot * PER_GROVE + (name & 4095u)];
+    let name = name_of(visible[draw.list * LIST + n]);
+    let plant = pool[groves[name.grove].slot * PER_GROVE + name.spot];
     let k = kinds[draw.kind];
-    let foot = groves[name >> 12u].center + plant.at;
+    let foot = groves[name.grove].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
     let now = now_of(plant.look, foot, up);
     let size = now.size;
@@ -121,7 +210,9 @@ fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
     let q = vec2f(f32((0x32u >> i) & 1u), f32((0x2cu >> i) & 1u));
     let o = q * 2.0 - 1.0;
     let r = k.reach * size;
-    let at = center + axes * (l.right * o.x + l.up * o.y) * r;
+    var at = center + axes * (l.right * o.x + l.up * o.y) * r;
+    // Behind the crown, which would otherwise be cut into a light half and a dark one.
+    if (toward_sun) { at -= frame.sun * r * 0.5; }
     var out: Card;
     out.position = frame.clip_from_view * vec4f(at, 1.0);
     if (toward_sun) { out.position = frame.shadow_clip[draw.cascade] * vec4f(at, 1.0); }
@@ -129,8 +220,9 @@ fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
     out.color = now.color;
     out.x = axes[0];
     out.up = up;
-    let pixels = select(2.0 * r * frame.focal / length(center), 2.0 * r / frame.shadow_texel[draw.cascade], toward_sun);
+    let pixels = select(2.0 * r * frame.focal / length(center), 2.0 * r / frame.shadow_texel[draw.cascade].x, toward_sun);
     out.lod = clamp(log2(f32(textureDimensions(card_color).x) / VIEWS / pixels), 0.0, 5.0);
+    out.share = name.share;
     return out;
 }
 
@@ -140,12 +232,11 @@ fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
 @fragment
 fn card_paint(in: Card) -> Gbuffer {
     let c = textureSampleLevel(card_color, linear, in.uv, draw.kind, in.lod);
-    if (c.a < 0.38) { discard; }
+    if (c.a < 0.38 || !mine(in.share, interleaved(in.position.xy, frame.frame))) { discard; }
     let s = textureSampleLevel(card_normal, linear, in.uv, draw.kind, in.lod);
     let n = s.xyz * 2.0 - 1.0;
     let world = normalize(in.x * n.x + in.up * n.y + cross(in.x, in.up) * n.z);
-    let bark = mix(vec3f(0.026, 0.021, 0.017), vec3f(0.115, 0.096, 0.078), c.r);
-    let color = mix(bark, in.color * (0.25 + 1.25 * c.r), c.g);
+    let color = mix(bark_of(c.r), in.color * (0.25 + 1.25 * c.r), c.g);
     return Gbuffer(vec4f(color, max(c.b, 0.02)), vec4f(world, select(0.9, 2.0, c.g > 0.5)));
 }
 
@@ -154,15 +245,24 @@ fn card_cut(in: Card) {
     if (textureSampleLevel(card_color, linear, in.uv, draw.kind, in.lod).a < 0.38) { discard; }
 }
 
+struct Shade { @builtin(position) position: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) skin: u32 };
+
 @vertex
-fn mesh_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> @builtin(position) vec4f {
-    let name = visible[draw.list * LIST + n];
-    let plant = pool[groves[name >> 12u].slot * PER_GROVE + (name & 4095u)];
-    let foot = groves[name >> 12u].center + plant.at;
+fn mesh_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Shade {
+    let name = name_of(visible[draw.list * LIST + n]);
+    let plant = pool[groves[name.grove].slot * PER_GROVE + name.spot];
+    let foot = groves[name.grove].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
     // Only an ice age changes what throws a shadow.
     var size = size_of(plant.look);
     if (frame.year.z > 0.0) { size = now_of(plant.look, foot, up).size; }
     let at = foot + stand(up, turn_of(plant.look)) * (vertices[i].at * size);
-    return frame.shadow_clip[draw.cascade] * vec4f(at, 1.0);
+    let v = vertices[i];
+    return Shade(frame.shadow_clip[draw.cascade] * vec4f(at, 1.0), vec2f(v.u, v.v), u32(v.skin));
+}
+
+@fragment
+fn mesh_cut(in: Shade) {
+    let cover = textureSample(leaf, repeat, in.uv, min(in.skin, 1u)).g;
+    if (in.skin < LEAF_SKINS && cover < 0.42) { discard; }
 }

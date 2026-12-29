@@ -97,7 +97,7 @@ fn solid_light(pixel: vec2<i32>, at: vec3f, ray: vec3f, sunk: f32, dither: f32) 
     let facing = 0.5 + 0.5 * dot(n, l.up);
     let bounce = (l.sun * max(l.sun_mu, 0.0) + l.sky) * 0.15 * (1.0 - facing);
     // Light among leaves has been filtered by other leaves.
-    let around = select(l.sky, mix(l.sky, vec3f(dot(l.sky, vec3f(0.25, 0.6, 0.15))), 0.5) * 1.5, leafy);
+    let around = select(mix(l.sky, vec3f(dot(l.sky, vec3f(0.25, 0.6, 0.15))), 0.30), mix(l.sky, vec3f(dot(l.sky, vec3f(0.25, 0.6, 0.15))), 0.5) * 1.25, leafy);
     let facing_sun = dot(n, frame.sun);
     // Leaves scatter light around the edge and glow when lit from behind.
     let soft = max(0.0, (facing_sun + 0.35) / 1.35) * 0.85
@@ -266,7 +266,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let chill = season_at(zenith, climate_of(textureSampleLevel(land_climate, linear, where_.uv, where_.face, 0.0)).warmth - chill_at(zenith)).air;
         if (chill < -4.0) {
             let coarse = textureSampleLevel(materials, repeat, zenith.xy * 60.0, 5, 0.0).x - 0.5;
-            let floes = textureSampleLevel(materials, repeat, zenith.yx * 900.0, 0, clamp(log2(texel * 0.08), 0.0, 9.0)).x - 0.5;
+            let floes = textureSampleLevel(materials, repeat, zenith.yx * 900.0, 0, clamp(log2(texel * 0.16), 0.0, 10.0)).x - 0.5;
             let cover = smoothstep(-9.0, -12.0, chill + coarse * 5.0 + floes * 4.0);
             let white = vec3f(0.66, 0.72, 0.78) * (0.9 + floes * 0.3) / PI * (l.sun * l.shadow * max(dot(l.up, frame.sun), 0.0) + l.sky);
             color = mix(color, white, cover);

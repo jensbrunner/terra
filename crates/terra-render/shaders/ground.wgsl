@@ -4,7 +4,7 @@
 //!include crowns
 
 struct Vertex {
-    @builtin(position) position: vec4f,
+    @builtin(position) @invariant position: vec4f,
     @location(0) at: vec3f,          // camera-relative
     @location(1) sample: vec2f,      // texel in the tile maps
     @location(2) angle: vec2f,
@@ -29,6 +29,7 @@ const GRASS: u32 = 3u;
 const SAND: u32 = 4u;
 const SNOW: u32 = 5u;
 const CANOPY: u32 = 6u;
+const LITTER: u32 = 7u;
 const CANOPY_SHADE: f32 = 0.50;
 
 // One projection axis per pixel, chosen at random by facing; temporal accumulation blends them.
@@ -58,11 +59,18 @@ fn fractal(j: Projection, layer: u32) -> Texel {
     let footprint = max(length(j.dx), length(j.dy));
     let k = clamp(log2(footprint * 220.0 / 4.0) / 3.0, 0.0, 2.0);
     let low = floor(min(k, 1.999));
-    let a = sample_at(j, layer, 4.0 * exp2(low * 3.0));
-    let b = sample_at(j, layer, 4.0 * exp2(low * 3.0 + 3.0));
     let f = smoothstep(0.2, 0.8, k - low);
+    let b = sample_at(j, layer, 4.0 * exp2(low * 3.0 + 3.0));
+    if (f >= 1.0) { return b; }
+    let a = sample_at(j, layer, 4.0 * exp2(low * 3.0));
     // The coarser span always contributes broad variation.
     return Texel(mix(a.height, b.height, f), mix(a.tone + (b.tone - 0.5) * 0.5, b.tone, f), mix(a.bump + b.bump * 0.35, b.bump, f));
+}
+
+// The ground's depth alone, ahead of everything, so that nothing hidden is ever painted.
+@vertex
+fn depth_only(@builtin(vertex_index) i: u32, @builtin(instance_index) tile: u32) -> @builtin(position) @invariant vec4f {
+    return frame.clip_from_view * vec4f(vertex_position(i, tile, true).at, 1.0);
 }
 
 @fragment
@@ -127,21 +135,22 @@ fn fragment(in: Vertex) -> Gbuffer {
     // From further off the undergrowth closes over the soil.
     let under = mix(vec3f(0.055, 0.044, 0.026), c.leaves * 0.8, smoothstep(30.0, 250.0, distance) * 0.8);
     let floor_color = mix(c.earth, under, litter * 0.9);
+    let strewn = litter * (1.0 - rock) * (1.0 - snow) * mix(0.6, 1.0, smoothstep(-0.2, 0.2, small));
 
     var albedo = vec3f(0.0);
     var bump = vec3f(0.0);
     var total = 0.0;
-    var top = 0.0;
     let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
-    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, max(snow, c.iced) * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5);
+    let weights = array<f32, 8>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, max(snow, c.iced) * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5, strewn * 1.5);
     // Where snow has melted off a glacier its ice is grey-blue, and streaked with rubble.
     let streak = smoothstep(0.05, 0.35, patches + small * 0.6);
     let bare_ice = mix(vec3f(0.40, 0.50, 0.58), vec3f(0.20, 0.20, 0.19), streak * 0.6);
     // Crowns shade each other, so a wood seen from above is darker than its leaves.
-    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), mix(bare_ice, vec3f(0.80, 0.84, 0.88), snow), c.leaves * CANOPY_SHADE);
-    var tint = 0.0;
-    for (var m = 0u; m < 7u; m++) {
-        if (weights[m] < 0.02) { continue; }
+    let colors = array<vec3f, 8>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), mix(bare_ice, vec3f(0.80, 0.84, 0.88), snow), c.leaves * CANOPY_SHADE, mix(vec3f(0.092, 0.062, 0.036), under, smoothstep(30.0, 250.0, distance)));
+    // Up close one thing lies on another; further off they mix within a pixel.
+    let crisp = mix(16.0, 5.0, smoothstep(10.0, 80.0, distance));
+    for (var m = 0u; m < 8u; m++) {
+        if (weights[m] < 0.05) { continue; }
         var s: Texel;
         if (m == CANOPY) {
             // Two spans that never line up hide the repeat.
@@ -151,12 +160,13 @@ fn fragment(in: Vertex) -> Gbuffer {
             s.bump = s.bump * 0.7 + far.bump * 0.3;
         } else { s = fractal(j, m); }
         // Taller texels win the boundary, so stones poke through soil.
-        let w = weights[m] * exp2((s.height - 0.5) * 5.0);
-        let contrast = select(select(select(1.5, 0.55, m == SAND), 0.35, m == SNOW), 2.7, m == CANOPY);
-        albedo += colors[m] * max(1.0 + (s.tone - 0.5) * contrast, 0.12) * w;
-        bump += s.bump * select(select(0.7, 0.25, m == SNOW || m == SAND || m == GRASS), 1.5, m == CANOPY) * w;
+        let w = weights[m] * exp2((s.height - 0.5) * crisp);
+        let contrast = select(select(select(1.8, 0.75, m == SAND), 0.35, m == SNOW), 2.7, m == CANOPY);
+        // Hollows are darker and redder than what stands up into the light.
+        let hue = select(mix(vec3f(1.05, 0.97, 0.88), vec3f(0.95, 1.02, 1.06), smoothstep(0.25, 0.75, s.tone)), vec3f(1.0), m == SNOW || m == CANOPY);
+        albedo += colors[m] * hue * max(1.0 + (s.tone - 0.5) * contrast, 0.12) * w;
+        bump += s.bump * select(select(0.8, 0.30, m == SNOW || m == SAND), 1.5, m == CANOPY) * w;
         total += w;
-        if (w > top) { top = w; tint = f32(m); }
     }
     albedo /= total;
     // Painted trees throw no shadow, so the floor between them is dark by itself.
@@ -167,7 +177,8 @@ fn fragment(in: Vertex) -> Gbuffer {
     }
     // Layered rock shows its beds on cliffs.
     let warp = broad * 160.0 + small * 14.0;
-    let bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(rise.x, 0.0), vec2f(rise.y, 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5;
+    var bed_noise = 0.0;
+    if (rock > 0.02) { bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(rise.x, 0.0), vec2f(rise.y, 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5; }
     albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
     // Slopes averaged over kilometres are too gentle to see; `globe.wgsl` makes up for them as well.
     let proud = mix(1.0, 3.5, smoothstep(1200.0, 8000.0, t.texel));

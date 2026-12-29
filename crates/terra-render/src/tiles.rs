@@ -40,6 +40,7 @@ struct Pipelines {
     reduce: ComputePipeline,
     walls: ComputePipeline,
     probe: ComputePipeline,
+    depth: RenderPipeline,
     draw: RenderPipeline,
 }
 
@@ -47,18 +48,31 @@ impl Pipelines {
     fn new(gpu: &Gpu, scene: &Layout, groups: &[Layout; 3]) -> Self {
         let tile = gpu.module("tile");
         let generate = [&groups[0], &groups[1]];
+        let ground = gpu.module("ground");
         Self {
             heights: gpu.compute(&tile, "heights", &generate),
             normals: gpu.compute(&tile, "normals", &generate),
             reduce: gpu.compute(&tile, "reduce", &generate),
             walls: gpu.compute(&tile, "walls", &generate),
             probe: gpu.compute(&gpu.module("probe"), "probe", &[&groups[0], &groups[2]]),
+            depth: gpu.raster(
+                &ground,
+                &[scene],
+                Raster {
+                    vertex: "depth_only",
+                    fragment: None,
+                    depth: Some(CompareFunction::Greater),
+                    cull: Some(Face::Back),
+                    ..Default::default()
+                },
+            ),
             draw: gpu.raster(
-                &gpu.module("ground"),
+                &ground,
                 &[scene],
                 Raster {
                     targets: &[ALBEDO, HDR],
-                    depth: Some(CompareFunction::Greater),
+                    // Only what `draw_depth` left in front.
+                    depth: Some(CompareFunction::GreaterEqual),
                     cull: Some(Face::Back),
                     ..Default::default()
                 },
@@ -283,7 +297,13 @@ impl Tiles {
         }
     }
 
-    /// Draw the ground into the G-buffer.
+    /// Draw only the depth of the ground.
+    pub fn draw_depth(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>]) {
+        pass.set_pipeline(&self.pipelines.depth);
+        self.draw_runs(pass, runs, false);
+    }
+
+    /// Draw the ground into the G-buffer, over its own depth.
     pub fn draw(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>]) {
         pass.set_pipeline(&self.pipelines.draw);
         self.draw_runs(pass, runs, false);

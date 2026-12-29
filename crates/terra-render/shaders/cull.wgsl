@@ -1,4 +1,4 @@
-// Sorts every planted thing into the draws that need it: the eye, then three shadow cascades.
+// Sorts every planted thing into the draws that need it: the eye, then the shadow cascades.
 //!include flora
 @group(1) @binding(0) var<storage, read> groves: array<Grove>;
 @group(1) @binding(1) var<storage, read> pool: array<Plant>;
@@ -31,9 +31,16 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // Thin out toward the limit instead of ending at a line.
     // Trees use a number that crowns.wgsl knows too, so a painted twin starts where each one ends.
     let chance = select(hash3(vec3<i32>(vec3<u32>(id.x, plant.look, 5u))).x, turn_of(plant.look) / 6.2831853, kind < 4u);
-    if (distance > k.range * mix(0.55, 1.0, chance)) { return; }
-    if (kind == GRASS && chance > mix(1.0, 0.25, smoothstep(12.0, 50.0, distance))) { return; }
-    let name = id.y << 12u | id.x;
+    // Each fades out over the last few metres of its own limit.
+    let limit = k.range * mix(0.55, 1.0, chance);
+    if (distance > limit * 1.04) { return; }
+    let left = 1.0 - smoothstep(limit, limit * 1.04, distance);
+    var fade = left;
+    if (kind == GRASS) {
+        let thick = mix(1.0, 0.22, smoothstep(12.0, 60.0, distance));
+        fade *= smoothstep(0.0, 0.06, thick - chance + 0.06);
+        if (fade <= 0.0) { return; }
+    }
     let m = frame.clip_from_view;
     if (id.z == 0u) {
         let row_x = vec4f(m[0].x, m[1].x, m[2].x, m[3].x);
@@ -45,13 +52,35 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let plane = row_w + row * select(-1.0, 1.0, (i & 1) == 0);
             if (dot(plane, p) < -r * length(plane.xyz)) { return; }
         }
-        if (kind < CARDS && distance > k.near * mix(0.85, 1.0, chance)) { show(MESHES + kind, name); } else { show(kind, name); }
+        // Fine mesh, plain mesh, card: while one gives way to the next both are drawn, each in the
+        // other's gaps.
+        let close = k.close * mix(0.8, 1.0, chance);
+        let near = k.near * mix(0.8, 1.0, chance);
+        let fine = 1.0 - smoothstep(close, close * 1.2, distance);
+        let plain = select(1.0 - smoothstep(near, near * 1.2, distance), 1.0, kind >= CARDS);
+        if (fade < 1.0) {
+            // Leaving altogether; nothing else changes that far out.
+            show(select(MESHES + kind, 2u * MESHES + kind, plain <= 0.0), named(id.xy, fade, false));
+            return;
+        }
+        if (fine > 0.0) { show(kind, named(id.xy, fine, false)); }
+        if (fine < 1.0 && plain > 0.0) { show(MESHES + kind, named(id.xy, select(plain, fine, fine > 0.0), fine > 0.0)); }
+        if (plain < 1.0) { show(2u * MESHES + kind, named(id.xy, plain, true)); }
         return;
     }
     if (kind == GRASS) { return; }
     let cascade = id.z - 1u;
-    if (r < frame.shadow_texel[cascade] * 1.2) { return; }
+    let texel = frame.shadow_texel[cascade].x;
+    if (r < texel * 0.9) { return; }
     let p = frame.shadow_clip[cascade] * vec4f(c, 1.0);
-    if (any(abs(p.xy) > vec2f(1.0 + r / (frame.shadow_texel[cascade] * 1024.0)))) { return; }
-    show(MESHES + CARDS + cascade * 7u + kind, name);
+    if (any(abs(p.xy) > vec2f(1.0 + r / (texel * SHADOW_SIZE * 0.5)))) { return; }
+    if (cascade > 0u) {
+        // What lies wholly inside the next finer cascade throws its shadow there.
+        let finer = frame.shadow_texel[cascade - 1u].x;
+        let q = frame.shadow_clip[cascade - 1u] * vec4f(c, 1.0);
+        if (r >= finer * 0.9 && all(abs(q.xy) < vec2f(0.87 - r / (finer * SHADOW_SIZE * 0.5)))) { return; }
+    }
+    // Only near shadows show single leaves.
+    let flat_ = kind < CARDS && distance > 70.0;
+    show(2u * MESHES + CARDS + cascade * (7u + CARDS) + select(0u, 7u, flat_) + kind, named(id.xy, left, false));
 }

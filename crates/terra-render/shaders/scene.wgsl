@@ -7,9 +7,8 @@ struct Frame {
     clip_from_view: mat4x4f,         // camera-relative planet axes to clip, jittered
     view_from_clip: mat4x4f,
     previous_clip: mat4x4f,          // current camera-relative position to last frame's clip
-    shadow_clip: array<mat4x4f, 4>,
-    shadow_range: vec4f,             // far distance of each cascade, metres
-    shadow_texel: vec4f,             // metres per shadow texel
+    shadow_clip: array<mat4x4f, CASCADES>,
+    shadow_texel: array<vec4f, CASCADES>,  // x: metres per texel of each cascade
     up: vec3f, altitude: f32,        // metres above sea level
     sun: vec3f, time: f32,
     size: vec2f, jitter: vec2f,

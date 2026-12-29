@@ -15,7 +15,8 @@ pub struct Corner {
     /// Sky seen from here, 0..1.
     open: f32,
     sway: f32,
-    spare: f32,
+    /// Random per spray of leaves, 0..1, so that no two have the same green.
+    luck: f32,
 }
 
 const BROAD: f32 = 0.0;
@@ -23,6 +24,47 @@ const NEEDLE: f32 = 1.0;
 const BARK: f32 = 2.0;
 const STONE: f32 = 3.0;
 const BLADE: f32 = 4.0;
+
+/// How finely a model is made: seen from a few steps away, or from beyond some forty metres.
+#[derive(Clone, Copy, PartialEq)]
+enum Detail {
+    Near,
+    Far,
+}
+
+/// A mass of leaves: an ellipsoid that hides the sky from whatever lies in or under it.
+struct Mass {
+    at: Vec3,
+    size: Vec3,
+}
+
+/// Share of the sky seen from `p` through the leaves around it.
+fn sky_from(p: Vec3, masses: &[Mass], density: f32) -> f32 {
+    const RAYS: u32 = 22;
+    let (mut seen, mut whole) = (0.0, 0.0);
+    for k in 0..RAYS {
+        let y = (k as f32 + 0.5) / RAYS as f32 * 1.1 - 0.1;
+        let (s, c) = (k as f32 * 2.399_963).sin_cos();
+        let r = (1.0 - y * y).sqrt();
+        let ray = vec3(r * c, y, r * s);
+        let mut through = 0.0;
+        for mass in masses {
+            // Where the ray enters and leaves the ellipsoid, squeezed into a ball.
+            let (from, along) = ((p - mass.at) / mass.size, ray / mass.size);
+            let (a, b) = (along.length_squared(), from.dot(along));
+            let under = b * b - a * (from.length_squared() - 1.0);
+            if under > 0.0 {
+                let root = under.sqrt();
+                let (enter, leave) = (((-b - root) / a).max(0.0), (-b + root) / a);
+                through += (leave - enter).max(0.0);
+            }
+        }
+        let weight = 0.35 + 0.65 * y.max(0.0);
+        seen += weight * (-through * density).exp();
+        whole += weight;
+    }
+    seen / whole
+}
 
 /// Repeatable random numbers.
 struct Dice(u32);
@@ -74,7 +116,7 @@ impl Model {
             skin,
             open,
             sway,
-            spare: 0.0,
+            luck: 0.5,
         });
         self.corners.len() as u32 - 1
     }
@@ -104,8 +146,8 @@ impl Model {
         self.indices.extend([c[0], c[1], c[2], c[0], c[2], c[3]]);
     }
 
-    /// A tapering tube of bark through `points`.
-    fn tube(&mut self, joints: &[Vec3], widths: [f32; 2], sides: u32) {
+    /// A tapering tube of bark through `joints`. `flare` widens its foot into roots.
+    fn tube(&mut self, joints: &[Vec3], widths: [f32; 2], sides: u32, flare: f32) {
         // Round the joints: each corner becomes a short curve.
         let mut points = vec![joints[0]];
         for w in joints.windows(3) {
@@ -115,23 +157,35 @@ impl Model {
         points.push(joints[joints.len() - 1]);
         let first = self.corners.len() as u32;
         let last = points.len() - 1;
+        let whole: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
         let x = (points[last] - points[0])
             .normalize()
             .any_orthonormal_vector();
+        // The bark keeps its proportions however thick the branch.
+        let wraps = if widths[0] > 0.15 { 2.0 } else { 1.0 };
+        let scale = wraps / (std::f32::consts::TAU * widths[0]);
         let mut run = 0.0;
         for (k, &p) in points.iter().enumerate() {
             let along = (points[(k + 1).min(last)] - points[k.max(1) - 1]).normalize();
             let x = (x - along * x.dot(along)).normalize();
             let z = along.cross(x);
-            let w = widths[0] + (widths[1] - widths[0]) * k as f32 / last as f32;
             if k > 0 {
                 run += p.distance(points[k - 1]);
             }
+            let w = widths[0] + (widths[1] - widths[0]) * run / whole;
+            let foot = flare * (-p.y.max(-0.2) / (widths[0] * 1.5)).exp();
             for i in 0..=sides {
-                let (s, c) = (i as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+                let turn = i as f32 / sides as f32;
+                let (s, c) = (turn * std::f32::consts::TAU).sin_cos();
                 let n = x * c + z * s;
-                let uv = Vec2::new(i as f32 / sides as f32, run * 0.35);
-                self.corner(p + n * w, n, uv, BARK, 0.45, 0.0);
+                // Five uneven roots, and a trunk that is never quite round.
+                let lobes = (turn * std::f32::consts::TAU * 5.0).sin() * 0.55
+                    + (turn * std::f32::consts::TAU * 2.0 + 1.0).sin() * 0.45;
+                let round = 1.0 + foot * (0.55 + 0.45 * lobes) + flare * 0.06 * lobes;
+                let uv = Vec2::new(turn * wraps, run * scale);
+                let open = 0.55 - 0.2 * foot.min(1.0);
+                let n = (n + Vec3::Y * foot * 0.5).normalize();
+                self.corner(p + (x * c + z * s) * w * round, n, uv, BARK, open, 0.0);
             }
         }
         for k in 0..last as u32 {
@@ -143,88 +197,123 @@ impl Model {
         }
     }
 
-    /// Leaf cards over a ball, lit as if the whole crown were one soft volume.
-    fn puff(&mut self, dice: &mut Dice, at: Vec3, size: Vec3, cards: u32, leaf: f32, crown: Vec3) {
+    /// Sprays of leaves around a mass, each growing outward from its middle.
+    fn puff(&mut self, dice: &mut Dice, mass: &Mass, cards: u32, leaf: f32, crown: Vec3) {
         for _ in 0..cards {
             let mut d = dice.direction();
-            d.y = d.y * 0.8 + 0.15;
-            let depth = dice.between(0.55, 1.0);
-            let p = at + d * size * depth;
+            d.y = d.y * 0.8 + 0.22;
+            let d = d.normalize();
+            let p = mass.at + d * mass.size * dice.between(0.50, 1.02);
+            // Lit as a part of the mass and of the whole crown; the leaves add their own tilt.
             let normal =
-                ((p - crown).normalize_or(Vec3::Y) * 0.5 + d * 0.6 + Vec3::Y * 0.15).normalize();
-            let facing = (d + dice.direction() * 0.9).normalize();
-            let right = facing.any_orthonormal_vector();
-            let (s, c) = (dice.roll() * std::f32::consts::TAU).sin_cos();
-            let up = facing.cross(right);
-            let (right, up) = (right * c + up * s, up * c - right * s);
-            let l = leaf * dice.between(0.75, 1.25);
-            let open = 0.30 + 0.70 * ((depth - 0.5) * 2.0) * (0.55 + 0.45 * d.y).max(0.1);
-            self.card(p, right * l, up * l, [normal; 2], BROAD, [open; 2]);
+                ((p - crown).normalize_or(Vec3::Y) * 0.45 + d * 0.65 + Vec3::Y * 0.12).normalize();
+            let facing = (d * 0.7 + Vec3::Y * 0.55 + dice.direction() * 0.75).normalize();
+            let outward = d - Vec3::Y * 0.25 + dice.direction() * 0.45;
+            let up = (outward - facing * outward.dot(facing))
+                .normalize_or(facing.any_orthonormal_vector());
+            let right = up.cross(facing);
+            let l = leaf * dice.between(0.72, 1.28);
+            let from = self.corners.len();
+            self.card(p, right * l, up * l, [normal; 2], BROAD, [1.0; 2]);
+            let luck = dice.roll();
+            for c in &mut self.corners[from..] {
+                c.luck = luck;
+            }
+        }
+    }
+
+    /// Shade every leaf by how much sky the masses leave it.
+    fn shade(&mut self, masses: &[Mass], density: f32) {
+        for quad in self.corners.chunks_mut(4) {
+            if quad[0].skin < BARK {
+                for c in quad {
+                    c.open = (sky_from(c.at, masses, density) * 1.4)
+                        .clamp(0.05, 1.0)
+                        .powf(1.35);
+                }
+            }
         }
     }
 }
 
-fn spruce() -> Model {
+fn spruce(detail: Detail) -> Model {
+    let near = detail == Detail::Near;
     let mut m = Model::default();
     let mut dice = Dice(11);
     let height = 17.0;
     m.tube(
-        &[Vec3::ZERO, Vec3::Y * 0.5, Vec3::Y * height * 0.97],
+        &[
+            Vec3::Y * -0.5,
+            Vec3::Y * 0.25,
+            Vec3::Y * 1.2,
+            Vec3::Y * height * 0.5,
+            Vec3::Y * height * 0.97,
+        ],
         [0.27, 0.015],
-        7,
+        if near { 14 } else { 7 },
+        0.8,
     );
-    // Short sprays close to the trunk hide it.
-    for k in 0..90 {
-        let t = k as f32 / 90.0;
-        let a = k as f32 * 2.399_963;
-        let out = vec3(a.cos(), 0.0, a.sin());
-        let at = out * (0.42 - 0.25 * t) + Vec3::Y * (1.2 + (height - 2.2) * t);
-        let l = 0.75 - 0.35 * t;
-        let up = (Vec3::Y + out * dice.between(0.1, 0.5)).normalize();
-        m.card(
-            at,
-            out.cross(Vec3::Y) * l * 0.8,
-            -up * l,
-            [out; 2],
-            NEEDLE,
-            [0.12, 0.10],
-        );
-    }
-    let count = 170;
+    let (count, wide) = if near { (330, 1.0) } else { (120, 1.45) };
+    // Widest branch at a height, 0 at the foot and 1 at the tip.
+    let spread = |t: f32| 2.9 * (1.0 - t).powf(0.85) + 0.22;
     for k in 0..count {
         // Branches wind up the trunk, longest near the ground.
         let t = (k as f32 + dice.roll()) / count as f32;
-        let y = 1.1 + (height - 1.5) * t.powf(1.12);
+        let y = 1.0 + (height - 1.4) * t.powf(1.10);
         let a = k as f32 * 2.399_963 + dice.between(-0.4, 0.4);
         let out = vec3(a.cos(), 0.0, a.sin());
-        let l = ((2.9 * (1.0 - t).powf(0.8) + 0.28) * dice.between(0.62, 1.12)) * 0.5;
-        let tilt = dice.between(-0.16, 0.16) + 0.75 * t * t - 0.38;
+        // Some years grew longer branches than others, which leaves gaps between the tiers.
+        let tier = 0.80 + 0.20 * (y * 3.4).sin();
+        let l = spread(t) * tier * dice.between(0.66, 1.10) * 0.5;
+        let tilt = dice.between(-0.14, 0.14) + 0.85 * t * t - 0.42;
         let along = (out + Vec3::Y * tilt).normalize();
         let side = along.cross(Vec3::Y).normalize();
-        let roll = dice.between(-0.35, 0.35);
-        let side = (side + side.cross(along) * roll).normalize();
+        let side = (side + side.cross(along) * dice.between(-0.35, 0.35)).normalize();
         let at = vec3(0.0, y, 0.0) + along * l;
-        let normal = (out * 0.9 + Vec3::Y * 0.6).normalize();
+        let normal = (out * 0.85 + Vec3::Y * 0.6).normalize();
         let inner = (out * 0.6 + Vec3::Y * 0.7).normalize();
-        let w = l * 0.60 + 0.16;
+        let w = (l * 0.52 + 0.14) * wide;
+        let luck = dice.roll();
+        let from = m.corners.len();
         m.card(
             at,
             side * w,
             along * l,
             [inner, normal],
             NEEDLE,
-            [0.10, 0.85],
+            [0.07, 0.95],
         );
         // Twigs hang below the branch.
-        let hang = along.cross(side) * w * 0.6;
+        let hang = along.cross(side) * w * 0.62;
+        let under = at + Vec3::Y * hang.y.abs() * -0.5;
         m.card(
-            at + Vec3::Y * hang.y.abs() * -0.5,
+            under,
             hang,
             along * l * 0.95,
             [inner, normal],
             NEEDLE,
-            [0.08, 0.60],
+            [0.05, 0.42],
         );
+        if near && l > 0.5 {
+            for turn in [-1.0_f32, 1.0] {
+                let way =
+                    (along + side * turn * dice.between(0.55, 0.9) - Vec3::Y * 0.12).normalize();
+                let start = vec3(0.0, y, 0.0) + along * l * dice.between(0.9, 1.3);
+                let reach = l * dice.between(0.34, 0.5);
+                let across = way.cross(Vec3::Y).normalize();
+                m.card(
+                    start + way * reach,
+                    across * (reach * 0.55 + 0.05),
+                    way * reach,
+                    [inner, normal],
+                    NEEDLE,
+                    [0.35, 1.0],
+                );
+            }
+        }
+        for c in &mut m.corners[from..] {
+            c.luck = luck;
+        }
     }
     m.finish(height)
 }
@@ -240,89 +329,136 @@ struct Habit {
     rise: f32,
     /// Height of a leaf cluster against its width.
     flat: f32,
-    /// Leaf cards on each of a limb's three clusters.
+    /// Sprays of leaves on each mass, from close by.
     cards: u32,
     leaf: f32,
 }
 
-/// A broad-leaved tree: a bent trunk, limbs along it, each ending in clusters of leaves.
-fn leafy(h: &Habit) -> Model {
+/// A broad-leaved tree: a bent trunk on spreading roots, limbs along it, each carrying masses of leaves
+/// with sky between them.
+fn leafy(h: &Habit, detail: Detail) -> Model {
+    let near = detail == Detail::Near;
     let mut m = Model::default();
     let mut dice = Dice(h.seed);
-    let mut trunk = vec![Vec3::ZERO, Vec3::Y * h.height * 0.04];
+    // Both details grow the same branches: only the leaves draw from this one.
+    let mut leaves = Dice(h.seed + 1000);
+    let mut trunk = vec![Vec3::Y * -0.5, Vec3::Y * 0.2, Vec3::Y * h.height * 0.07];
     for k in 1..=6 {
         let t = k as f32 / 6.0;
-        let bend = dice.direction() * h.height * 0.022;
+        let bend = dice.direction() * h.height * 0.013;
         trunk.push(
             vec3(0.0, h.height * (0.04 + 0.82 * t), 0.0) + vec3(bend.x, 0.0, bend.z) * (1.0 + t),
         );
     }
-    let thick = h.height * 0.021;
-    m.tube(&trunk, [thick, thick * 0.12], 8);
-    // Roots widen the foot.
+    let thick = h.height * 0.023;
     m.tube(
-        &[Vec3::ZERO, Vec3::Y * h.height * 0.05],
-        [thick * 1.45, thick * 0.96],
-        8,
+        &trunk,
+        [thick, thick * 0.12],
+        if near { 18 } else { 8 },
+        0.75,
     );
     let on_trunk = |level: f32| {
         let s = ((level - 0.04) / 0.82 * 6.0).clamp(0.0, 5.99);
         let i = s as usize;
-        trunk[i + 1].lerp(trunk[i + 2], s.fract())
+        trunk[i + 2].lerp(trunk[i + 3], s.fract())
     };
     let crown = vec3(0.0, h.height * (h.base + 1.0) * 0.5, 0.0);
+    let mut masses = Vec::new();
     for k in 0..h.limbs {
         let t = (k as f32 + 0.5) / h.limbs as f32;
         let a = k as f32 * 2.399_963 + dice.between(-0.35, 0.35);
         let out = vec3(a.cos(), 0.0, a.sin());
         let r = h.spread
             * (1.0 - ((t - 0.28) / 0.80).powi(2)).max(0.05).sqrt()
-            * dice.between(0.55, 0.88);
+            * dice.between(0.52, 0.92);
         let from = on_trunk(h.base * 0.85 + (0.84 - h.base * 0.85) * t);
-        let lift = r * h.rise * dice.between(0.7, 1.2);
+        let lift = r * h.rise * dice.between(0.6, 1.25);
         let tip = from + out * r + Vec3::Y * lift;
         let tip = tip.with_y(tip.y.min(h.height * 0.95));
-        let middle = from.lerp(tip, 0.5) + Vec3::Y * r * 0.10 + dice.direction() * r * 0.07;
-        let w = thick * (0.46 - 0.30 * t);
-        m.tube(&[from, middle, tip], [w, w * 0.22], 5);
-        let ball = h.spread * dice.between(0.24, 0.36);
-        for (share, turn) in [(1.0, 0.0), (0.62, 0.95), (0.66, -0.95)] {
-            let start = if share < 0.64 {
-                middle
-            } else {
-                from.lerp(tip, 0.55)
-            };
-            let at = if turn == 0.0 {
-                tip
-            } else {
-                let b = a + turn * dice.between(0.8, 1.2);
-                let at = middle + vec3(b.cos(), h.rise * 0.6, b.sin()) * r * 0.45;
-                m.tube(&[start, at], [w * 0.4, w * 0.12], 4);
-                at
-            };
-            let size = vec3(ball, ball * h.flat, ball) * dice.between(0.85, 1.15);
-            m.puff(&mut dice, at, size, h.cards, h.leaf, crown);
+        let middle = from.lerp(tip, 0.5) + Vec3::Y * r * 0.10 + dice.direction() * r * 0.09;
+        let w = thick * (0.44 - 0.28 * t);
+        // Where the limb really passes, once its bend is rounded.
+        let fork = middle * 0.5 + (middle.lerp(from, 0.35) + middle.lerp(tip, 0.35)) * 0.25;
+        m.tube(
+            &[from, middle, tip],
+            [w, w * 0.2],
+            if near { 7 } else { 4 },
+            0.0,
+        );
+        let mut grow = |m: &mut Model, start: Vec3, at: Vec3, w: f32, ball: f32| {
+            if start.distance(at) > 0.05 {
+                let bow = start.lerp(at, 0.5) + dice.direction() * start.distance(at) * 0.12;
+                m.tube(
+                    &[start, bow, at],
+                    [w, w * 0.25],
+                    if near { 5 } else { 3 },
+                    0.0,
+                );
+            }
+            let size = vec3(ball, ball * h.flat, ball) * dice.between(0.8, 1.2);
+            let mass = Mass { at, size };
+            if near {
+                // Twigs into the leaves, seen from below and through the gaps.
+                for _ in 0..4 {
+                    let d = (dice.direction() + out * 0.5 + Vec3::Y * 0.3).normalize();
+                    m.tube(&[at, at + d * size * 0.8], [w * 0.22, w * 0.05], 3, 0.0);
+                }
+            }
+            masses.push(mass);
+        };
+        let ball = h.spread * (0.19 + 0.10 * (1.0 - t));
+        grow(&mut m, tip, tip, w * 0.4, ball * 1.1);
+        for (turn, up) in [(0.9, 0.5), (-0.85, 0.6), (0.2, 1.3)] {
+            let b = a + turn * (0.8 + 0.4 * (k as f32 * 1.7 + turn).sin().abs());
+            let way = vec3(b.cos(), h.rise * up, b.sin());
+            grow(&mut m, fork, middle + way * r * 0.46, w * 0.42, ball);
         }
     }
+    // The leader ends in leaves as well.
+    masses.push(Mass {
+        at: trunk[trunk.len() - 1] + Vec3::Y * h.spread * 0.10,
+        size: vec3(1.0, h.flat, 1.0) * h.spread * 0.25,
+    });
+    let (cards, leaf) = if near {
+        (h.cards, h.leaf)
+    } else {
+        (h.cards.div_ceil(4), h.leaf * 1.85)
+    };
+    for mass in &masses {
+        m.puff(&mut leaves, mass, cards, leaf, crown);
+    }
+    m.shade(&masses, 2.1 / h.spread);
     m.finish(h.height)
 }
 
-fn bush() -> Model {
+fn bush(detail: Detail) -> Model {
+    let near = detail == Detail::Near;
     let mut m = Model::default();
     let mut dice = Dice(41);
-    for k in 0..5 {
-        let a = k as f32 * 2.4;
-        let r = if k == 0 { 0.0 } else { 0.55 };
-        let at = vec3(a.cos() * r, 0.55 + dice.between(-0.1, 0.25), a.sin() * r);
-        m.puff(
-            &mut dice,
-            at,
-            vec3(0.62, 0.55, 0.62),
-            26,
-            0.27,
-            vec3(0.0, 0.3, 0.0),
-        );
+    let mut leaves = Dice(42);
+    let mut masses = Vec::new();
+    for k in 0..11 {
+        let a = k as f32 * 2.399_963;
+        let r = 0.78 * (k as f32 / 11.0).sqrt();
+        let tall = 0.95 - 0.55 * r + dice.between(-0.18, 0.18);
+        let at = vec3(a.cos() * r, tall * 0.8, a.sin() * r);
+        let size = vec3(1.0, 0.85, 1.0) * dice.between(0.26, 0.42);
+        if near {
+            let root = vec3(at.x * 0.15, -0.1, at.z * 0.15);
+            m.tube(
+                &[root, at * vec3(0.6, 0.55, 0.6), at],
+                [0.022, 0.006],
+                4,
+                0.0,
+            );
+        }
+        masses.push(Mass { at, size });
     }
+    let (cards, leaf) = if near { (22, 0.17) } else { (6, 0.33) };
+    for mass in &masses {
+        m.puff(&mut leaves, mass, cards, leaf, vec3(0.0, 0.3, 0.0));
+    }
+    m.shade(&masses, 2.6);
     m.finish(1.4)
 }
 
@@ -383,26 +519,39 @@ fn stone(seed: u32, shape: Vec3) -> Model {
     m.finish(shape.y * 1.6)
 }
 
-fn tuft() -> Model {
+fn tuft(detail: Detail) -> Model {
+    let (blades, wide, rows) = if detail == Detail::Near {
+        (46, 1.0, 4)
+    } else {
+        (13, 2.3, 3)
+    };
     let mut m = Model::default();
     let mut dice = Dice(77);
-    for _ in 0..26 {
+    for blade in 0..blades {
         let a = dice.roll() * std::f32::consts::TAU;
-        let r = dice.roll().sqrt() * 0.42;
-        let root = vec3(a.cos() * r, 0.0, a.sin() * r);
+        let r = dice.roll().sqrt() * 0.40;
+        let root = vec3(a.cos() * r, -0.02, a.sin() * r);
         let b = a + dice.between(-1.6, 1.6);
-        let lean = vec3(b.cos(), 0.0, b.sin()) * dice.between(0.08, 0.30);
-        let tall = dice.between(0.18, 0.46);
+        let tall = dice.between(0.14, 0.46) * dice.between(0.75, 1.0);
+        let lean = vec3(b.cos(), 0.0, b.sin()) * tall * dice.between(0.15, 0.85);
         let turn = dice.roll() * std::f32::consts::TAU;
-        let side = vec3(turn.cos(), 0.0, turn.sin()) * dice.between(0.006, 0.012);
-        let normal = (Vec3::Y + lean * 1.2 + side.cross(Vec3::Y) * 25.0).normalize();
+        let side = vec3(turn.cos(), 0.0, turn.sin()) * dice.between(0.0035, 0.0075) * wide;
+        let normal =
+            (Vec3::Y * 1.2 + lean * 1.5 + side.cross(Vec3::Y).normalize() * 0.35).normalize();
+        // A few blades have gone to straw.
+        let luck = if blade % 7 == 3 {
+            1.0
+        } else {
+            dice.roll() * 0.7
+        };
+        let first = m.corners.len();
         let mut last: Option<[u32; 2]> = None;
-        for k in 0..3 {
-            let t = k as f32 / 2.0;
-            let p = root + Vec3::Y * tall * (t - 0.18 * t * t) + lean * t * t;
-            let w = side * (1.0 - t).max(0.06);
-            let open = 0.35 + 0.65 * t;
-            let sway = 0.03 * t * t;
+        for k in 0..rows {
+            let t = k as f32 / (rows - 1) as f32;
+            let p = root + Vec3::Y * tall * (t - 0.30 * t * t) + lean * t * t;
+            let w = side * (1.0 - t * t).max(0.05);
+            let open = 0.22 + 0.78 * t;
+            let sway = 0.035 * t * t;
             let l = m.corner(p - w, normal, Vec2::new(0.0, t), BLADE, open, sway);
             let r = m.corner(p + w, normal, Vec2::new(1.0, t), BLADE, open, sway);
             if let Some([a, b]) = last {
@@ -410,51 +559,59 @@ fn tuft() -> Model {
             }
             last = Some([l, r]);
         }
+        for c in &mut m.corners[first..] {
+            c.luck = luck;
+        }
     }
     m.finish(0.46)
 }
 
-/// Order matches the kinds in `plant.wgsl`.
-pub fn models() -> [Model; 8] {
+/// Every kind from close by, then from further off. Order matches the kinds in `plant.wgsl`.
+pub fn models() -> [[Model; 2]; 8] {
+    let oak = Habit {
+        seed: 21,
+        height: 13.5,
+        spread: 5.2,
+        base: 0.30,
+        limbs: 14,
+        rise: 0.55,
+        flat: 0.72,
+        cards: 34,
+        leaf: 0.44,
+    };
+    let thorn = Habit {
+        seed: 22,
+        height: 8.5,
+        spread: 5.2,
+        base: 0.52,
+        limbs: 11,
+        rise: 0.42,
+        flat: 0.36,
+        cards: 24,
+        leaf: 0.38,
+    };
+    let beech = Habit {
+        seed: 23,
+        height: 17.0,
+        spread: 4.3,
+        base: 0.24,
+        limbs: 18,
+        rise: 0.85,
+        flat: 0.95,
+        cards: 27,
+        leaf: 0.44,
+    };
+    let both = |make: &dyn Fn(Detail) -> Model| [make(Detail::Near), make(Detail::Far)];
+    let rock = |seed, shape| both(&|_| stone(seed, shape));
     [
-        spruce(),
-        leafy(&Habit {
-            seed: 21,
-            height: 13.5,
-            spread: 5.0,
-            base: 0.30,
-            limbs: 15,
-            rise: 0.55,
-            flat: 0.75,
-            cards: 24,
-            leaf: 0.60,
-        }),
-        leafy(&Habit {
-            seed: 22,
-            height: 8.5,
-            spread: 5.2,
-            base: 0.52,
-            limbs: 10,
-            rise: 0.40,
-            flat: 0.32,
-            cards: 15,
-            leaf: 0.55,
-        }),
-        leafy(&Habit {
-            seed: 23,
-            height: 17.0,
-            spread: 3.9,
-            base: 0.26,
-            limbs: 18,
-            rise: 0.85,
-            flat: 1.05,
-            cards: 15,
-            leaf: 0.60,
-        }),
-        bush(),
-        stone(31, vec3(1.0, 0.72, 0.86)),
-        stone(35, vec3(1.15, 0.42, 0.9)),
-        tuft(),
+        both(&spruce),
+        both(&|d| leafy(&oak, d)),
+        both(&|d| leafy(&thorn, d)),
+        both(&|d| leafy(&beech, d)),
+        both(&bush),
+        rock(31, vec3(1.0, 0.72, 0.86)),
+        rock(35, vec3(1.15, 0.42, 0.9)),
+        both(&tuft),
     ]
 }
 
@@ -471,28 +628,45 @@ pub const SOLID: [Option<[f64; 2]>; 8] = [
 ];
 
 pub const LEAF_SIZE: usize = 512;
-pub const LEAF_LAYERS: usize = 3;
+pub const LEAF_LAYERS: usize = 2;
 
-/// Tone and coverage of a leafy sprig, a needled twig, and bark, with mips after each layer.
-pub fn leaves() -> (Vec<[u8; 2]>, u32) {
+/// One texel of a skin: tone, coverage, and which way the surface leans to the right and up.
+#[derive(Clone, Copy)]
+struct Skin {
+    tone: f32,
+    cover: f32,
+    lean: Vec2,
+}
+
+const BARE: Skin = Skin {
+    tone: 0.4,
+    cover: 0.0,
+    lean: Vec2::ZERO,
+};
+
+/// A leafy sprig, a needled twig, and bark, with mips after each layer.
+pub fn leaves() -> (Vec<[u8; 4]>, u32) {
     let mut all = Vec::new();
     let mut levels = 0;
     for layer in 0..LEAF_LAYERS {
         let mut image = match layer {
             0 => sprig(),
-            1 => twig(),
-            _ => bark(),
+            _ => twig(),
         };
         let mut n = LEAF_SIZE;
         levels = 0;
         loop {
             // Keep cut-outs from thinning as they shrink.
-            let gain = 1.0 + 0.09 * levels as f32;
-            all.extend(
-                image
-                    .iter()
-                    .map(|[t, a]| [(t * 255.0) as u8, ((a * gain).min(1.0) * 255.0) as u8]),
-            );
+            let gain = 1.0 + 0.05 * levels as f32;
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            all.extend(image.iter().map(|s| {
+                [
+                    byte(s.tone),
+                    byte(s.cover * gain),
+                    byte(s.lean.x * 0.5 + 0.5),
+                    byte(s.lean.y * 0.5 + 0.5),
+                ]
+            }));
             levels += 1;
             if n == 4 {
                 break;
@@ -502,9 +676,17 @@ pub fn leaves() -> (Vec<[u8; 2]>, u32) {
                 .map(|i| {
                     let at = (i / half) * 2 * n + (i % half) * 2;
                     let four = [at, at + 1, at + n, at + n + 1].map(|j| image[j]);
-                    let a: f32 = four.iter().map(|p| p[1]).sum();
-                    let t: f32 = four.iter().map(|p| p[0] * p[1]).sum();
-                    [if a > 0.0 { t / a } else { 0.4 }, a * 0.25]
+                    let cover: f32 = four.iter().map(|p| p.cover).sum();
+                    if cover <= 0.0 {
+                        return BARE;
+                    }
+                    let tone: f32 = four.iter().map(|p| p.tone * p.cover).sum();
+                    let lean: Vec2 = four.iter().map(|p| p.lean * p.cover).sum();
+                    Skin {
+                        tone: tone / cover,
+                        cover: cover * 0.25,
+                        lean: lean / cover,
+                    }
                 })
                 .collect();
             n = half;
@@ -513,8 +695,8 @@ pub fn leaves() -> (Vec<[u8; 2]>, u32) {
     (all, levels)
 }
 
-/// Paint one leaf shape: a pointed oval from `root` along `along`.
-fn blade(image: &mut [[f32; 2]], root: Vec2, along: Vec2, width: f32, tone: f32) {
+/// Paint one leaf: a pointed oval from `root` along `along`, folded at its midrib, with veins.
+fn blade(image: &mut [Skin], root: Vec2, along: Vec2, width: f32, tone: f32, tilt: Vec2) {
     let n = LEAF_SIZE as i32;
     let length = along.length();
     let dir = along / length;
@@ -530,17 +712,27 @@ fn blade(image: &mut [[f32; 2]], root: Vec2, along: Vec2, width: f32, tone: f32)
             let half =
                 width * (t * std::f32::consts::PI).sin().max(0.0).powf(0.7) * (1.15 - 0.4 * t);
             if s.abs() < half {
-                let vein = 1.0 - 0.22 * (1.0 - (s.abs() / 1.6).min(1.0));
-                let fold = if s > 0.0 { 1.08 } else { 0.92 };
-                image[(y * n + x) as usize] = [(tone * vein * fold).clamp(0.0, 1.0), 1.0];
+                let rib = 1.0 + 0.30 * (1.0 - (s.abs() / 1.5).min(1.0));
+                // Side veins run forward from the rib.
+                let vein = ((t * length - s.abs() * 0.8) * 0.75).sin();
+                let edge = 1.0 - 0.22 * (s.abs() / half).powi(4);
+                let fold = if s > 0.0 { 1.0 } else { -1.0 };
+                let across = Vec2::new(dir.y, -dir.x) * fold * if width > 3.0 { 0.38 } else { 0.0 };
+                // Rows count downward, the card's own up runs the other way.
+                let lean = tilt + Vec2::new(across.x, -across.y) + Vec2::new(0.0, 0.05 * vein);
+                image[(y * n + x) as usize] = Skin {
+                    tone: (tone * rib * edge * (1.0 + 0.05 * vein)).clamp(0.0, 1.0),
+                    cover: 1.0,
+                    lean: lean.clamp_length_max(0.95),
+                };
             }
         }
     }
 }
 
 /// A forking shoot with loose leaves, open enough to see through.
-fn sprig() -> Vec<[f32; 2]> {
-    let mut image = vec![[0.4, 0.0]; LEAF_SIZE * LEAF_SIZE];
+fn sprig() -> Vec<Skin> {
+    let mut image = vec![BARE; LEAF_SIZE * LEAF_SIZE];
     let mut dice = Dice(5);
     let n = LEAF_SIZE as f32;
     let mut leaves = Vec::new();
@@ -570,22 +762,23 @@ fn sprig() -> Vec<[f32; 2]> {
     for i in 0..count {
         // Drawn in a mixed order, later leaves on top and brighter.
         let (at, turn) = leaves[(i * 7 + i / 7) % count];
-        let length = dice.between(27.0, 45.0);
-        let tone = 0.24 + 0.26 * i as f32 / count as f32 + dice.between(-0.07, 0.14);
+        let length = dice.between(26.0, 45.0);
+        let tone = 0.20 + 0.32 * i as f32 / count as f32 + dice.between(-0.07, 0.14);
         blade(
             &mut image,
             at,
             Vec2::from_angle(turn) * length,
-            length * 0.24,
+            length * 0.25,
             tone,
+            Vec2::new(dice.between(-0.6, 0.6), dice.between(-0.6, 0.6)),
         );
     }
     image
 }
 
 /// A spruce branch: ragged side twigs, bristling with needles.
-fn twig() -> Vec<[f32; 2]> {
-    let mut image = vec![[0.3, 0.0]; LEAF_SIZE * LEAF_SIZE];
+fn twig() -> Vec<Skin> {
+    let mut image = vec![BARE; LEAF_SIZE * LEAF_SIZE];
     let mut dice = Dice(6);
     let n = LEAF_SIZE as f32;
     for k in 0..46 {
@@ -610,23 +803,10 @@ fn twig() -> Vec<[f32; 2]> {
                 let e = Vec2::from_angle(turn * dice.between(0.45, 1.05)).rotate(d)
                     * dice.between(13.0, 25.0);
                 let tone = 0.18 + 0.30 * u + dice.between(-0.08, 0.16);
-                blade(&mut image, p, e, 1.5, tone);
+                let tilt = Vec2::new(dice.between(-0.5, 0.5), dice.between(-0.5, 0.5));
+                blade(&mut image, p, e, 1.6, tone, tilt);
             }
         }
     }
     image
-}
-
-fn bark() -> Vec<[f32; 2]> {
-    let mut dice = Dice(7);
-    let streaks: Vec<f32> = (0..LEAF_SIZE).map(|_| dice.roll()).collect();
-    (0..LEAF_SIZE * LEAF_SIZE)
-        .map(|i| {
-            let (x, y) = (i % LEAF_SIZE, i / LEAF_SIZE);
-            let wave = ((y as f32 * 0.049_087).sin() * 5.0) as usize;
-            let a = streaks[(x + wave) % LEAF_SIZE];
-            let b = streaks[(x / 6 + (y / 32) * 37) % LEAF_SIZE];
-            [0.25 + 0.35 * a + 0.35 * b, 1.0]
-        })
-        .collect()
 }

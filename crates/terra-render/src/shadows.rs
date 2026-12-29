@@ -15,8 +15,10 @@ use crate::{
     tree::Leaf,
 };
 
-pub const CASCADES: usize = 4;
-const SIZE: u32 = 2048;
+pub const CASCADES: usize = 6;
+pub const SIZE: u32 = 2048;
+/// Share of a cascade its shadows are surely read from, less what `sunlight.wgsl` hands over.
+const SURE: f32 = 0.87;
 
 /// Where the cascades of one frame lie.
 pub struct Fit {
@@ -128,18 +130,24 @@ impl Shadows {
             let casters = runs(leaves, |center, radius| {
                 let p = fit.clips[c] * center.extend(1.0);
                 let r = 1.0 + radius / fit.extents[c] as f32;
-                p.x.abs() < r && p.y.abs() < r
+                // What lies wholly inside the next finer cascade throws its shadow there.
+                let covered = c > 0 && {
+                    let p = fit.clips[c - 1] * center.extend(1.0);
+                    let r = SURE - radius / fit.extents[c - 1] as f32;
+                    p.x.abs() < r && p.y.abs() < r
+                };
+                p.x.abs() < r && p.y.abs() < r && !covered
             });
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("shadow"),
-                depth_stencil_attachment: Some(depth_attachment(layer)),
+                depth_stencil_attachment: Some(depth_attachment(layer, true)),
                 timestamp_writes: timer.raster("shadow"),
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, scene, &[]);
             pass.set_bind_group(1, group, &[]);
-            tiles.draw_runs(&mut pass, &casters, c > 0);
+            tiles.draw_runs(&mut pass, &casters, c > 1);
             flora.draw_shadow(&mut pass, c as u32);
         }
     }

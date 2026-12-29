@@ -21,32 +21,35 @@ use crate::{
 };
 
 /// Tile level and reach in metres of trees, of bushes and stones, and of grass.
-pub const LAYERS: [(u8, f64); 3] = [(14, 3300.0), (16, 720.0), (18, 85.0)];
+pub const LAYERS: [(u8, f64); 3] = [(14, 3300.0), (16, 900.0), (18, 115.0)];
 /// Most groves asked for solids, and most solids answered.
 const NEAR_GROVES: usize = 16;
 const NEAR_SOLIDS: usize = 96;
 pub const PER_GROVE: u64 = 4096;
-const SLOTS: usize = 640;
-const MAX_GROVES: usize = 512;
-pub const LIST: u64 = 131_072;
+const SLOTS: usize = 1024;
+const MAX_GROVES: usize = 768;
+pub const LIST: u64 = 196_608;
 pub const MESHES: u32 = 8;
 pub const CARDS: u32 = 5;
-const SHADOWS: u32 = 3;
-/// Mesh and card lists for the eye, then kinds 0 to 6 for each shadow cascade.
-const LISTS: u32 = MESHES + CARDS + SHADOWS * 7;
+/// Shadow cascades plants are drawn into.
+const SHADOWS: u32 = 4;
+/// Fine meshes, plain meshes and cards for the eye, then for each shadow cascade the kinds that
+/// throw one as meshes, and as cards.
+const PER_CASCADE: u32 = 7 + CARDS;
+const LISTS: u32 = 2 * MESHES + CARDS + SHADOWS * PER_CASCADE;
 const ATLAS: u32 = 2048;
 const ATLAS_LEVELS: u32 = 6;
 const CARD: TextureFormat = TextureFormat::Rgba8Unorm;
-/// Metres up to which meshes are drawn, and beyond which nothing is.
-const REACH: [[f32; 2]; 8] = [
-    [240.0, 3300.0],
-    [240.0, 3300.0],
-    [240.0, 3300.0],
-    [240.0, 3300.0],
-    [80.0, 720.0],
-    [720.0, 720.0],
-    [720.0, 720.0],
-    [85.0, 85.0],
+/// Metres up to which fine meshes and plain ones are drawn, and beyond which nothing is.
+pub const REACH: [[f32; 3]; 8] = [
+    [42.0, 170.0, 3170.0],
+    [42.0, 170.0, 3170.0],
+    [42.0, 170.0, 3170.0],
+    [42.0, 170.0, 3170.0],
+    [18.0, 75.0, 865.0],
+    [18.0, 865.0, 865.0],
+    [18.0, 865.0, 865.0],
+    [13.0, 110.0, 110.0],
 ];
 
 #[repr(C)]
@@ -155,12 +158,16 @@ impl Flora {
         let mut indices: Vec<u32> = Vec::new();
         let mut spans = Vec::new();
         let mut kinds = Vec::new();
-        for (model, reach) in models.iter().zip(REACH) {
-            spans.push([indices.len() as u32, model.indices.len() as u32]);
-            let first = corners.len() as u32;
-            corners.extend_from_slice(&model.corners);
-            indices.extend(model.indices.iter().map(|i| i + first));
-            kinds.push([model.height, model.reach, reach[0], reach[1]]);
+        for (both, reach) in models.iter().zip(REACH) {
+            spans.push(both.each_ref().map(|model| {
+                let span = [indices.len() as u32, model.indices.len() as u32];
+                let first = corners.len() as u32;
+                corners.extend_from_slice(&model.corners);
+                indices.extend(model.indices.iter().map(|i| i + first));
+                span
+            }));
+            let ball = both[0].reach.max(both[1].reach);
+            kinds.push([both[0].height, ball, reach[0], reach[1], reach[2]]);
         }
         let corners = gpu.filled(
             "plant corners",
@@ -189,24 +196,26 @@ impl Flora {
         let mut lists = Vec::new();
         let mut blank = Vec::new();
         let quad = [6, 0, 0, 0, 0];
-        for k in 0..MESHES {
-            lists.push(list(k, k, 0));
-            let [first, count] = spans[k as usize];
-            blank.push([count, 0, first, 0, 0]);
+        for detail in [0, 1] {
+            for (k, both) in (0..MESHES).zip(&spans) {
+                lists.push(list(blank.len() as u32, k, 0));
+                let [first, count] = both[detail];
+                blank.push([count, 0, first, 0, 0]);
+            }
         }
         for k in 0..CARDS {
-            lists.push(list(MESHES + k, k, 0));
+            lists.push(list(blank.len() as u32, k, 0));
             blank.push(quad);
         }
         for cascade in 0..SHADOWS {
             for k in 0..7 {
                 lists.push(list(blank.len() as u32, k, cascade));
-                let [first, count] = spans[k as usize];
-                blank.push(if k < CARDS {
-                    quad
-                } else {
-                    [count, 0, first, 0, 0]
-                });
+                let [first, count] = spans[k as usize][usize::from(cascade > 0)];
+                blank.push([count, 0, first, 0, 0]);
+            }
+            for k in 0..CARDS {
+                lists.push(list(blank.len() as u32, k, cascade));
+                blank.push(quad);
             }
         }
 
@@ -541,9 +550,9 @@ impl Flora {
         pass.set_bind_group(1, &self.draw_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
         pass.set_pipeline(&self.pipelines.mesh);
-        self.run(pass, 0, 0..MESHES, false);
+        self.run(pass, 0, 0..2 * MESHES, false);
         pass.set_pipeline(&self.pipelines.card);
-        self.run(pass, MESHES, 0..CARDS, true);
+        self.run(pass, 2 * MESHES, 0..CARDS, true);
     }
 
     /// Into one shadow cascade. Expects group 0 to be the scene.
@@ -551,13 +560,13 @@ impl Flora {
         if self.count == 0 || cascade >= SHADOWS {
             return;
         }
-        let first = MESHES + CARDS + cascade * 7;
+        let first = 2 * MESHES + CARDS + cascade * PER_CASCADE;
         pass.set_bind_group(1, &self.draw_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
         pass.set_pipeline(&self.pipelines.card_shadow);
-        self.run(pass, first, 0..CARDS, true);
+        self.run(pass, first + 7, 0..CARDS, true);
         pass.set_pipeline(&self.pipelines.mesh_shadow);
-        self.run(pass, first, CARDS..7, false);
+        self.run(pass, first, 0..7, false);
     }
 }
 
@@ -584,7 +593,7 @@ impl Pipelines {
             near: gpu.compute(&gpu.module("near"), "near", &[scene, &layouts.near]),
             mesh: raster("mesh", Some("mesh_color"), targets),
             card: raster("card", Some("card_paint"), targets),
-            mesh_shadow: raster("mesh_shadow", None, &[]),
+            mesh_shadow: raster("mesh_shadow", Some("mesh_cut"), &[]),
             card_shadow: raster("card_shadow", Some("card_cut"), &[]),
         }
     }
@@ -597,7 +606,7 @@ fn leaf_texture(gpu: &Gpu) -> TextureView {
         "leaves",
         [size, size, plants::LEAF_LAYERS as u32],
         levels,
-        TextureFormat::Rg8Unorm,
+        CARD,
         bytemuck::cast_slice(&texels),
     ))
 }
@@ -612,7 +621,7 @@ fn capture(
     kinds: &Buffer,
     corners: &Buffer,
     indices: &Buffer,
-    spans: &[[u32; 2]],
+    spans: &[[[u32; 2]; 2]],
     leaf: &TextureView,
 ) -> [TextureView; 2] {
     const DEPTH: TextureFormat = TextureFormat::Depth32Float;
@@ -696,7 +705,7 @@ fn capture(
         pass.set_bind_group(1, &group, &[]);
         pass.set_bind_group(2, &list, &[]);
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        let [first, count] = spans[kind as usize];
+        let [first, count] = spans[kind as usize][0];
         pass.draw_indexed(first..first + count, 0, 0..64);
     }
     let halve_layout = gpu.layout(&[
