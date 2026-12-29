@@ -28,6 +28,8 @@ pub enum Site {
     Desert,
     /// A gentle shore near the coast site. Headings are relative to the open sea.
     Beach,
+    /// Hills with scattered trees.
+    Open,
     /// A sizeable river through wooded lowland.
     River,
 }
@@ -74,6 +76,7 @@ const SHOTS: &[Row] = &[
     ("19-surf-evening", Site::Beach, [0.0, 0.0], 2.4, 20.0, -4.0, [7.0, 15.0]),
     ("20-ocean-orbit", Site::Coast, [0.0, 0.0], 6.0e6, 0.0, -90.0, [45.0, 0.0]),
     ("21-coast-orbit", Site::Coast, [0.0, 0.0], 1.5e6, 0.0, -70.0, [45.0, 0.0]),
+    ("22-open-woodland", Site::Open, [0.0, 0.0], 900.0, 0.0, -20.0, [38.0, 110.0]),
 ];
 
 impl Shot {
@@ -110,6 +113,7 @@ impl Shot {
             "desert" => Site::Desert,
             "river" => Site::River,
             "beach" => Site::Beach,
+            "open" => Site::Open,
             other => panic!("unknown site {other}"),
         };
         let n: Vec<f64> = numbers
@@ -155,6 +159,9 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                     }
                     Site::River if h > 15.0 && h < 400.0 => {
                         trees * 6.0 + drained.min(14.0) - relief * 12.0 - (high - low) * 0.01
+                    }
+                    Site::Open if h > 100.0 && h < 1500.0 && temperature > 10.0 => {
+                        (high - low).min(500.0) - (trees - 0.24).abs() * 6000.0
                     }
                     Site::Desert if h > 100.0 => {
                         -rain * 2500.0 + (high - low).min(900.0) + temperature * 20.0

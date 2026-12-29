@@ -65,7 +65,9 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   `plant.wgsl` fills each once, on the drawn surface, using `cover.wgsl`, the same rules that
   colour the ground, so a wood and its floor always agree. `cull.wgsl` sorts them every
   frame into indirect draws: meshes to 240 m, then cards showing one of 64 captured views,
-  then only the ground past about 3 km. From 1.5 km on `geometry.wgsl` lifts wooded ground to
+  then `crowns.wgsl` paints the same trees
+  on the ground by running the planting rule per pixel, and past some 8 km only canopy colour is left.
+  `plant.wgsl` and `crowns.wgsl` hold the same rule and must change together. From 1.5 km on `geometry.wgsl` lifts wooded ground to
   treetop height with the same cover rules, so the trees sink into the wood and no edge shows.
   The lift is drawn only: walking, planting and shadows use the bare ground. Models are grown in `plants.rs`.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
@@ -86,7 +88,8 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   size for the view and very small for reflections, with long strides through clear air. Where a pixel is wider than the noise, density becomes a veil
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
   The noise repeats every 8 and 32 km; a slow shift of each copy keeps that from showing as a
-  weave. The shift must come from a blurred field, or it smears clouds into curls.
+  weave. The shift must be slow, or it smears clouds into curls, and computed, or it
+  shows the 256 steps of texture filtering as blocks.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
 - **Changing worlds.** `app.rs` builds a second `Renderer` on its own thread, from simulation

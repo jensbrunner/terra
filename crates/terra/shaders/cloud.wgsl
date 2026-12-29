@@ -35,16 +35,17 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     let p = frame.drift.xyz + at;
     // Clumps tens of kilometres and a few kilometres wide. The same ones from orbit and from below.
     let wide = textureSampleLevel(cloud_shape, repeat, p.yzx / 262144.0, log2(max(blur / 2048.0, 1.0))).r;
-    // From a blurred copy: a shift that changes quickly would smear clouds into curls.
-    let glide = textureSampleLevel(cloud_shape, repeat, p.yzx / 262144.0, 4.0).r;
-    let shift = (glide - 0.47) * vec3f(1.0, -0.71, 0.58);
-    let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 170000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
-    let a = smoothstep(0.30, 0.72, wide);
+    // Computed, not sampled: texture filtering has 256 steps, which this would blow up to blocks.
+    // Whole turns per period, so that it wraps with the noise.
+    let a = p * (6.2831853 / 262144.0);
+    let shift = sin(a.yzx + 1.7 * sin(a.zxy)) * 0.7 + sin(a.zxy * 2.0 + a.yzx + 2.1) * 0.3;
+    let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 24000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
+    let far = smoothstep(0.30, 0.72, wide);
     let b = smoothstep(0.28, 0.74, clump);
-    let cover = clamp(w.r * mix(0.70, 1.25, a) * mix(0.42, 1.62, b), 0.0, 1.0);
+    let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(0.42, 1.62, b), 0.0, 1.0);
     // Heaps pile up where cloud is dense; storms build towers.
     let heap = mix(450.0, 2300.0, cover * b);
-    let tower = (CLOUD_TOP - CLOUD_BASE) * w.g * w.g * w.r * mix(0.35, 1.0, a * b);
+    let tower = (CLOUD_TOP - CLOUD_BASE) * w.g * w.g * w.r * mix(0.35, 1.0, far * b);
     return Column(cover, clamp(max(heap, tower), 450.0, CLOUD_TOP - CLOUD_BASE), shift);
 }
 
@@ -59,7 +60,7 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     let cover = c.cover * profile;
     let p = frame.drift.xyz + at;
     let lod = log2(max(blur / 64.0, 1.0));
-    let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 45000.0) / 8192.0, lod).r;
+    let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 10000.0) / 8192.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
     var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
     if (fine && over > 0.0 && blur < 260.0) {

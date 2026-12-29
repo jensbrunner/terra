@@ -36,8 +36,9 @@ fn wood_lift(t: Tile, g: vec2<i32>, height: f32, distance: f32) -> f32 {
     let map = t.uv + angle * t.uv_scale;
     let p = t.origin + q + up * height;
     let step = t.texel * 2.0;
-    let broad = wood_mask(p, n, 2u, 1024.0, step).a - 0.5;
-    let patches = wood_mask(p, n, 5u, 512.0, step).r - 0.5 + broad * 0.7;
+    let wander = stray(up);
+    let broad = broad_of(wood_mask(p, n, 2u, 1024.0, step).a - 0.5, wander);
+    let patches = patches_of(wood_mask(p, n, 5u, 512.0, step).r - 0.5, broad, wander);
     let small = wood_mask(p, n, 2u, 64.0, step).a - 0.5;
     let c = cover_at(Place(height, 1.0 - local.z, data.z, data.w,
         textureSampleLevel(bake_climate, linear, map, t.face, 0.0),

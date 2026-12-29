@@ -52,7 +52,8 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
             let spare = h - CLOUD_BASE - column.tall;
             if (spare > 0.0) {
                 careful = false;
-                t += max(pace, clamp(spare * 0.0007 / max(-dot(up, ray), 0.06), 0.0, 12.0));
+                // Looking level, a neighbour may stand higher: never leap further than tops can rise to meet.
+                t += max(pace, min(spare * min(0.0007 / max(-dot(up, ray), 0.06), 0.0022), 12.0));
                 continue;
             }
             t += pace;

@@ -303,6 +303,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "cloud",
     "clouds",
     "cover",
+    "crowns",
     "cull",
     "dome",
     "expose",

@@ -48,8 +48,9 @@ fn plant(@builtin(global_invocation_id) id: vec3<u32>) {
     let steep = 1.0 - local.z;
     let map = t.uv + angle * t.uv_scale;
     let p = t.origin + q + up * height;
-    let broad = mask(p, n, 2u, 1024.0).a - 0.5;
-    let patches = mask(p, n, 5u, 512.0).r - 0.5 + broad * 0.7;
+    let wander = stray(up);
+    let broad = broad_of(mask(p, n, 2u, 1024.0).a - 0.5, wander);
+    let patches = patches_of(mask(p, n, 5u, 512.0).r - 0.5, broad, wander);
     let small = mask(p, n, 2u, 64.0).a - 0.5;
     let c = cover_at(Place(height, steep, data.z, data.w,
         textureSampleLevel(bake_climate, linear, map, t.face, 0.0),

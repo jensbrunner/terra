@@ -29,7 +29,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = k.reach * size;
     let distance = length(c);
     // Thin out toward the limit instead of ending at a line.
-    let chance = hash3(vec3<i32>(vec3<u32>(id.x, plant.look, 5u))).x;
+    // Trees use a number that crowns.wgsl knows too, so a painted twin starts where each one ends.
+    let chance = select(hash3(vec3<i32>(vec3<u32>(id.x, plant.look, 5u))).x, turn_of(plant.look) / 6.2831853, kind < 4u);
     if (distance > k.range * mix(0.55, 1.0, chance)) { return; }
     if (kind == GRASS && chance > mix(1.0, 0.25, smoothstep(12.0, 50.0, distance))) { return; }
     let name = id.y << 12u | id.x;

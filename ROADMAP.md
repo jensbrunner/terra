@@ -67,6 +67,11 @@ Next here: watch deep time as a sequence, sound, collision with trees.
 - *Seen from orbit, afterwards.* The new sea lost its sunlight outside a circle, because "up" at
   the water was worked out as if the camera stood at sea level. Rivers had pale double outlines,
   and cloud noise repeated in a weave. All three are fixed, and two orbit views now watch for them.
+- *Scattered trees far away.* Lone trees ended at 3 km, because only closed woods had a distant
+  form. The ground now runs the planting rule itself and paints the same trees in the same places
+  out to about 8 km. That showed that groves stood in rows, 512 m apart; a pattern that never
+  repeats now decides where they grow. Cloud tops no longer break into specks at eye level.
+  4K flight after this: median 8.88 ms · p95 10.16 · p99 10.72 · worst 12.75, so speed comes next.
 
 4K flight, two runs: median 8.20 ms · p95 9.76 · p99 11.69 · worst 12.22;
 median 8.45 ms · p95 9.87 · p99 10.38 · worst 11.92. The worst frame is over the 11 ms limit

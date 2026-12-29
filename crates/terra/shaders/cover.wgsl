@@ -1,10 +1,25 @@
 // What grows or lies where. The ground colours itself with this and the planter plants by it.
+//!include noise
 
 struct Place {
     height: f32, steep: f32, crease: f32, water: f32,
     climate: vec4f, life: vec4f, base: f32,
     broad: f32, patches: f32, small: f32,   // slow, medium and quick variation around zero
 };
+
+// The painted masks repeat every 512 m, which lines trees up in rows. This never repeats: x varies
+// over a kilometre or so, y over several. `up` is the direction from the planet's centre.
+// Bent sine waves, because this runs for every pixel of ground.
+fn stray(up: vec3f) -> vec2f {
+    let b = up * (RADIUS / 900.0);
+    let slow = sin(b + 1.9 * sin(b.yzx * 0.73 + vec3f(0.0, 2.0, 4.0)));
+    let a = up.zxy * (RADIUS / 210.0) + slow * 1.5;
+    let quick = sin(a + 1.7 * sin(a.yzx * 1.37));
+    let s = dot(slow, vec3f(0.22));
+    return vec2f(dot(quick, vec3f(0.14)) + s * 0.4, s);
+}
+fn broad_of(mask: f32, s: vec2f) -> f32 { return mask * 0.55 + s.y * 0.28; }
+fn patches_of(mask: f32, broad: f32, s: vec2f) -> f32 { return mask * 0.55 + s.x * 0.45 + broad * 0.5; }
 
 struct Cover {
     temperature: f32, cold: f32, dry: f32, arid: f32,

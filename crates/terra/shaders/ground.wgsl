@@ -1,6 +1,7 @@
 //!include geometry
 //!include noise
 //!include cover
+//!include crowns
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -68,6 +69,7 @@ fn fractal(j: Projection, layer: u32) -> Texel {
 @fragment
 fn fragment(in: Vertex) -> Gbuffer {
     let t = tiles[in.tile];
+    let rise = vec2f(dpdx(in.height), dpdy(in.height));
     let size = vec2f(textureDimensions(normals));
     let q = sphere_offset(t, in.angle);
     let up = normalize(frame.up * (RADIUS + frame.altitude) + in.at);
@@ -98,8 +100,9 @@ fn fragment(in: Vertex) -> Gbuffer {
     let dither = interleaved(in.position.xy, frame.frame);
     let j = project(p, n, dither);
     // Unrelated layers reused as slow, seamless masks.
-    let broad = sample_at(j, SOIL, 1024.0).tone - 0.5;
-    let patches = sample_at(j, SNOW, 512.0).height - 0.5 + broad * 0.7;
+    let wander = stray(up);
+    let broad = broad_of(sample_at(j, SOIL, 1024.0).tone - 0.5, wander);
+    let patches = patches_of(sample_at(j, SNOW, 512.0).height - 0.5, broad, wander);
     let small = sample_at(j, SOIL, 64.0).tone - 0.5;
 
     let c = cover_at(Place(in.height, steep, crease, bank, climate, life, base, broad, patches, small));
@@ -107,7 +110,16 @@ fn fragment(in: Vertex) -> Gbuffer {
     let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.
     let distance = length(in.at);
-    let canopy = c.wooded * smoothstep(1700.0, 3000.0, distance);
+    // Trees are planted, then painted one by one, then too small to tell apart.
+    let blend = smoothstep(3.0, 7.5, distance / frame.focal);
+    let canopy = c.wooded * blend * smoothstep(1700.0, 3000.0, distance);
+    if (distance > PLANTED * 0.55 && blend < 1.0 && dither >= blend && c.snow < 0.5 && in.height > 0.0) {
+        let sunk = c.wooded * smoothstep(WOOD_NEAR, 2900.0, distance);
+        let crown = crown_at(t, in.angle, q, up, n, normalize(-in.at), distance, c, patches, sunk);
+        if (crown.found) {
+            return Gbuffer(vec4f(crown.color * mix(1.0, 0.45, crown.deep), mix(1.0, 0.4, crown.deep)), vec4f(crown.normal, 2.0));
+        }
+    }
     let litter = c.wooded - canopy;
     // From further off the undergrowth closes over the soil.
     let under = mix(vec3f(0.055, 0.044, 0.026), c.leaves * 0.8, smoothstep(30.0, 250.0, distance) * 0.8);
@@ -141,13 +153,15 @@ fn fragment(in: Vertex) -> Gbuffer {
         if (w > top) { top = w; tint = f32(m); }
     }
     albedo /= total;
+    // Painted trees throw no shadow, so the floor between them is dark by itself.
+    albedo *= 1.0 - 0.72 * litter * smoothstep(1700.0, 3000.0, distance);
     bump /= total;
     if (in.height < 0.0) {
         albedo = mix(vec3f(0.34, 0.29, 0.20), vec3f(0.09, 0.10, 0.09), smoothstep(0.0, -60.0, in.height)) * (0.8 + small);
     }
     // Layered rock shows its beds on cliffs.
     let warp = broad * 160.0 + small * 14.0;
-    let bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(dpdx(in.height), 0.0), vec2f(dpdy(in.height), 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5;
+    let bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(rise.x, 0.0), vec2f(rise.y, 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5;
     albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
     let shaded = normalize(n + bump - n * dot(bump, n));
     let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, crease), 0.02, 1.0);
