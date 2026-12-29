@@ -40,7 +40,7 @@ tile.wgsl           256² samples per tile into texture arrays, plus height rang
    │                for the CPU quadtree (planet.rs)
 geometry.wgsl       tile grid that morphs continuously between levels
    │
-shadow → ground → light → expose → taa → post      (render.rs)
+shadow → ground → clouds → light → expose → taa → post      (render.rs)
 ```
 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
@@ -65,6 +65,10 @@ shadow → ground → light → expose → taa → post      (render.rs)
   the planet's centre.
 - **Sky.** One ray march through a multiple-scattering atmosphere serves every altitude.
   The sea is the analytic sphere at sea level, shaded per pixel.
+- **Clouds.** `weather.wgsl` paints a planet map of cover, height and ice cloud from
+  simulated rain, plus tileable 3D noise. `clouds.wgsl` marches it at half size with long
+  strides through clear air. Where a pixel is wider than the noise, density becomes a veil
+  whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
 - **Walking.** The GPU evaluates the ground under the camera each frame and the answer comes

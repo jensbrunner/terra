@@ -3,6 +3,7 @@
 mod app;
 mod bake;
 mod camera;
+mod clouds;
 mod cube;
 mod gpu;
 mod image;

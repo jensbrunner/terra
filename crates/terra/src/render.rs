@@ -11,7 +11,7 @@ use wgpu::{util::DeviceExt, *};
 use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
-    cube,
+    clouds, cube,
     gpu::{Gpu, Raster, Slot},
     massif, materials,
     pilot::Ground,
@@ -85,6 +85,9 @@ struct Targets {
     hdr: TextureView,
     history: [TextureView; 2],
     light: BindGroup,
+    clouds: BindGroup,
+    cloud_light: TextureView,
+    cloud_place: TextureView,
     expose: BindGroup,
     /// Indexed by the history image being written.
     taa: [BindGroup; 2],
@@ -94,6 +97,7 @@ struct Targets {
 struct Layouts {
     scene: BindGroupLayout,
     light: BindGroupLayout,
+    clouds: BindGroupLayout,
     expose: BindGroupLayout,
     taa: BindGroupLayout,
     post: BindGroupLayout,
@@ -108,6 +112,7 @@ struct Pipelines {
     ground: RenderPipeline,
     shadow: RenderPipeline,
     light: RenderPipeline,
+    clouds: RenderPipeline,
     taa: RenderPipeline,
     expose: ComputePipeline,
     post: RenderPipeline,
@@ -262,6 +267,7 @@ impl Renderer {
             Some(CompareFunction::GreaterEqual),
         );
         build_luts(gpu, &luts, &linear);
+        let [weather, shape] = clouds::paint(gpu, &maps[1], &maps[0], &linear);
 
         let layouts = Layouts {
             scene: gpu.layout(&[
@@ -279,8 +285,18 @@ impl Renderer {
                 Slot::Sampler,
                 Slot::Compare,
                 Slot::FloatArray,
+                Slot::FloatArray,
+                Slot::Volume,
             ]),
-            light: gpu.layout(&[Slot::DepthArray, Slot::Float, Slot::Float, Slot::Depth]),
+            light: gpu.layout(&[
+                Slot::DepthArray,
+                Slot::Float,
+                Slot::Float,
+                Slot::Depth,
+                Slot::Float,
+                Slot::Float,
+            ]),
+            clouds: gpu.layout(&[Slot::Depth]),
             expose: gpu.layout(&[Slot::Float, Slot::Write]),
             taa: gpu.layout(&[Slot::Float, Slot::Float, Slot::Read]),
             post: gpu.layout(&[Slot::Float, Slot::Read]),
@@ -361,6 +377,8 @@ impl Renderer {
                 BindingResource::Sampler(&repeat),
                 BindingResource::Sampler(&compare),
                 view(&materials),
+                view(&weather),
+                view(&shape),
             ],
         );
         let shadows = gpu.texture(
@@ -503,6 +521,9 @@ impl Renderer {
         let normal = make("normal", HDR, size);
         let depth = make("depth", DEPTH, size);
         let hdr = make("hdr", HDR, size);
+        let half = size.map(|s| s.div_ceil(2));
+        let cloud_light = make("cloud light", HDR, half);
+        let cloud_place = make("cloud place", TextureFormat::Rg16Float, half);
         let history = [
             make("history a", HDR, output),
             make("history b", HDR, output),
@@ -519,8 +540,11 @@ impl Renderer {
                     view(&albedo),
                     view(&normal),
                     view(&depth),
+                    view(&cloud_light),
+                    view(&cloud_place),
                 ],
             ),
+            clouds: gpu.bind(&self.layouts.clouds, &[view(&depth)]),
             expose: gpu.bind(&self.layouts.expose, &[view(&hdr), exposure()]),
             taa: [1, 0].map(|old: usize| {
                 gpu.bind(
@@ -534,6 +558,8 @@ impl Renderer {
             normal,
             depth,
             hdr,
+            cloud_light,
+            cloud_place,
             history,
         });
         self.previous = None;
@@ -757,7 +783,11 @@ impl Renderer {
             flags: u32::from(view.snap) | u32::from(fresh) << 1,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
-            drift: [0.0; 4],
+            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.time)
+                .rem_euclid(DVec3::splat(clouds::PERIOD_M))
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
         };
         gpu.queue
             .write_buffer(&self.frame, 0, bytemuck::bytes_of(&data));
@@ -819,6 +849,25 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.ground);
             pass.set_bind_group(0, &self.scene, &[]);
             self.draw_tiles(&mut pass, &seen, false);
+        }
+        {
+            let clear = Operations {
+                load: LoadOp::Clear(Color::BLACK),
+                store: StoreOp::Store,
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("clouds"),
+                color_attachments: &[
+                    attachment(&targets.cloud_light, clear),
+                    attachment(&targets.cloud_place, clear),
+                ],
+                timestamp_writes: self.timer.raster("clouds"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipelines.clouds);
+            pass.set_bind_group(0, &self.scene, &[]);
+            pass.set_bind_group(1, &targets.clouds, &[]);
+            pass.draw(0..3, 0..1);
         }
         self.screen(
             &mut encoder,
@@ -949,6 +998,14 @@ impl Pipelines {
                 Raster {
                     fragment: None,
                     depth: Some(CompareFunction::Greater),
+                    ..Default::default()
+                },
+            ),
+            clouds: gpu.raster(
+                &gpu.module("clouds"),
+                &[&layouts.scene, &layouts.clouds],
+                Raster {
+                    targets: &[HDR, TextureFormat::Rg16Float],
                     ..Default::default()
                 },
             ),

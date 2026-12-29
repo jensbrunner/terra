@@ -124,7 +124,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let warm = smoothstep(0.35, 0.75, life.w + broad * 0.6);
     let stone = mix(vec3f(0.17, 0.165, 0.16), vec3f(0.29, 0.225, 0.165), warm);
     let dry = 1.0 - smoothstep(0.25, 1.1, wet + patches * 0.4);
-    let earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.36, 0.215, 0.12), vec3f(0.42, 0.33, 0.21), warm), dry);
+    let earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.33, 0.215, 0.125), vec3f(0.42, 0.335, 0.215), warm), dry);
     let floor_color = mix(earth, vec3f(0.055, 0.044, 0.026), litter * 0.8);
     let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, temperature));
     let turf = mix(lush, vec3f(0.235, 0.185, 0.085), clamp(dry + patches * 0.5, 0.0, 1.0));

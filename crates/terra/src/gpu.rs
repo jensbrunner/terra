@@ -226,6 +226,8 @@ pub enum Slot {
     DepthArray,
     Store(TextureFormat),
     StoreArray(TextureFormat),
+    StoreVolume(TextureFormat),
+    Volume,
     Sampler,
     Compare,
 }
@@ -273,6 +275,8 @@ impl Slot {
                 ShaderStages::COMPUTE,
                 store(f, TextureViewDimension::D2Array),
             ),
+            Slot::StoreVolume(f) => (ShaderStages::COMPUTE, store(f, TextureViewDimension::D3)),
+            Slot::Volume => (all, texture(float, TextureViewDimension::D3)),
             Slot::Sampler => (all, BindingType::Sampler(SamplerBindingType::Filtering)),
             Slot::Compare => (all, BindingType::Sampler(SamplerBindingType::Comparison)),
         };
@@ -293,6 +297,8 @@ macro_rules! embed {
 
 const EMBEDDED: &[(&str, &str)] = embed![
     "atmosphere",
+    "cloud",
+    "clouds",
     "expose",
     "geometry",
     "ground",
@@ -308,6 +314,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "taa",
     "terrain",
     "tile",
+    "weather",
 ];
 
 /// Shader sources, read from the working tree when it is there so edits need no rebuild.
@@ -371,6 +378,7 @@ pub fn instance() -> Instance {
 /// Shaders that compile on their own; the rest are includes.
 #[cfg(test)]
 pub const MODULES: &[&str] = &[
+    "clouds",
     "expose",
     "ground",
     "light",
@@ -381,6 +389,7 @@ pub const MODULES: &[&str] = &[
     "shadow",
     "taa",
     "tile",
+    "weather",
 ];
 
 #[cfg(test)]

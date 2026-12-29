@@ -190,49 +190,39 @@ fn relief_at(p: u32, q: vec3f, spacing: f32) -> Relief {
     let level = clamp(i32(round(log2(spacing / 24.0))), 0, 9);
     let next = clamp(i32(round(log2(spacing / 24.0))) + 1, 0, 9);
     let up = patch_up(p);
-    var found = array<vec4f, 27>();
-    var above = array<f32, 27>();
-    var axis_a = array<vec3f, 27>();
-    var axis_b = array<vec3f, 27>();
-    var low = 1e9;
-    var low_above = 1e9;
+    // Soft minimum; heights stay below 2 km, so the weights never underflow.
+    var r = Relief(0.0, 0.0, vec3f(0.0), 0.0);
+    var sum = vec2f(0.0);
+    var low = 1800.0;
     for (var k = 0; k < 27; k++) {
-        if (cost[k] - least > 2000.0) { continue; }
+        let extra = cost[k] - least;
+        if (extra > low + 200.0) { continue; }
         let o = vec3(k % 3, (k / 3) % 3, k / 9) - 1;
         let h = hash3(cell + o + 901);
         let turn = hash3(cell + o + 733);
         // From the sheet's centre to the patch's centre, constant across the patch.
-        let r = (mid - vec3f(o) - 0.5 - (h - 0.5) * 0.8) * SHEET;
-        let pole = normalize(up * RADIUS - r);
+        let away = (mid - vec3f(o) - 0.5 - (h - 0.5) * 0.8) * SHEET;
+        let pole = normalize(up * RADIUS - away);
         var side = select(vec3f(1, 0, 0), vec3f(0, 0, 1), abs(pole.x) > 0.7);
         side = normalize(cross(pole, side));
         let ahead = cross(pole, side);
         let angle = turn.x * 6.2831853;
         let a = side * cos(angle) + ahead * sin(angle);
         let b = (ahead * cos(angle) - side * sin(angle)) * select(-1.0, 1.0, turn.y > 0.5);
-        let at = vec2f(dot(r, a), dot(r, b)) / MASSIF_CELL + floor(turn.yz * 997.0);
+        let at = vec2f(dot(away, a), dot(away, b)) / MASSIF_CELL + floor(turn.yz * 997.0);
         let start = floor(at);
         let m = (at - start) + vec2f(dot(q, a), dot(q, b)) / MASSIF_CELL;
-        found[k] = massif_at(start, m, level);
-        above[k] = found[k].x;
-        if (next != level) { above[k] = massif_at(start, m, next).x; }
-        axis_a[k] = a;
-        axis_b[k] = b;
-        low = min(low, found[k].x + cost[k] - least);
-        low_above = min(low_above, above[k] + cost[k] - least);
-    }
-    var r = Relief(0.0, 0.0, vec3f(0.0), 0.0);
-    var sum = vec2f(0.0);
-    for (var k = 0; k < 27; k++) {
-        if (cost[k] - least > 2000.0) { continue; }
-        let v = found[k].x + cost[k] - least;
-        let va = above[k] + cost[k] - least;
-        let w = exp((low - v) / 40.0);
-        let wa = exp((low_above - va) / 40.0);
+        let here = massif_at(start, m, level);
+        var above = here.x;
+        if (next != level) { above = massif_at(start, m, next).x; }
+        let v = here.x + extra;
+        low = min(low, v);
+        let w = exp(-v / 40.0);
+        let wa = exp(-(above + extra) / 40.0);
         r.height += v * w;
-        r.coarse += va * wa;
-        r.slope += (axis_a[k] * found[k].y + axis_b[k] * found[k].z) * w;
-        r.flow += found[k].w * w;
+        r.coarse += (above + extra) * wa;
+        r.slope += (a * here.y + b * here.z) * w;
+        r.flow += here.w * w;
         sum += vec2f(w, wa);
     }
     return Relief(r.height / sum.x, r.coarse / sum.y, r.slope / sum.x, r.flow / sum.x);

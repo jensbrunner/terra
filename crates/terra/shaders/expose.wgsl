@@ -14,7 +14,7 @@ fn measure() {
             let c = textureLoad(hdr, vec2<i32>(uv * size), 0).rgb;
             let l = dot(c, vec3f(0.2126, 0.7152, 0.0722));
             // Space is not part of the exposure.
-            let w = (1.0 - 0.6 * length(uv - 0.5)) * step(1e-4, l);
+            let w = (1.0 - 0.6 * length(uv - 0.5)) * step(1e-4, l) * mix(0.45, 1.4, smoothstep(0.3, 0.7, uv.y));
             sum += log2(clamp(l, 0.002, 200.0)) * w;
             weight += w;
         }

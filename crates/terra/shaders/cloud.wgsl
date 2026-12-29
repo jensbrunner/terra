@@ -1,0 +1,80 @@
+// The cloud layer, shared by the pass that draws it and by everything it shades.
+//!include scene
+
+@group(0) @binding(14) var weather_map: texture_2d_array<f32>;
+@group(0) @binding(15) var cloud_shape: texture_3d<f32>;
+
+const CLOUD_BASE: f32 = 1300.0;      // metres above the sea
+const CLOUD_TOP: f32 = 7200.0;
+const CLOUD_THICK: f32 = 0.030;      // extinction per metre
+
+fn weather_at(d: vec3f) -> vec3f {
+    let a = abs(d);
+    var face = 0u;
+    var p = vec3f(0.0);
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(0u, 1u, d.x < 0.0);
+        p = vec3f(select(d.y, -d.y, d.x < 0.0), d.z, a.x);
+    } else if (a.y >= a.z) {
+        face = select(2u, 3u, d.y < 0.0);
+        p = vec3f(select(-d.x, d.x, d.y < 0.0), d.z, a.y);
+    } else {
+        face = select(4u, 5u, d.z < 0.0);
+        p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
+    }
+    return textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0).rgb;
+}
+
+// Density 0..1 at a camera-relative point. `blur` is the size of a pixel there, metres.
+fn cloud_density(at: vec3f, altitude: f32, w: vec3f, blur: f32, fine: bool) -> f32 {
+    if (altitude < CLOUD_BASE || altitude > CLOUD_TOP) { return 0.0; }
+    if (w.r <= 0.01) { return 0.0; }
+    let tall = mix(700.0, CLOUD_TOP - CLOUD_BASE, w.g * w.g * w.r);
+    let rise = (altitude - CLOUD_BASE) / tall;
+    if (rise >= 1.0) { return 0.0; }
+    // Flat bottoms, rounded tops.
+    let profile = smoothstep(0.0, 0.10, rise) * (1.0 - smoothstep(0.25, 1.0, rise) * 0.85);
+    let cover = w.r * profile;
+    let p = frame.drift.xyz + at;
+    let slow = textureSampleLevel(cloud_shape, repeat, p.yzx / 32768.0, 0.0).r;
+    var body = textureSampleLevel(cloud_shape, repeat, p / 8192.0, 0.0).r * 0.65 + slow * 0.35;
+    body = mix(body, 0.52, smoothstep(100.0, 600.0, blur));
+    // Noise sits around a half; stretch it so cover 1 fills the sky.
+    let level = smoothstep(0.22, 0.80, body);
+    var over = level - (1.0 - cover);
+    if (fine && over > 0.0 && blur < 200.0) {
+        // Billows on top, wisps underneath, bitten out of the rim.
+        let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, 0.0).g;
+        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.30 * (1.0 - smoothstep(60.0, 200.0, blur));
+        if (blur < 30.0) {
+            let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
+            eat += (1.0 - curl) * 0.11 * (1.0 - smoothstep(8.0, 30.0, blur));
+        }
+        over -= eat * (1.0 - smoothstep(0.0, 0.45, over));
+    }
+    var d = clamp(over / max(cover, 0.15) * 1.5, 0.0, 1.0);
+    // Seen from far off, broken cloud is a veil whose opacity equals its cover.
+    let share = clamp(smoothstep(0.10, 0.85, w.r) * mix(smoothstep(0.30, 0.66, slow) * 1.25 + 0.10, 0.95, smoothstep(700.0, 5000.0, blur)), 0.0, 0.97);
+    let veil = -log(1.0 - share) / (CLOUD_THICK * tall * 0.7) * profile;
+    d = mix(d, veil, smoothstep(120.0, 650.0, blur));
+    return d * (1.0 - smoothstep(0.85, 1.0, rise));
+}
+
+// Direct sunlight left after the clouds, at a camera-relative point.
+fn cloud_shadow(at: vec3f, altitude: f32, up: vec3f) -> f32 {
+    let mu = max(dot(up, frame.sun), 0.06);
+    var depth = 0.0;
+    var last = CLOUD_BASE;
+    let w = weather_at(normalize(up * RADIUS + frame.sun * max(2200.0 - altitude, 0.0) / mu));
+    if (w.r <= 0.01) { return 1.0; }
+    for (var i = 1; i <= 4; i++) {
+        let next = CLOUD_BASE + (CLOUD_TOP - CLOUD_BASE) * pow(f32(i) / 4.0, 2.2);
+        let h = mix(last, next, 0.45);
+        if (h > altitude) {
+            let q = at + frame.sun * (h - altitude) / mu;
+            depth += cloud_density(q, h, w, 40.0, false) * (next - last);
+        }
+        last = next;
+    }
+    return exp(-depth * CLOUD_THICK * 0.35 / max(mu, 0.3));
+}

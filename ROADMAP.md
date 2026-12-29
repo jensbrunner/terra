@@ -16,8 +16,8 @@ Not: saturated greens, uniform noise, floating detail, fog that hides missing co
 | --- | --- | --- |
 | 0 | New renderer: orbit to eye height, shadows, sky, sea, headless captures | done |
 | 1 | Land worth flying over: real mountains, visible rivers and lakes, believable materials | done |
-| 2 | Weather and light: volumetric clouds with shadows, better sea, bloom | next |
-| 3 | Ground worth walking on: forests, grass, rocks, close-up materials | |
+| 2 | Weather and light: volumetric clouds with shadows, better light | done |
+| 3 | Ground worth walking on: forests, grass, rocks, close-up materials | next |
 | 4 | A living world: on-screen interface, change seed and age live, watch deep time, sound | |
 
 ## Log
@@ -28,6 +28,12 @@ drainage, laid over the planet in turned copies. Rivers are smooth curves cut in
 same surface. Seven painted materials are chosen by slope, climate and drainage.
 4K flight: median 6.6 ms, p99 8.1 ms, one worst frame of 11.0 ms.
 
-Still weak: orbit is washed out and empty without clouds; ground level is bare without
-plants and stones; rivers run too straight in plains; no lakes yet; the largest summits
-sometimes end in a flat top; forests seen from the air are only a texture.
+**2 · Weather and light (29 December 2026).** A weather map follows simulated rainfall and
+winds storms around their centres; a half-size ray march turns it into cumulus, fronts and
+ice cloud that shade themselves and the land. Haze is thinned from space, exposure favours
+the ground. Bloom was dropped: the sky already glows without it. Clouds cost about 1 ms at
+4K. Tile generation became 2.5 times faster. 4K flight: median 6.6 ms, p99 9.9 ms.
+
+Still weak: ground level is bare without plants and stones; rivers run too straight in
+plains; no lakes yet; the largest summits sometimes end in a flat top; forests seen from
+the air are only a texture; clouds drift but weather does not develop.

@@ -1,10 +1,36 @@
 // Resolves the G-buffer: sun, sky, sea and atmosphere, in linear HDR.
-//!include scene
+//!include cloud
 //!include noise
 //!include sunlight
 @group(1) @binding(1) var gbuffer_albedo: texture_2d<f32>;
 @group(1) @binding(2) var gbuffer_normal: texture_2d<f32>;
 @group(1) @binding(3) var depth: texture_depth_2d;
+@group(1) @binding(4) var cloud_light: texture_2d<f32>;
+@group(1) @binding(5) var cloud_place: texture_2d<f32>;
+
+// The half-size cloud sheet, taking only texels whose background is as far away as ours.
+struct Cloud { light: vec4f, place: f32 };
+fn cloud_over(position: vec2f, scene: f32) -> Cloud {
+    let size = vec2<i32>(textureDimensions(cloud_light));
+    let q = position * 0.5 - 0.5;
+    let base = floor(q);
+    let f = q - base;
+    var sum = vec4f(0.0);
+    var place = 0.0;
+    var weight = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k & 1, k >> 1u);
+        let at = clamp(vec2<i32>(base) + o, vec2(0), size - 1);
+        let p = textureLoad(cloud_place, at, 0).xy;
+        let near = abs(p.y - scene) / max(scene, 0.01);
+        let g = mix(1.0 - f, f, vec2f(o));
+        let w = (g.x * g.y + 0.001) / (1e-3 + near * near);
+        sum += textureLoad(cloud_light, at, 0) * w;
+        place += p.x * w;
+        weight += w;
+    }
+    return Cloud(sum / weight, place / weight);
+}
 
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Screen { return screen_triangle(i); }
 
@@ -80,8 +106,13 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let height = (length(center) - RADIUS) * 0.001;
         let sun_mu = dot(up, frame.sun);
         let sun = SUN_LIGHT * sun_through(height, sun_mu);
-        let shadow = sun_visibility(at, n, dither);
-        let sky = SUN_LIGHT * sky_irradiance(height, sun_mu);
+        var shadow = sun_visibility(at, n, dither);
+        var open = 1.0;
+        if (sun_mu > -0.05) { open = cloud_shadow(at, height * 1000.0, up); }
+        shadow *= open;
+        // Under cloud the light turns soft and grey instead of vanishing.
+        let sky = SUN_LIGHT * sky_irradiance(height, sun_mu) * mix(0.55, 1.0, open)
+            + sun * max(sun_mu, 0.0) * 0.30 * (1.0 - open);
         if (surface.a == 0.0) {
             let bed = vec3f(0.16, 0.13, 0.09) / PI * (sun * shadow * max(sun_mu, 0.0) + sky);
             color = water(at, up, ray, bed, -packed.w * 2.0, shadow, 0.45, 0.12, 0.6);
@@ -101,15 +132,21 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let at = ray * sea_t;
         let up = normalize(frame.up * (RADIUS + frame.altitude) + at);
         let path = deep * (1.0 + 1.0 / max(dot(up, -ray), 0.15)) * 0.5;
-        color = water(at, up, ray, color, path, sun_visibility(at, up, dither), 0.0, 0.0, 0.0);
+        color = water(at, up, ray, color, path, sun_visibility(at, up, dither) * cloud_shadow(at, 0.0, up), 0.0, 0.0, 0.0);
         distance = sea_t;
     }
-    let a = air(ray, 0.0, distance * 0.001, 24, dither);
+    var a = air(ray, 0.0, distance * 0.001, 24, dither);
+    // Thin the haze over the ground from space, as graded photographs do.
+    if (distance < 9e8) { a.light *= mix(1.0, 0.5, smoothstep(10.0, 250.0, altitude)); }
     color = color * a.through + a.light;
     if (distance > 9e8) {
         let c = dot(ray, frame.sun);
         let disc = smoothstep(0.999985, 0.99999, c);
         color += disc * SUN_LIGHT * 900.0 * a.through;
     }
-    return vec4f(color, min(distance * 0.001, 6.0e4));       // kilometres fit half floats
+    let cloud = cloud_over(in.position.xy, min(distance * 0.001, 6.0e4));
+    color = color * cloud.light.a + cloud.light.rgb;
+    // Clouds in front of the sky move with their own distance.
+    let place = select(distance * 0.001, min(distance * 0.001, cloud.place), cloud.light.a < 0.6);
+    return vec4f(color, min(place, 6.0e4));                 // kilometres fit half floats
 }
