@@ -38,6 +38,8 @@ pub struct Options {
     /// Quit after this many frames; used to smoke-test the window.
     pub frames: Option<u32>,
     pub scale: Option<f32>,
+    /// Which clouds, `painted` if not said.
+    pub clouds: Option<String>,
     /// Change to this seed after a second; used to smoke-test world changes.
     pub change: Option<i32>,
     /// Where the time slider stands at first, 0..1.
@@ -650,7 +652,10 @@ impl ApplicationHandler for App {
         config.present_mode = PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&gpu.device, &config);
-        let renderer = Renderer::new(&gpu, config.format);
+        let mut renderer = Renderer::new(&gpu, config.format);
+        if let Some(kind) = &self.options.clouds {
+            renderer.choose_clouds(&gpu, kind);
+        }
         let overlay = Overlay::new(&gpu, config.format);
         let input = egui_winit::State::new(
             overlay.context.clone(),

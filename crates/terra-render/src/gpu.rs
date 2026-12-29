@@ -25,7 +25,10 @@ impl Gpu {
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             label: Some("terra"),
-            required_features: Features::FLOAT32_FILTERABLE | Features::TIMESTAMP_QUERY,
+            // The last lets shaders write textures of two bytes a voxel.
+            required_features: Features::FLOAT32_FILTERABLE
+                | Features::TIMESTAMP_QUERY
+                | Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
             required_limits: Limits {
                 max_texture_array_layers: limits.max_texture_array_layers.min(2048),
                 max_buffer_size: limits.max_buffer_size.min(2 << 30),
@@ -475,7 +478,7 @@ macro_rules! embed {
 
 const EMBEDDED: &[(&str, &str)] = embed![
     "atmosphere",
-    "body",
+    "billows",
     "capture",
     "cards",
     "cloud",
@@ -486,10 +489,12 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "dome",
     "epoch",
     "expose",
+    "fill",
     "flora",
     "foliage",
     "geometry",
     "globe",
+    "glow",
     "ground",
     "grow",
     "home",
@@ -512,11 +517,13 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "season",
     "shadow",
     "shore",
+    "skin",
     "sphere",
     "sunlight",
     "taa",
     "terrain",
     "tile",
+    "volume",
     "waves",
     "weather",
 ];
@@ -588,7 +595,7 @@ pub fn instance() -> Instance {
 /// Shaders that compile on their own; the rest are includes.
 #[cfg(test)]
 pub const MODULES: &[&str] = &[
-    "body",
+    "billows",
     "capture",
     "cards",
     "cull",
@@ -598,7 +605,9 @@ pub const MODULES: &[&str] = &[
     "clouds",
     "epoch",
     "expose",
+    "fill",
     "globe",
+    "glow",
     "ground",
     "grow",
     "home",

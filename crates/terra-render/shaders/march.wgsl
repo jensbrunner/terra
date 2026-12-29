@@ -11,6 +11,7 @@ fn forward(c: f32, g: f32) -> f32 {
 }
 
 // Clouds throw their shadows through the air as well: the share of the haze along a ray that is lit.
+// Whoever includes this says how much sun a point has: `lit_at`.
 fn shafts_along(ray: vec3f, scene: f32, dither: f32) -> f32 {
     let altitude = frame.altitude * 0.001;
     if (altitude > 900.0) { return 1.0; }
@@ -35,14 +36,26 @@ fn shafts_along(ray: vec3f, scene: f32, dither: f32) -> f32 {
         let aside = here * here * (1.0 - mu * mu);
         let h = max(altitude + here * mu + aside / (along + sqrt(along * along + aside)), 0.0);
         let w = exp(-h / 2.2) * mix(s + 0.05, 1.0, step(7.0, altitude));
-        lit += w * cloud_shadow(at, h * 1000.0, normalize(frame.up * (RADIUS + frame.altitude) + at));
+        lit += w * lit_at(at, h * 1000.0);
         all += w;
     }
     return lit / all;
 }
 
+// What a ray has gathered so far. Place is weighed by mass.
+struct Haul { light: vec3f, through: f32, place: f32, mass: f32 };
+
+fn phases(c: f32) -> vec3f {
+    return vec3f(mix(forward(c, 0.80), forward(c, -0.25), 0.35), forward(c, 0.40), 1.0 / (4.0 * PI));
+}
+
 // `scene` is how far the view reaches, km; `blur_of` the metres a pixel spans per km.
 fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
+    return above(ray, scene, blur_of, dither, heaps(ray, scene, blur_of, dither, 0.0));
+}
+
+// The low clouds, from `from_` km on.
+fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul {
     let altitude = frame.altitude * 0.001;
     let mu = dot(ray, frame.up);
     let lid = hit_level(altitude, mu, CLOUD_TOP * 0.001);
@@ -57,17 +70,18 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
         end = select(lid.y, bottom.x, bottom.x > 0.0);
     }
     end = min(min(end, scene), start + 160.0);
+    let origin = start;
+    if (from_ > 0.0) { start = max(start, from_); }
     var light = vec3f(0.0);
     var through = 1.0;
     var place = 0.0;
     var mass = 0.0;
-    let c = dot(ray, frame.sun);
-    let phase = vec3f(mix(forward(c, 0.80), forward(c, -0.25), 0.35), forward(c, 0.40), 1.0 / (4.0 * PI));
+    let phase = phases(dot(ray, frame.sun));
     if (end > start && start >= 0.0) {
         var t = start;
         var careful = false;
         for (var i = 0; i < 170 && through > 0.02; i++) {
-            let fine_step = max(clamp(t * blur_of * 0.0005, 0.06, 0.30), (t - start) * 0.012);
+            let fine_step = max(clamp(t * blur_of * 0.0005, 0.06, 0.30), (t - origin) * 0.012);
             let pace = fine_step * select(1.9, mix(1.5, 0.7, through), careful);
             let here = t + pace * dither;
             if (here > end) { break; }
@@ -125,6 +139,18 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
             through *= step;
         }
     }
+    return Haul(light, through, place, mass);
+}
+
+// The high clouds, the beams, and the air in front of it all.
+fn above(ray: vec3f, scene: f32, blur_of: f32, dither: f32, low: Haul) -> Sheet {
+    let altitude = frame.altitude * 0.001;
+    let mu = dot(ray, frame.up);
+    let phase = phases(dot(ray, frame.sun));
+    var light = low.light;
+    var through = low.through;
+    var place = low.place;
+    var mass = low.mass;
 
     // Dappled cloud halfway up: a sheet of small rolls, each with a bright and a dark side.
     let middle = hit_level(altitude, mu, 5.2);

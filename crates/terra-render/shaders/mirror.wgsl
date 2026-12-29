@@ -2,6 +2,10 @@
 //!include march
 //!include dome
 
+fn lit_at(at: vec3f, h: f32) -> f32 {
+    return cloud_shadow(at, h, normalize(frame.up * (RADIUS + frame.altitude) + at));
+}
+
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Screen { return screen_triangle(i); }
 
 @fragment

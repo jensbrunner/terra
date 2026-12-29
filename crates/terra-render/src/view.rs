@@ -109,7 +109,7 @@ impl FrameData {
             flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.globe) << 2,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
-            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.wind)
+            drift: (camera.position + clouds::WIND * view.wind)
                 .rem_euclid(DVec3::splat(clouds::PERIOD_M))
                 .as_vec3()
                 .extend(0.0)

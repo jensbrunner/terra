@@ -1,6 +1,6 @@
 # Clouds: research and a plan to rebuild them
 
-Status: stage 1 is built, for `look cloud` only; the sky in the window is still the old one. Rule for every choice here: **beautiful and fast before realistic.**
+Status: stages 1 and 2 are built. The window still shows the old sky unless started with `--clouds grown`. Rule for every choice here: **beautiful and fast before realistic.**
 Simulation goes in only where it is nearly free and shows. Figures marked *est.* are my estimates and
 have to be measured; the others come from the sources at the end or from this repository.
 
@@ -126,8 +126,7 @@ nearer than 200 m, where everything is soft anyway, as Guerrilla did.
 Each ends in pictures at full size beside the photos, and a measurement. The old clouds stay until 3 beats them.
 
 1. **One cloud.** Done, and clearly better than today; see below.
-2. **Volumes and light grids** round the eye, filled from today's field first: same sky, and faster or not
-   worth it. Then with bodies.
+2. **Volumes and light grids** round the eye, filled from today's field first, then with bodies. Done; see below.
 3. **Order:** streets, cells, mountains, births and deaths. Shade, beams, mirror and orbit move over;
    `column_density` goes.
 4. **Weather** that moves and changes.
@@ -137,8 +136,7 @@ Stages 1–3 bring most of the beauty. 4 brings life to it, and can wait.
 
 ## What stage 1 found
 
-`look cloud` grows one cloud (`grow.wgsl`), measures and lights it (`mould.wgsl`) and draws it (`body.wgsl`).
-`--which 0,1,2 --ages 800,950` grows several, `--today` shows the old sky from the same places.
+One cloud was grown (`grow.wgsl`), measured (`mould.wgsl`), lit and drawn alone. Stage 2 replaced the drawing.
 
 - **Growing beats budding.** Grown clouds have towers, holes, overhangs and torn scraps, and every number gives
   another one. Budded ones look like snowmen, however many spheres.
@@ -158,8 +156,42 @@ Measured on the RTX 5070, one cloud, the window's 1440p before it is scaled up t
 | view, flying past at 2.3 km from its middle | 3.4 ms | 2.5 ms inside |
 | light grid, all of it each frame | 0.75 ms | 0.2 ms, a slice a frame |
 
-Open: near clouds are too dear, and nothing was measured inside one. The body throws no shade on the ground yet. Flat bases
-are weaker than in the photos. Bodies are single: how they look side by side only stage 3 shows.
+## What stage 2 found
+
+Everywhere, `--clouds painted` is the old sky, `stored` the same field kept in volumes, `grown` bodies from the library.
+`look clouds` shows a sky from six places with its cost.
+
+- `library.rs`: 6 sorts of cloud at 3 ages, 128³ cells of 32 m each, 86 MB with smaller copies. Growing them takes some 25 s,
+  once; they are kept in `build/worlds`.
+- `volumes.rs`, `volume.wgsl`: boxes 16, 65 and 262 km wide, 512² voxels of 32, 128 and 512 m. 64 m was not needed.
+- `fill.wgsl` fills them in tiles, new ones first, then the oldest. Clouds stand where points strewn through the air pass the
+  height of the bases, so they already swell and dissolve. Closed sheets and storms still come from the old field.
+- `glow.wgsl`: sun, open sky and wandering light in 256×256×32 cells per box, and how far rays may leap.
+- `billows.wgsl` draws them. Past the last box the old field goes on.
+
+What was learnt:
+- **The old field does not gain from being stored.** It gets cheaper, but smoother and thinner: its beauty was all in fine noise,
+  which 32 m cannot hold. Bodies do gain, since their shape is large.
+- **Rays spend their time beside clouds, not in them.** They crept through the smooth hull that noise always eats away.
+  Aiming a little below it saved 40 %.
+- **Squashed bodies look best**, 0.4–0.75 as tall as they grew, and caught young, at 620–920 s. At full height a sky is a wood of pillars.
+- Light worked out all at once cost a frame of 26 ms on the way down from orbit; spread over 120 frames nobody sees it.
+
+Measured on the RTX 5070, at the window's 1440p before it is scaled up to 4K, six views:
+
+| | painted | stored | grown | Aim |
+|---|---|---|---|---|
+| view | 1.0–2.7 ms | 0.5–1.2 ms | 0.9–2.1 ms | 1.5 ms, 2.5 ms inside |
+| filling | – | 0.08 ms | 0.16–0.19 ms | 0.3 ms |
+| light | – | 0.2–0.3 ms | 0.2–0.3 ms | 0.2 ms |
+
+`look flight` at 4K output: median frame 9.5 ms painted, 9.1 ms grown; worst 11.5 and 10.9 ms.
+
+Open, for stage 3:
+- Shade on the ground, the mirror, and all beyond 130 km still follow the old field, so **shadows do not lie under grown clouds**.
+- The seam to that far sky cuts through clouds; one definition for both removes it.
+- Flat bases are weaker than in the photos. The time inside a cloud was not measured by itself.
+- Clouds stand at random: no streets, no cells.
 
 ## Sources
 

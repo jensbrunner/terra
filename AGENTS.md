@@ -27,7 +27,7 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release --bin look -- ages --years 0,55000,82000,100000               # one place as an ice age passes
    cargo run --release --bin look -- walls                                           # is the ground torn anywhere? the worst sudden steps
    cargo run --release --bin look -- walk                                            # from trunk to trunk: does what is drawn block?
-   cargo run --release --bin look -- cloud --which 6,2                               # one grown cloud, the first step of docs/clouds.md
+  cargo run --release --bin look -- clouds --clouds grown                           # the new clouds from all sides, with their cost (docs/clouds.md)
    cargo run --release --bin look -- sound                                           # what it sounds like, as WAV files with levels
    cargo run --release --bin look -- flight --size 3840x2160 --scale 0.667           # motion and frame times
    ```

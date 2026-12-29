@@ -3,7 +3,7 @@
 
 use terra_world::{PLANET_RADIUS_M, climate, sphere::GUTTER};
 
-use crate::{body, clouds, flora, massif, ocean, shadows, tree};
+use crate::{clouds, flora, library, massif, ocean, shadows, tree};
 
 pub fn wgsl() -> String {
     let float = |name, v: f64| format!("const {name}: f32 = {v:?};\n");
@@ -19,10 +19,14 @@ pub fn wgsl() -> String {
         float("MASSIF", massif::SIZE as f64),
         float("MASSIF_CELL", f64::from(massif::CELL_M)),
         float("CLOUD_PERIOD", clouds::PERIOD_M),
-        float("CELL", f64::from(body::CELL_M)),
-        float("GLOW_CELL", f64::from(body::GLOW_CELL_M)),
-        float("THICK", f64::from(body::THICK)),
-        float("SPREAD", f64::from(body::SPREAD)),
+        float("CELL", f64::from(library::CELL_M)),
+        float("LIBRARY_EDGE", f64::from(library::EDGE_M)),
+        float("LIBRARY_CELLS", f64::from(library::CELLS)),
+        float("BODY_BASE", f64::from(library::BASE_M)),
+        int("AGES", library::AGES.len()),
+        int("SORTS", library::SORTS.len()),
+        float("THICK", f64::from(library::THICK)),
+        float("SPREAD", f64::from(library::SPREAD)),
         float("PLANTED", f64::from(flora::REACH[0][2])),
         count("PER_GROVE", flora::PER_GROVE),
         count("LIST", flora::LIST),

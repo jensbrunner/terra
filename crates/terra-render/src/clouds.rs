@@ -1,5 +1,6 @@
 //! Weather map and cloud noise, painted by the GPU once per world.
 
+use glam::DVec3;
 use wgpu::*;
 
 use crate::gpu::{Gpu, Slot, array_view, dispatch, mip_view};
@@ -9,6 +10,8 @@ const WEATHER: u32 = 2048;
 const SHAPE: u32 = 128;
 /// Every cloud texture repeats within this distance, metres.
 pub const PERIOD_M: f64 = 262_144.0;
+/// How the wind moves them along the axes of the planet, metres a second.
+pub const WIND: DVec3 = DVec3::new(7.0, -5.0, 1.0);
 
 const USAGE: TextureUsages = TextureUsages::STORAGE_BINDING.union(TextureUsages::TEXTURE_BINDING);
 

@@ -19,7 +19,6 @@ use terra::{
 use terra_render::photo::{Studio, photograph};
 use terra_render::{
     Renderer, Show, Uploaded, View,
-    body::Growth,
     camera::Camera,
     gpu::Gpu,
     probe::{Ground, Solid},
@@ -304,52 +303,28 @@ const CLOUD_SHOTS: &[(&str, [f64; 4], [f64; 2])] = &[
     ("6-above", [4500.0, 5600.0, 20.0, -32.0], [45.0, 100.0]),
 ];
 
-/// One cloud from all sides, for each of `clouds`; where that is none, the sky as it is from the same places.
-pub fn cloud(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-    out: &Path,
-    size: [u32; 2],
-    clouds: &[Option<Growth>],
-    only: Option<&str>,
-) {
+/// The clouds over one place from all sides, and what they cost.
+pub fn clouds(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], only: Option<&str>) {
     let site = find(&renderer.tiles.tree.maps, Site::Coast);
-    for &grown in clouds {
-        let mark = match grown {
-            Some(Growth { seconds, which }) if clouds.len() > 1 => format!("-{which}-{seconds:04}"),
-            _ => String::new(),
-        };
-        if let Some(growth) = grown {
-            renderer.set_body(gpu, growth, site, 1300.0);
+    for &(name, [away, height, heading, pitch], sun) in CLOUD_SHOTS {
+        if only.is_some_and(|o| !o.split(',').any(|word| name.contains(word))) {
+            continue;
         }
-        for &(name, [away, height, heading, pitch], sun) in CLOUD_SHOTS {
-            if only.is_some_and(|o| !o.split(',').any(|word| name.contains(word))) {
-                continue;
-            }
-            let (s, c) = heading.to_radians().sin_cos();
-            let direction = beside(site, [-s * away, -c * away]);
-            let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
-            let altitude = height.max(ground + 60.0);
-            let camera = Camera::looking(direction, altitude, heading, pitch);
-            let mut view = still(camera, sun_for(direction, heading, sun), altitude - ground);
-            view.show.cloud = f32::from(u8::from(grown.is_none()));
-            photograph(
-                gpu,
-                renderer,
-                size,
-                &view,
-                48,
-                &out.join(format!("{name}{mark}.png")),
-            );
-            renderer.read_timings(gpu);
-            let passes = &renderer.stats.passes;
-            let clouds: Vec<String> = passes
-                .iter()
-                .filter(|(name, _)| name.starts_with("cloud"))
-                .map(|(name, ms)| format!("{name} {ms:.2} ms"))
-                .collect();
-            println!("{name:14} {}", clouds.join(", "));
-        }
+        let (s, c) = heading.to_radians().sin_cos();
+        let direction = beside(site, [-s * away, -c * away]);
+        let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
+        let altitude = height.max(ground + 60.0);
+        let camera = Camera::looking(direction, altitude, heading, pitch);
+        let view = still(camera, sun_for(direction, heading, sun), altitude - ground);
+        let picture = out.join(format!("{name}.png"));
+        photograph(gpu, renderer, size, &view, 48, &picture);
+        renderer.read_timings(gpu);
+        let passes = renderer.stats.passes.iter();
+        let costs: Vec<String> = passes
+            .filter(|(name, _)| name.starts_with("cloud"))
+            .map(|(name, ms)| format!("{name} {ms:.2} ms"))
+            .collect();
+        println!("{name:14} {}", costs.join(", "));
     }
 }
 

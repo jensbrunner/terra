@@ -8,7 +8,7 @@ use std::{fmt::Debug, path::PathBuf, str::FromStr};
 
 use glam::DVec2;
 use terra::{pace, sound};
-use terra_render::{Renderer, body::Growth, gpu, massif};
+use terra_render::{Renderer, gpu, massif};
 use terra_world::{life::Life, store::LandId};
 
 const HELP: &str = "\
@@ -16,8 +16,7 @@ look runs without a window: cargo run --release --bin look -- <command>
 
 look shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
                       at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
-look cloud           one cloud as a solid body, to build/look/cloud
-                      [--ages seconds] [--which 6,2] [--only a,b] [--today]
+look clouds          a sky from all sides and what it costs, to build/look/clouds   [--only a,b]
 look check           a life, a carved land and the views against those kept  [--keep]
 look flight            orbit to ground, with frame times, to build/look/flight
 look ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
@@ -30,6 +29,7 @@ look map | massif    debug pictures                  [--window lon,lat,span]
 look sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
 --seed N  --age MYR   which planet, and how long after it was first seen --size WxH  --scale S   picture size and shading scale
+--clouds KIND         painted, as in the window; stored in volumes; or grown, with bodies from the library (docs/clouds.md)
 --out PATH            where to write";
 
 struct Args(Vec<String>);
@@ -76,7 +76,7 @@ fn main() {
         "sheet" => return sheet(&args),
         "massif" => return massif::picture("build/look/massif.png".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
-        "shots" | "cloud" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film"
+        "shots" | "clouds" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film"
         | "map" => {}
         _ => return println!("{HELP}"),
     }
@@ -105,6 +105,7 @@ fn main() {
         }
         _ => {}
     }
+    renderer.choose_clouds(&gpu, args.value("--clouds").unwrap_or("painted"));
     let land = shots::land(&gpu, renderer, id, args.has("--rebake"));
     match command {
         "map" => {
@@ -127,21 +128,9 @@ fn main() {
             let out = args.out("build/look/now");
             shots::ages(&gpu, renderer, &out, size, land, &shot, &years);
         }
-        "cloud" => {
-            let out = args.out("build/look/cloud");
-            let which: Vec<u32> = args.list("--which", "6");
-            let ages: Vec<f32> = args.list("--ages", "950");
-            let grown = ages.into_iter().flat_map(|seconds| {
-                which
-                    .iter()
-                    .map(move |&which| Some(Growth { seconds, which }))
-            });
-            let clouds: Vec<_> = if args.has("--today") {
-                vec![None]
-            } else {
-                grown.collect()
-            };
-            shots::cloud(&gpu, renderer, &out, size, &clouds, args.value("--only"));
+        "clouds" => {
+            let out = args.out("build/look/clouds");
+            shots::clouds(&gpu, renderer, &out, size, args.value("--only"));
         }
         "panel" => shots::panel(&gpu, renderer, id, size, "build/look/panel.png".as_ref()),
         "walls" => {

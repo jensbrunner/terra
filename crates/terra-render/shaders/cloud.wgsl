@@ -61,22 +61,33 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     return Column(cover, clamp(max(heap, tower), 450.0, CLOUD_TOP - CLOUD_BASE), shift);
 }
 
-// Density 0..1 at a camera-relative point. `blur` is the size of a pixel there, metres.
-// Detail finer than a pixel is averaged by the mip chain. What it would have cut out is replaced
-// by the share of the pixel it would have filled, so small clouds thin out but never vanish.
-fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) -> f32 {
+// The noise that shapes clouds against what the sky wants here: cloud where `over` is above 0.
+struct Core { over: f32, cover: f32, body: f32, rise: f32 };
+fn column_core(at: vec3f, altitude: f32, c: Column, lod: f32) -> Core {
     let rise = (altitude - CLOUD_BASE) / max(c.tall, 1.0);
-    if (rise <= 0.0 || rise >= 1.0 || c.cover <= 0.0) { return 0.0; }
+    if (rise <= 0.0 || rise >= 1.0 || c.cover <= 0.0) { return Core(-1.0, 0.0, 0.0, rise); }
     // Flat bottoms, rounded tops.
     let profile = smoothstep(0.0, 0.10, rise) * (1.0 - smoothstep(0.25, 1.0, rise) * 0.85);
     // The tallest reach the lid of the weather and spread out below it into an anvil.
     let anvil = smoothstep(4800.0, 7000.0, c.tall) * smoothstep(0.62, 0.80, rise);
     let cover = mix(c.cover * profile, min(c.cover * 0.95, 0.9), anvil);
-    let p = frame.drift.xyz + at;
-    let lod = log2(max(blur / 73.0, 1.0));
-    let body = textureSampleLevel(cloud_shape, repeat, askew(p + c.shift * 5000.0) / 65536.0, lod).r;
+    let body = textureSampleLevel(cloud_shape, repeat, askew(frame.drift.xyz + at + c.shift * 5000.0) / 65536.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
-    var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
+    return Core(smoothstep(0.22, 0.80, body) - (1.0 - cover), cover, body, rise);
+}
+
+// Density 0..1 at a camera-relative point. `blur` is the size of a pixel there, metres.
+// Detail finer than a pixel is averaged by the mip chain. What it would have cut out is replaced
+// by the share of the pixel it would have filled, so small clouds thin out but never vanish.
+fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) -> f32 {
+    let lod = log2(max(blur / 73.0, 1.0));
+    let core = column_core(at, altitude, c, lod);
+    let rise = core.rise;
+    let cover = core.cover;
+    let body = core.body;
+    if (cover <= 0.0) { return 0.0; }
+    let p = frame.drift.xyz + at;
+    var over = core.over;
     if (fine && over > -0.32 && blur < 260.0) {
         // Billows on top, wisps underneath. The rim gains as much as it loses: when it was only
         // bitten, small clouds vanished as one came closer and left their shadows behind.

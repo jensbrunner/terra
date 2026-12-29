@@ -3,7 +3,6 @@
 //! The frame: what is drawn each time, as a list of passes. Each part owns its pipelines, its
 //! images and its drawing; this binds them to one another.
 
-pub mod body;
 pub mod camera;
 mod clouds;
 mod common;
@@ -11,6 +10,7 @@ mod constants;
 mod flora;
 mod globe;
 pub mod gpu;
+mod library;
 mod light;
 pub mod massif;
 mod materials;
@@ -29,6 +29,7 @@ mod tiles;
 mod timer;
 pub mod tree;
 mod view;
+mod volumes;
 
 use glam::{DVec3, Mat4};
 use wgpu::*;
@@ -47,6 +48,7 @@ use sky::{Clouds, Sky};
 use tiles::{drawable, runs};
 use timer::Timer;
 use view::FrameData;
+use volumes::Volumetric;
 
 use terra_world::carve::Maps;
 
@@ -86,7 +88,7 @@ pub struct Renderer {
     light: Light,
     post: Post,
     globe: Globe,
-    body: Option<body::Body>,
+    volumes: Option<Volumetric>,
     targets: Option<Targets>,
     previous: Option<(Mat4, DVec3)>,
     count: u32,
@@ -146,7 +148,7 @@ impl Renderer {
             ocean,
             globe,
             tiles,
-            body: None,
+            volumes: None,
             targets: None,
             previous: None,
             count: 0,
@@ -164,6 +166,9 @@ impl Renderer {
         self.globe.reload(gpu, scene);
         self.flora.reload(gpu, scene, &[ALBEDO, HDR]);
         self.painter.reload(gpu);
+        if let Some(volumes) = &mut self.volumes {
+            volumes.reload(gpu, scene);
+        }
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
@@ -179,12 +184,25 @@ impl Renderer {
         self.tiles.tree.renew(world.maps);
     }
 
-    /// Draw one cloud as a solid body instead of the sky's own; its base `base` metres above the sea.
-    pub fn set_body(&mut self, gpu: &Gpu, growth: body::Growth, at: DVec3, base: f64) {
-        self.body = Some(body::Body::new(gpu, &self.scene_layout, growth, at, base));
+    /// Which clouds to draw: `painted` by noise, the same `stored` in volumes around the eye, or in them
+    /// `grown` ones from the library; the steps of docs/clouds.md.
+    ///
+    /// # Panics
+    /// On any other word.
+    pub fn choose_clouds(&mut self, gpu: &Gpu, kind: &str) {
+        let grown = match kind {
+            "painted" => return self.volumes = None,
+            "stored" => false,
+            "grown" => true,
+            _ => panic!("--clouds can be painted, stored or grown, not {kind}"),
+        };
+        self.volumes = Some(Volumetric::new(gpu, &self.scene_layout, grown));
     }
 
     fn bind_world(&mut self, gpu: &Gpu, world: &Uploaded) {
+        if let Some(volumes) = &mut self.volumes {
+            volumes.forget();
+        }
         let weather = clouds::weather(gpu, &world.textures[1], &self.shared.linear);
         let bound = Bound {
             frame: &self.frame,
@@ -393,9 +411,12 @@ impl Renderer {
                 }
             }
         }
-        if let Some(body) = &self.body {
-            let seen = (camera.position, view.sun);
-            body.draw(gpu, &mut encoder, &self.timer, scene, &targets.clouds, seen);
+        let stored = self
+            .volumes
+            .as_mut()
+            .is_some_and(|v| v.update(gpu, &mut encoder, &self.timer, scene, view));
+        if let Some(volumes) = self.volumes.as_ref().filter(|_| stored) {
+            volumes.draw(&mut encoder, &self.timer, scene, &targets.clouds);
         } else {
             self.sky
                 .draw_clouds(&mut encoder, &self.timer, scene, &targets.clouds);
