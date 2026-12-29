@@ -3,14 +3,19 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
-use terra_core::{PLANET_RADIUS_M, cube};
+use terra_core::{PLANET_RADIUS_M, cube, noise};
 
 use crate::bake::{Flow, Map, direction_of, index_of};
 
 /// Rain-weighted km² (roughly a million m³ of rain a year) needed for a drawn stream.
 const SPRING: f32 = 160.0;
-/// Straight pieces per curve.
-const PIECES: usize = 3;
+/// Fewest and most straight pieces per curve.
+const PIECES: [usize; 2] = [6, 56];
+/// Rain-weighted km² from which a stream starts to have large meanders, and has them in full.
+/// Below, the shader's small loops do; there are too many streams to give each a fine course.
+const GROWN: [f32; 2] = [700.0, 1600.0];
+/// Wavelengths of the bends a river takes across a plain, metres. Shorter ones are the shader's.
+const BENDS_M: [f64; 3] = [19e3, 8.3e3, 4.1e3];
 /// How far the shader's meander warp can shift a lookup, metres.
 const MEANDER_M: f64 = 900.0;
 
@@ -45,6 +50,30 @@ fn width_m(flow: f32) -> f32 {
     (1.1 * flow.sqrt() * ((flow - SPRING) / (2.5 * SPRING)).clamp(0.0, 1.0)).clamp(1.5, 2600.0)
 }
 
+fn grown(flow: f32) -> f64 {
+    f64::from(((flow - GROWN[0]) / (GROWN[1] - GROWN[0])).clamp(0.0, 1.0))
+}
+
+/// Leave out points that hardly change the line. The ends stay, so curves still join.
+fn simplify(points: &[Knot], kept: &mut Vec<Knot>) {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let chord = last.at - first.at;
+    let mut worst = (0.0, 0);
+    for (k, p) in points.iter().enumerate().skip(1).take(points.len() - 2) {
+        let t = ((p.at - first.at).dot(chord) / chord.length_squared()).clamp(0.0, 1.0);
+        let off = (p.at - first.at - chord * t).length() * PLANET_RADIUS_M;
+        if off > worst.0 {
+            worst = (off, k);
+        }
+    }
+    if worst.0 > 22.0 + 0.07 * f64::from(width_m(first.flow)) {
+        simplify(&points[..=worst.1], kept);
+        simplify(&points[worst.1..], kept);
+    } else {
+        kept.push(last);
+    }
+}
+
 fn valley_m(flow: f32) -> f32 {
     (3000.0 + 7.0 * flow.sqrt()).min(5200.0)
 }
@@ -54,6 +83,22 @@ struct Knot {
     at: DVec3,
     level: f32,
     flow: f32,
+}
+
+/// How a river swings at a point: loops since the mouth, and how far to each side.
+#[derive(Clone, Copy, Default)]
+struct Sway {
+    turns: f64,
+    reach_m: f64,
+}
+
+impl Sway {
+    fn between(self, other: Sway) -> Sway {
+        Sway {
+            turns: (self.turns + other.turns) * 0.5,
+            reach_m: (self.reach_m + other.reach_m) * 0.5,
+        }
+    }
 }
 
 impl Knot {
@@ -130,6 +175,74 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
         };
         [start, here, end]
     };
+    // How even the country is over some 10 km: 0 in mountains, 1 on a plain.
+    let flatness = |at: DVec3| {
+        let (east, north) = cube::tangent(at);
+        let around = [east, -east, north, -north]
+            .map(|way| surface.sample((at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
+        let relief = around.iter().copied().fold(f32::MIN, f32::max)
+            - around.iter().copied().fold(f32::MAX, f32::min);
+        let t = ((relief - 60.0) / 500.0).clamp(0.0, 1.0);
+        f64::from(1.0 - t * t * (3.0 - 2.0 * t))
+    };
+    // A shift that depends on the place alone, so rivers that meet still meet. It stays gentle
+    // enough not to fold the map over, or a river would cross itself.
+    let wander = |at: DVec3| {
+        let strength = 0.15 + 0.85 * flatness(at);
+        let mut shift = DVec3::ZERO;
+        for (k, wave) in BENDS_M.into_iter().enumerate() {
+            let p = at * (PLANET_RADIUS_M / wave);
+            let n = |k: u32| f64::from(noise::noise(p, k));
+            let seed = 900 + 10 * k as u32;
+            shift += DVec3::new(n(seed), n(seed + 1), n(seed + 2)) * wave * 0.42;
+        }
+        shift -= at * shift.dot(at);
+        (at + shift * (strength / PLANET_RADIUS_M)).normalize()
+    };
+    // Meanders: every river swings from side to side along its own length. Turns are counted from
+    // the mouth, so they run on from one curve to the next.
+    let mut sway = vec![Sway::default(); height.len()];
+    let calm: Vec<f64> = (0..height.len())
+        .into_par_iter()
+        .map(|i| {
+            if !wet(i) {
+                return 0.0;
+            }
+            let at = place(i);
+            // Some stretches are lazier than others.
+            let mood = noise::noise(at * (PLANET_RADIUS_M / 31e3), 77);
+            flatness(at) * f64::from((0.8 + mood).clamp(0.25, 1.25))
+        })
+        .collect();
+    for &i in &flow.order {
+        let here = i as usize;
+        if !wet(here) {
+            continue;
+        }
+        let next = flow.receiver[here] as usize;
+        let far = (place(here) - place(next)).length() * PLANET_RADIUS_M;
+        let mood = noise::noise(place(here) * (PLANET_RADIUS_M / 23e3), 78);
+        let wave = (f64::from(width_m(flow.drained[here])) * 14.0).clamp(4200.0, 11e3)
+            * (1.0 + 0.6 * f64::from(mood));
+        sway[here] = Sway {
+            turns: sway[next].turns + far / wave,
+            reach_m: 0.25 * wave * calm[here] * grown(flow.drained[here]),
+        };
+    }
+    let swing = |i: usize, t: f64| {
+        let here = sway[i];
+        let start = match main[i] {
+            u32::MAX => here,
+            donor => here.between(sway[donor as usize]),
+        };
+        let end = here.between(sway[flow.receiver[i] as usize]);
+        let s = 1.0 - t;
+        let mix = |a: f64, b: f64, c: f64| a * s * s + b * 2.0 * s * t + c * t * t;
+        Sway {
+            turns: mix(start.turns, here.turns, end.turns),
+            reach_m: mix(start.reach_m, here.reach_m, end.reach_m),
+        }
+    };
     let curve = |[a, b, c]: [Knot; 3], t: f64| {
         let s = 1.0 - t;
         let at = (a.at * (s * s) + b.at * (2.0 * s * t) + c.at * (t * t)).normalize();
@@ -145,28 +258,56 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
             flow: mix(a.flow, b.flow, c.flow),
         }
     };
+    // A point of the river as drawn, `share` of its swing kept.
+    let bend = |i: usize, t: f64, share: f64| {
+        let knots = course(i);
+        let mut point = curve(knots, t);
+        let along = ((knots[1].at - knots[0].at) * (1.0 - t) + (knots[2].at - knots[1].at) * t)
+            .normalize_or_zero();
+        let sway = swing(i, t);
+        let (reach, angle) = (sway.reach_m * share, sway.turns * std::f64::consts::TAU);
+        // The second term leans the loops over until they nearly close.
+        let shift = point.at.cross(along) * angle.sin() + along * (0.21 * (2.0 * angle).sin());
+        point.at = wander((point.at + shift * (reach / PLANET_RADIUS_M)).normalize());
+        point
+    };
     let reaches: Vec<Reach> = (0..height.len())
         .into_par_iter()
         .filter(|&i| wet(i))
         .flat_map_iter(|i| {
-            let knots = course(i);
-            let mut points: Vec<Knot> = (0..=PIECES)
-                .map(|k| curve(knots, k as f64 / PIECES as f64))
-                .collect();
             let next = flow.receiver[i] as usize;
-            if height[next] <= 0.0 {
+            let turns = (swing(i, 0.0).turns - swing(i, 1.0).turns).abs();
+            let pieces = if calm[i] * grown(flow.drained[i]) > 0.05 {
+                ((turns * 18.0) as usize).clamp(8, PIECES[1])
+            } else {
+                PIECES[0]
+            };
+            let mouth = height[next] <= 0.0;
+            let joins = !mouth && main[next] != i as u32;
+            let mut points: Vec<Knot> = (0..=pieces)
+                .map(|k| {
+                    let t = k as f64 / pieces as f64;
+                    // Calm down before the sea or a larger river.
+                    let share = if mouth || joins { 1.0 - t * t } else { 1.0 };
+                    bend(i, t, share)
+                })
+                .collect();
+            if mouth {
                 points.push(Knot {
                     level: 0.0,
                     flow: flow.drained[i],
                     ..knot(next)
                 });
-            } else if main[next] != i as u32 {
+            } else if joins {
                 // A tributary runs on to meet the main stem.
                 points.push(Knot {
                     flow: flow.drained[i],
-                    ..curve(course(next), 0.5)
+                    ..bend(next, 0.5, 1.0)
                 });
             }
+            let mut kept = vec![points[0]];
+            simplify(&points, &mut kept);
+            let points = kept;
             (1..points.len())
                 .map(|k| {
                     let (a, b) = (points[k - 1], points[k]);

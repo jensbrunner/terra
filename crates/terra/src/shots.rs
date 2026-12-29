@@ -149,12 +149,14 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                     [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| bake.height[at(dx, dy)]);
                 let high = ring.into_iter().fold(f32::MIN, f32::max);
                 let low = ring.into_iter().fold(f32::MAX, f32::min);
+                let dry = ring.iter().filter(|h| **h > 0.0).count();
                 let score = match site {
                     Site::Peak if h > 0.0 && ice < 5.0 => h + (h - low) * 0.8,
                     Site::Coast | Site::Beach
-                        if h > 0.0 && h < 60.0 && low < 0.0 && temperature > 8.0 =>
+                        if h > 0.0 && h < 60.0 && matches!(dry, 2 | 3) && temperature > 8.0 =>
                     {
-                        high + rain * 300.0
+                        // Hills behind the shore, but no wall.
+                        high.min(900.0) + rain.min(2.0) * 300.0 + trees * 400.0
                     }
                     Site::Forest if h > 80.0 && h < 900.0 => {
                         trees * 1500.0 + (high - low).min(700.0) + relief * 300.0
@@ -389,6 +391,7 @@ pub fn run(
     shots: &[Shot],
     scale: f32,
     now: f32,
+    clear: bool,
 ) {
     for shot in shots {
         let site = find(&renderer.planet.bake, shot.site);
@@ -413,7 +416,10 @@ pub fn run(
             snap: true,
             cut: true,
             scale,
-            era: Era::at(now),
+            era: Era {
+                cloud: if clear { 0.0 } else { 1.0 },
+                ..Era::at(now)
+            },
         };
         let started = Instant::now();
         renderer.settle(gpu, &view.camera, shot.clearance);
@@ -469,7 +475,8 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
             }
         }
     }
-    panic!("no beach within 9 km");
+    println!("no beach within 9 km");
+    (foothold(gpu, renderer, from, true), 0.0)
 }
 
 /// The gentlest dry ground within a kilometre and a half.

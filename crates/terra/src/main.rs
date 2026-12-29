@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 const HELP: &str = "\
 terra                 explore (Tab opens the panel)
-terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth]
+terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
 terra flight          orbit to ground, with frame times, to build/look/flight
 terra panel           the interface, to build/look/panel.png
 terra film            a planet's life from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
@@ -181,6 +181,7 @@ fn main() {
             &wanted,
             scale.unwrap_or(1.0),
             now,
+            args.iter().any(|a| a == "--clear"),
         );
     }
 }

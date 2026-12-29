@@ -270,7 +270,8 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> R
         let scale = clamp(log2(COARSEST / (width * 13.0)), 2.0, 7.0);
         let low = min(u32(scale), 6u);
         // Steep country holds its rivers straight.
-        let swing = mix(0.20, 0.05, rugged);
+        // The large bends of wide rivers are already in their course; more would tear off pools.
+        let swing = mix(0.20, 0.05, rugged) * (1.0 - smoothstep(90.0, 260.0, width));
         let bent = at - a + mix(loops[low - 1u], loops[low], scale - f32(low)) * swing;
         let away = bent - run * clamp(dot(bent, run) / max(dot(run, run), 1.0), 0.0, 1.0);
         let distance = length(away);
