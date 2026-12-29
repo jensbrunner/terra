@@ -14,7 +14,7 @@ struct Vertex {
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) tile: u32) -> Vertex {
-    let p = vertex_position(i, tile);
+    let p = vertex_position(i, tile, true);
     let g = vec2f(p.grid);
     return Vertex(frame.clip_from_view * vec4f(p.at, 1.0), p.at, g * 2.0 + 1.5,
         (g / 64.0 - 1.0) * tiles[tile].half, tile, p.height, p.morph);

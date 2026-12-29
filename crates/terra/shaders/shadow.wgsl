@@ -4,5 +4,5 @@ struct Cascade { index: vec4<u32> };
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) tile: u32) -> @builtin(position) vec4f {
-    return frame.shadow_clip[cascade.index.x] * vec4f(vertex_position(i, tile).at, 1.0);
+    return frame.shadow_clip[cascade.index.x] * vec4f(vertex_position(i, tile, false).at, 1.0);
 }
