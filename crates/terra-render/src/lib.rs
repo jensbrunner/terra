@@ -456,6 +456,10 @@ impl Renderer {
     }
 }
 
+/// Tiles built each frame while moving. More brings detail sooner in a fast descent; above this the
+/// slowest frames pass 11 ms at 4K.
+pub const TILES_PER_FRAME: usize = 6;
+
 pub fn read_buffer(gpu: &Gpu, buffer: &Buffer) -> Vec<f32> {
     buffer.map_async(MapMode::Read, .., |result| result.expect("map readback"));
     gpu.device

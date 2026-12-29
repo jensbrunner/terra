@@ -705,7 +705,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
             },
         };
         let started = Instant::now();
-        let missing = renderer.stream(gpu, &view.camera, clearance, 10);
+        let missing = renderer.stream(gpu, &view.camera, clearance, terra_render::TILES_PER_FRAME);
         renderer.render(gpu, &studio.view, size, &view);
         gpu.device
             .poll(PollType::wait_indefinitely())

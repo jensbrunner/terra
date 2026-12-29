@@ -420,9 +420,12 @@ impl App {
         };
         match self.travel.at {
             Journey::Landed { .. } => {
-                session
-                    .renderer
-                    .stream(&session.gpu, &view.camera, view.clearance, 10);
+                session.renderer.stream(
+                    &session.gpu,
+                    &view.camera,
+                    view.clearance,
+                    terra_render::TILES_PER_FRAME,
+                );
             }
             Journey::Arriving(_) => {
                 let left = session
