@@ -246,13 +246,16 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> R
     let begin = river_bins[bin];
     let end = river_bins[bin + 1u];
     if (begin == end) { return r; }
-    // Meanders: displace the lookup by the gradient of noise at three scales.
+    // Meanders: displace the lookup by the gradient of noise. Broad bends are shared by all
+    // rivers; each river adds loops about a dozen times its own width.
     var at = q;
-    for (var o = 2u; o <= 6u; o += 2u) {
+    var loops: array<vec3f, 7>;
+    for (var o = 1u; o < 8u; o++) {
         let wave = COARSEST * exp2(-f32(o));
         let g = octave(p, o, q, 1.0, 501).yzw;
-        // Along the ground only, and gentle enough not to fold.
-        at += (g - up * dot(g, up)) * wave * wave * 0.036;
+        // Along the ground only.
+        loops[o - 1u] = (g - up * dot(g, up)) * wave * wave;
+        if (o < 4u) { at += loops[o - 1u] * 0.036; }
     }
     // Every term is continuous in position, whichever river happens to be nearest.
     var cut = 0.0;
@@ -263,9 +266,14 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> R
         let a = (reach.a - patches[p].center.xyz) - patches[p].center_low.xyz;
         let run = reach.b - reach.a;
         let t = clamp(dot(at - a, run) / max(dot(run, run), 1.0), 0.0, 1.0);
-        let away = at - a - run * t;
-        let distance = length(away);
         let width = mix(reach.width.x, reach.width.y, t);
+        let scale = clamp(log2(COARSEST / (width * 13.0)), 2.0, 7.0);
+        let low = min(u32(scale), 6u);
+        // Steep country holds its rivers straight.
+        let swing = mix(0.20, 0.05, rugged);
+        let bent = at - a + mix(loops[low - 1u], loops[low], scale - f32(low)) * swing;
+        let away = bent - run * clamp(dot(bent, run) / max(dot(run, run), 1.0), 0.0, 1.0);
+        let distance = length(away);
         let level = mix(reach.level_a, reach.level_b, t);
         let bank = distance - width * 0.5;
         if (bank < r.bank) {
@@ -316,7 +324,9 @@ fn channel(h: f32, r: River, spacing: f32) -> vec2f {
     if (bank > 0.0) {
         let shore = r.water + min(bank * 0.10, 2.5);
         let g = mix(shore, max(h, shore * step(bank, reach * 0.5) + h * step(reach * 0.5, bank)), smoothstep(0.0, reach, bank));
-        return vec2f(g, -min(bank / 12.0, 1.0) - 0.001);
+        // Bars of sand and gravel, but only where a sample is small enough to show them.
+        let bar = min(2.0 + r.width * 0.12, 14.0);
+        return vec2f(g, -clamp(max(bank / bar, (spacing - 2.0) / 12.0), 0.001, 1.0));
     }
     let across = clamp(1.0 + bank / half, 0.0, 1.0);
     let depth = min(0.6 + half * 0.05, 14.0) * (1.0 - across * across) * shown;

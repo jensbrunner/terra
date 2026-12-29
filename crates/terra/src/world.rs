@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 /// Baked worlds kept on disk. Simulated ones are small and all stay.
 const KEPT: usize = 5;
 

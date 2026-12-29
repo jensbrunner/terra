@@ -29,6 +29,7 @@ const GRASS: u32 = 3u;
 const SAND: u32 = 4u;
 const SNOW: u32 = 5u;
 const CANOPY: u32 = 6u;
+const CANOPY_SHADE: f32 = 0.50;
 
 // One projection axis per pixel, chosen at random by facing; temporal accumulation blends them.
 struct Projection { uv: vec2f, dx: vec2f, dy: vec2f, u: vec3f, v: vec3f };
@@ -104,7 +105,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.
     let distance = length(in.at);
-    let canopy = c.wooded * smoothstep(2100.0, 3000.0, distance);
+    let canopy = c.wooded * smoothstep(1700.0, 3000.0, distance);
     let litter = c.wooded - canopy;
     // From further off the undergrowth closes over the soil.
     let under = mix(vec3f(0.055, 0.044, 0.026), c.leaves * 0.8, smoothstep(30.0, 250.0, distance) * 0.8);
@@ -116,7 +117,8 @@ fn fragment(in: Vertex) -> Gbuffer {
     var top = 0.0;
     let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
     let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0, canopy * 2.5);
-    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), vec3f(0.80, 0.84, 0.88), c.leaves);
+    // Crowns shade each other, so a wood seen from above is darker than its leaves.
+    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), vec3f(0.80, 0.84, 0.88), c.leaves * CANOPY_SHADE);
     var tint = 0.0;
     for (var m = 0u; m < 7u; m++) {
         if (weights[m] < 0.02) { continue; }
@@ -130,7 +132,7 @@ fn fragment(in: Vertex) -> Gbuffer {
         } else { s = fractal(j, m); }
         // Taller texels win the boundary, so stones poke through soil.
         let w = weights[m] * exp2((s.height - 0.5) * 5.0);
-        let contrast = select(select(1.5, 0.35, m == SNOW), 1.9, m == CANOPY);
+        let contrast = select(select(1.5, 0.35, m == SNOW), 2.7, m == CANOPY);
         albedo += colors[m] * max(1.0 + (s.tone - 0.5) * contrast, 0.12) * w;
         bump += s.bump * select(select(0.7, 0.25, m == SNOW || m == SAND || m == GRASS), 1.5, m == CANOPY) * w;
         total += w;
@@ -147,5 +149,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
     let shaded = normalize(n + bump - n * dot(bump, n));
     let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, crease), 0.02, 1.0);
-    return Gbuffer(vec4f(albedo, max(hollow * (1.0 - 0.5 * litter), 0.02)), vec4f(shaded, 0.9));
+    // Lit like the trees it stands for.
+    let leafy = select(0.9, 2.0, canopy > dither * 0.98 + 0.01 && snow < 0.5);
+    return Gbuffer(vec4f(albedo, max(hollow * (1.0 - 0.5 * litter), 0.02)), vec4f(shaded, leafy));
 }

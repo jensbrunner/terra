@@ -15,7 +15,7 @@ const SPRING: f32 = 160.0;
 /// Straight pieces per curve.
 const PIECES: usize = 3;
 /// How far the shader's meander warp can shift a lookup, metres.
-const MEANDER_M: f64 = 450.0;
+const MEANDER_M: f64 = 900.0;
 
 /// Mirror of `Reach` in `terrain.wgsl`.
 #[repr(C)]
@@ -44,7 +44,8 @@ pub struct Rivers {
 
 fn width_m(flow: f32) -> f32 {
     // About twice nature's proportions, so rivers still read from the air.
-    (1.1 * flow.sqrt()).clamp(8.0, 2600.0)
+    // Streams start as a trickle, not as a full channel.
+    (1.1 * flow.sqrt() * ((flow - SPRING) / (2.5 * SPRING)).clamp(0.0, 1.0)).clamp(1.5, 2600.0)
 }
 
 fn valley_m(flow: f32) -> f32 {
