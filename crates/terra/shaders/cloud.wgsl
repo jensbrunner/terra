@@ -5,8 +5,9 @@
 @group(0) @binding(15) var cloud_shape: texture_3d<f32>;
 
 const CLOUD_BASE: f32 = 1300.0;      // metres above the sea
-const CLOUD_TOP: f32 = 7200.0;
+const CLOUD_TOP: f32 = 9500.0;
 const CLOUD_THICK: f32 = 0.030;      // extinction per metre
+const BODY_SPREAD: f32 = 0.127;      // standard deviation of the noise that shapes clouds
 
 fn weather_at(d: vec3f) -> vec3f {
     let a = abs(d);
@@ -25,39 +26,64 @@ fn weather_at(d: vec3f) -> vec3f {
     return textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0).rgb;
 }
 
+// What the sky holds above one spot: how much of it is cloud, and how high that reaches, metres.
+struct Column { cover: f32, tall: f32 };
+
+fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
+    if (w.r <= 0.01) { return Column(0.0, 0.0); }
+    let p = frame.drift.xyz + at;
+    // Clumps tens of kilometres and a few kilometres wide. The same ones from orbit and from below.
+    let wide = textureSampleLevel(cloud_shape, repeat, p.yzx / 262144.0, log2(max(blur / 2048.0, 1.0))).r;
+    let clump = textureSampleLevel(cloud_shape, repeat, p.zxy / 32768.0, log2(max(blur / 256.0, 1.0))).r;
+    let a = smoothstep(0.30, 0.72, wide);
+    let b = smoothstep(0.28, 0.74, clump);
+    let cover = clamp(w.r * mix(0.70, 1.25, a) * mix(0.42, 1.62, b), 0.0, 1.0);
+    // Heaps pile up where cloud is dense; storms build towers.
+    let heap = mix(450.0, 2300.0, cover * b);
+    let tower = (CLOUD_TOP - CLOUD_BASE) * w.g * w.g * w.r * mix(0.35, 1.0, a * b);
+    return Column(cover, clamp(max(heap, tower), 450.0, CLOUD_TOP - CLOUD_BASE));
+}
+
 // Density 0..1 at a camera-relative point. `blur` is the size of a pixel there, metres.
-fn cloud_density(at: vec3f, altitude: f32, w: vec3f, blur: f32, fine: bool) -> f32 {
-    if (altitude < CLOUD_BASE || altitude > CLOUD_TOP) { return 0.0; }
-    if (w.r <= 0.01) { return 0.0; }
-    let tall = mix(700.0, CLOUD_TOP - CLOUD_BASE, w.g * w.g * w.r);
-    let rise = (altitude - CLOUD_BASE) / tall;
-    if (rise >= 1.0) { return 0.0; }
+// Detail finer than a pixel is averaged by the mip chain. What it would have cut out is replaced
+// by the share of the pixel it would have filled, so small clouds thin out but never vanish.
+fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) -> f32 {
+    let rise = (altitude - CLOUD_BASE) / max(c.tall, 1.0);
+    if (rise <= 0.0 || rise >= 1.0 || c.cover <= 0.0) { return 0.0; }
     // Flat bottoms, rounded tops.
     let profile = smoothstep(0.0, 0.10, rise) * (1.0 - smoothstep(0.25, 1.0, rise) * 0.85);
-    let cover = w.r * profile;
+    let cover = c.cover * profile;
     let p = frame.drift.xyz + at;
-    let slow = textureSampleLevel(cloud_shape, repeat, p.yzx / 32768.0, 0.0).r;
-    var body = textureSampleLevel(cloud_shape, repeat, p / 8192.0, 0.0).r * 0.65 + slow * 0.35;
-    body = mix(body, 0.52, smoothstep(100.0, 600.0, blur));
+    let lod = log2(max(blur / 64.0, 1.0));
+    let body = textureSampleLevel(cloud_shape, repeat, p / 8192.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
-    let level = smoothstep(0.22, 0.80, body);
-    var over = level - (1.0 - cover);
-    if (fine && over > 0.0 && blur < 200.0) {
+    var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
+    if (fine && over > 0.0 && blur < 260.0) {
         // Billows on top, wisps underneath, bitten out of the rim.
-        let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, 0.0).g;
-        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.30 * (1.0 - smoothstep(60.0, 200.0, blur));
+        let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, log2(max(blur / 8.0, 1.0))).g;
+        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.30 * (1.0 - smoothstep(60.0, 260.0, blur));
         if (blur < 30.0) {
             let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
             eat += (1.0 - curl) * 0.11 * (1.0 - smoothstep(8.0, 30.0, blur));
         }
         over -= eat * (1.0 - smoothstep(0.0, 0.45, over));
     }
-    var d = clamp(over / max(cover, 0.15) * 1.5, 0.0, 1.0);
-    // Seen from far off, broken cloud is a veil whose opacity equals its cover.
-    let share = clamp(smoothstep(0.10, 0.85, w.r) * mix(smoothstep(0.30, 0.66, slow) * 1.25 + 0.10, 0.95, smoothstep(700.0, 5000.0, blur)), 0.0, 0.97);
-    let veil = -log(1.0 - share) / (CLOUD_THICK * tall * 0.7) * profile;
-    d = mix(d, veil, smoothstep(120.0, 650.0, blur));
-    return d * (1.0 - smoothstep(0.85, 1.0, rise));
+    let d = clamp(over / max(cover, 0.15) * 1.5, 0.0, 1.0);
+    let far = smoothstep(1.0, 4.5, lod);
+    var share = 0.0;
+    if (far > 0.0) {
+        // The noise value a cloud needs here, against what is known of it and how much is not.
+        let need = 0.22 + 0.58 * (0.5 - sin(asin(clamp(2.0 * cover - 1.0, -1.0, 1.0)) / 3.0));
+        let lost = BODY_SPREAD * smoothstep(0.0, 6.0, lod);
+        share = clamp(0.5 + 0.5 * tanh(1.2 * (body - need) / lost), 0.0, 0.985);
+        share = -log(1.0 - share) / (CLOUD_THICK * max(c.tall * 0.55, 350.0));
+    }
+    return mix(d, min(share, 1.0), far) * (1.0 - smoothstep(0.85, 1.0, rise));
+}
+
+fn cloud_density(at: vec3f, altitude: f32, w: vec3f, blur: f32, fine: bool) -> f32 {
+    if (altitude < CLOUD_BASE || altitude > CLOUD_TOP) { return 0.0; }
+    return column_density(at, altitude, column_at(at, w, blur), blur, fine);
 }
 
 // Direct sunlight left after the clouds, at a camera-relative point.
@@ -67,12 +93,13 @@ fn cloud_shadow(at: vec3f, altitude: f32, up: vec3f) -> f32 {
     var last = CLOUD_BASE;
     let w = weather_at(normalize(up * RADIUS + frame.sun * max(2200.0 - altitude, 0.0) / mu));
     if (w.r <= 0.01) { return 1.0; }
+    let blur = max(40.0, length(at) * 1.4 / frame.focal);
     for (var i = 1; i <= 4; i++) {
         let next = CLOUD_BASE + (CLOUD_TOP - CLOUD_BASE) * pow(f32(i) / 4.0, 2.2);
         let h = mix(last, next, 0.45);
         if (h > altitude) {
             let q = at + frame.sun * (h - altitude) / mu;
-            depth += cloud_density(q, h, w, 40.0, false) * (next - last);
+            depth += cloud_density(q, h, w, blur, false) * (next - last);
         }
         last = next;
     }

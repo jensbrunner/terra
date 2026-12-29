@@ -26,6 +26,8 @@ pub enum Site {
     Forest,
     /// Dry, rugged land.
     Desert,
+    /// A sizeable river through wooded lowland.
+    River,
 }
 
 #[derive(Clone)]
@@ -59,6 +61,11 @@ const SHOTS: &[Row] = &[
     ("10-peak-ground", Site::Peak, [2600.0, -9600.0], 1.7, 300.0, 4.0, [24.0, -80.0]),
     ("11-shore-ground", Site::Coast, [0.0, 0.0], 1.7, 0.0, 0.0, [14.0, -60.0]),
     ("12-desert", Site::Desert, [0.0, 0.0], 300.0, 120.0, -6.0, [12.0, 70.0]),
+    ("13-clouds-high", Site::Forest, [0.0, -300e3], 400e3, 0.0, -35.0, [25.0, -60.0]),
+    ("14-river", Site::River, [0.0, -6000.0], 2600.0, 0.0, -20.0, [40.0, 120.0]),
+    ("15-rivers-high", Site::River, [0.0, -30e3], 22e3, 0.0, -35.0, [45.0, 100.0]),
+    ("16-surf", Site::Coast, [0.0, 0.0], 1.7, 60.0, -6.0, [30.0, 70.0]),
+    ("17-bay", Site::Coast, [0.0, 0.0], 90.0, 60.0, -14.0, [42.0, 40.0]),
 ];
 
 impl Shot {
@@ -91,6 +98,7 @@ impl Shot {
             "coast" => Site::Coast,
             "forest" => Site::Forest,
             "desert" => Site::Desert,
+            "river" => Site::River,
             other => panic!("unknown site {other}"),
         };
         let n: Vec<f64> = numbers
@@ -115,7 +123,7 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                 };
                 let i = at(0, 0);
                 let h = bake.height[i];
-                let [temperature, rain, _, relief] = bake.climate[i];
+                let [temperature, rain, drained, relief] = bake.climate[i];
                 let [trees, _, ice, _] = bake.ground[i];
                 let ring =
                     [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| bake.height[at(dx, dy)]);
@@ -128,6 +136,9 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                     }
                     Site::Forest if h > 80.0 && h < 900.0 => {
                         trees * 1500.0 + (high - low).min(700.0) + relief * 300.0
+                    }
+                    Site::River if h > 15.0 && h < 400.0 => {
+                        trees * 6.0 + drained.min(14.0) - relief * 12.0 - (high - low) * 0.01
                     }
                     Site::Desert if h > 100.0 => {
                         -rain * 2500.0 + (high - low).min(900.0) + temperature * 20.0

@@ -144,7 +144,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     }
     var a = air(ray, 0.0, distance * 0.001, 24, dither);
     // Thin the haze over the ground from space, as graded photographs do.
-    if (distance < 9e8) { a.light *= mix(1.0, 0.5, smoothstep(10.0, 250.0, altitude)); }
+    if (distance < 9e8) { a.light *= mix(1.0, 0.38, smoothstep(10.0, 250.0, altitude)); }
     color = color * a.through + a.light;
     if (distance > 9e8) {
         let c = dot(ray, frame.sun);

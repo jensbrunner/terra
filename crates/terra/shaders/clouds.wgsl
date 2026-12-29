@@ -52,13 +52,11 @@ fn fragment(in: Screen) -> Sheet {
     if (end > start && start >= 0.0) {
         var t = start;
         var careful = false;
-        for (var i = 0; i < 150 && through > 0.02; i++) {
-            let fine_step = min(max(0.07, (t - start) * 0.016 + t * blur_of * 0.0006), max(0.07, (end - start) / 30.0));
-            let pace = select(fine_step * 1.8, fine_step * mix(2.0, 1.0, through), careful);
+        for (var i = 0; i < 170 && through > 0.02; i++) {
+            let fine_step = max(clamp(t * blur_of * 0.0005, 0.06, 0.30), (t - start) * 0.012);
+            let pace = fine_step * select(1.5, mix(1.3, 0.6, through), careful);
             let here = t + pace * dither;
-            t += pace;
             if (here > end) { break; }
-            let dt = pace * 1000.0;
             let at = ray * here * 1000.0;
             let center = frame.up * (RADIUS + frame.altitude) + at;
             let up = normalize(center);
@@ -67,8 +65,16 @@ fn fragment(in: Screen) -> Sheet {
             let aside = here * here * (1.0 - mu * mu);
             let h = (altitude + here * mu + aside / (along + sqrt(along * along + aside))) * 1000.0;
             let blur = max(here * blur_of, fine_step * 60.0);
-            let w = weather_at(up);
-            let d = cloud_density(at, h, w, blur, true);
+            let column = column_at(at, weather_at(up), blur);
+            // Above the local cloud tops, fall most of the way down to them at once.
+            let spare = h - CLOUD_BASE - column.tall;
+            if (spare > 0.0) {
+                careful = false;
+                t += max(pace, clamp(spare * 0.0007 / max(-dot(up, ray), 0.06), 0.0, 12.0));
+                continue;
+            }
+            t += pace;
+            let d = column_density(at, h, column, blur, true);
             if (d <= 0.004) { careful = false; continue; }
             if (!careful) {
                 // Entered cloud on a long stride: go back and walk in.
@@ -79,11 +85,14 @@ fn fragment(in: Screen) -> Sheet {
             let sun_mu = dot(up, frame.sun);
             var toward = 0.0;
             var reach = 0.0;
+            // From afar, shade by the lumps that can be seen from afar.
+            let first = max(90.0, blur * 0.30);
             for (var k = 0; k < 4; k++) {
-                let stride = 90.0 * pow(2.3, f32(k));
+                let stride = first * pow(2.3, f32(k));
                 let s = reach + stride * 0.5;
                 reach += stride;
-                toward += cloud_density(at + frame.sun * s, h + s * sun_mu, w, blur, false) * stride;
+                let q = at + frame.sun * s;
+                toward += column_density(q, h + s * sun_mu, column_at(q, weather_at(up), blur), blur, false) * stride;
             }
             let tau = toward * CLOUD_THICK;
             // Three orders of scattering, each softer and reaching deeper.
@@ -91,7 +100,7 @@ fn fragment(in: Screen) -> Sheet {
             let sun = SUN_LIGHT * sun_through(h * 0.001, sun_mu) * lit * (1.0 - 0.55 * exp(-d * 9.0));
             let rise = clamp((h - CLOUD_BASE) / 2500.0, 0.0, 1.0);
             let sky = SUN_LIGHT * sky_irradiance(h * 0.001, sun_mu) / PI * mix(0.45, 1.0, rise);
-            let step = exp(-d * CLOUD_THICK * dt);
+            let step = exp(-d * CLOUD_THICK * pace * 1000.0);
             light += through * (1.0 - step) * (sun + sky);
             place += through * (1.0 - step) * here;
             mass += through * (1.0 - step);
@@ -107,9 +116,13 @@ fn fragment(in: Screen) -> Sheet {
         let w = weather_at(up).b;
         if (w > 0.01) {
             let p = frame.drift.xyz + ray * sheet * 1000.0;
-            let comb = textureSampleLevel(cloud_shape, repeat, p / vec3f(32768.0, 32768.0, 8192.0), 0.0).r;
-            let hair = textureSampleLevel(cloud_shape, repeat, p / vec3f(8192.0, 8192.0, 2048.0), 0.0).r;
-            let grain = mix(smoothstep(0.30, 0.85, comb * 0.6 + hair * 0.4), 0.4, smoothstep(2.0, 12.0, sheet * blur_of * 0.001));
+            let veil_lod = log2(max(sheet * blur_of / 32.0, 1.0));
+            let wide = textureSampleLevel(cloud_shape, repeat, p / vec3f(262144.0, 262144.0, 87381.33), veil_lod - 4.0).r;
+            let comb = textureSampleLevel(cloud_shape, repeat, p / vec3f(37449.14, 37449.14, 10922.67), veil_lod - 1.5).r;
+            let hair = textureSampleLevel(cloud_shape, repeat, p / vec3f(8192.0, 8192.0, 2048.0), veil_lod).r;
+            // Fibres sharpen as they come within sight; from afar only the broad sweep is left.
+            let near = 1.0 - smoothstep(0.0, 4.0, veil_lod);
+            let grain = smoothstep(0.30, 0.80, wide * 0.5 + mix(comb, comb * 0.6 + hair * 0.4, near) * 0.5);
             let slant = 1.0 / max(abs(dot(up, ray)), 0.12);
             let veil = exp(-w * grain * 0.55 * slant);
             let sun_mu = dot(up, frame.sun);

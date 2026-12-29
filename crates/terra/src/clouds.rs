@@ -8,7 +8,7 @@ const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 const WEATHER: u32 = 2048;
 const SHAPE: u32 = 128;
 /// Every cloud texture repeats within this distance, metres.
-pub const PERIOD_M: f64 = 32768.0;
+pub const PERIOD_M: f64 = 262_144.0;
 
 pub fn paint(
     gpu: &Gpu,
@@ -16,7 +16,7 @@ pub fn paint(
     height: &TextureView,
     linear: &Sampler,
 ) -> [TextureView; 2] {
-    let make = |label, size: [u32; 3], dimension| {
+    let make = |label, size: [u32; 3], dimension, levels| {
         gpu.device.create_texture(&TextureDescriptor {
             label: Some(label),
             size: Extent3d {
@@ -24,7 +24,7 @@ pub fn paint(
                 height: size[1],
                 depth_or_array_layers: size[2],
             },
-            mip_level_count: 1,
+            mip_level_count: levels,
             sample_count: 1,
             dimension,
             format: FORMAT,
@@ -32,14 +32,23 @@ pub fn paint(
             view_formats: &[],
         })
     };
-    let weather = make("weather", [WEATHER, WEATHER, 6], TextureDimension::D2).create_view(
+    let weather = make("weather", [WEATHER, WEATHER, 6], TextureDimension::D2, 1).create_view(
         &TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             ..Default::default()
         },
     );
-    let shape =
-        make("cloud shape", [SHAPE; 3], TextureDimension::D3).create_view(&Default::default());
+    let levels = SHAPE.ilog2() + 1;
+    let volume = make("cloud shape", [SHAPE; 3], TextureDimension::D3, levels);
+    let chain: Vec<_> = (0..levels)
+        .map(|k| {
+            volume.create_view(&TextureViewDescriptor {
+                base_mip_level: k,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
     let layout = gpu.layout(&[
         Slot::FloatArray,
         Slot::FloatArray,
@@ -55,7 +64,7 @@ pub fn paint(
             view(height),
             BindingResource::Sampler(linear),
             view(&weather),
-            view(&shape),
+            view(&chain[0]),
         ],
     );
     let module = gpu.module("weather");
@@ -70,6 +79,16 @@ pub fn paint(
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
     }
+    let step = gpu.layout(&[Slot::Volume, Slot::StoreVolume(FORMAT)]);
+    let shrink = gpu.compute(&module, "shrink", &[&gpu.layout(&[]), &step]);
+    for k in 1..chain.len() {
+        let group = gpu.bind(&step, &[view(&chain[k - 1]), view(&chain[k])]);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&shrink);
+        pass.set_bind_group(1, &group, &[]);
+        let groups = (SHAPE >> k).div_ceil(4);
+        pass.dispatch_workgroups(groups, groups, groups);
+    }
     gpu.queue.submit([encoder.finish()]);
-    [weather, shape]
+    [weather, volume.create_view(&Default::default())]
 }

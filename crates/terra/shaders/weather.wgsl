@@ -128,3 +128,16 @@ fn shape(@builtin(global_invocation_id) id: vec3<u32>) {
     let base = clamp(body * 0.85 + soft * 0.75 + 0.05, 0.0, 1.0);
     textureStore(shape_out, id, vec4f(base, fine, 0.0, 1.0));
 }
+
+// Each level of the noise volume averages the one above it.
+@group(1) @binding(0) var finer: texture_3d<f32>;
+@group(1) @binding(1) var coarser: texture_storage_3d<rgba8unorm, write>;
+
+@compute @workgroup_size(4, 4, 4)
+fn shrink(@builtin(global_invocation_id) id: vec3<u32>) {
+    var sum = vec4f(0.0);
+    for (var k = 0u; k < 8u; k++) {
+        sum += textureLoad(finer, id * 2u + vec3(k & 1u, (k >> 1u) & 1u, k >> 2u), 0);
+    }
+    textureStore(coarser, id, sum / 8.0);
+}
