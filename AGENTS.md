@@ -24,6 +24,7 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release -- film --seed 7 --ages 0,100,400 --from 60,10 --plates   # moving time
    cargo run --release -- --frames 3000 --pace 1 --toggle 1500   # the window itself: drift, slow down, land
    cargo run --release -p terra-core --example life -- 7 48 10000 2500   # does it stay healthy for ever?
+   cargo run --release -- ages --years 0,55000,82000,100000   # one place as an ice age passes
    cargo run --release -- walk                       # from trunk to trunk: does what is drawn block?
    cargo run --release -- sound                      # what it sounds like, as WAV files with levels
    cargo run --release -- flight --size 3840x2160 --scale 0.667   # motion and frame times

@@ -11,23 +11,28 @@ use terra_core::climate;
 use crate::bake::{direction_of, neighbor};
 
 /// Metres one cell of ice stands above the next where it only just moves, times the distance: the
-/// ice yields at about 0.6 bar.
-const YIELD: f32 = 6.8;
+/// ice yields at about 1 bar.
+const YIELD: f32 = 11.0;
 /// Rock worn away for every metre the ice slides over it.
-const WEAR: f32 = 6e-5;
+const WEAR: f32 = 1.6e-5;
 /// Share of the rubble that stays as till; meltwater takes the rest to the sea.
 const STAYS: f32 = 0.05;
 /// Ice this much thicker than the water is deep stays on the ground.
 const FLOATS: f32 = 1.12;
 /// Deepest sea floor a glacier can cross, metres.
 const SHELF: f32 = 500.0;
+/// Years in which the crust, freed of the rock worn off it, rises most of the way back. Marks of
+/// old ice ages fade while new ones are made, so ice never grinds a land flat.
+const RISES: f32 = 700e3;
 /// Metres of bed worn by ice that make a valley fully U-shaped.
-pub const SHAPED: f32 = 140.0;
+pub const SHAPED: f32 = 60.0;
 
 pub struct Glaciers {
     pub size: usize,
     /// Rock and rubble, metres above the sea of a mild age.
     pub bed: Vec<f32>,
+    /// Where the crust would hold the bed if nothing wore it.
+    rest: Vec<f32>,
     pub ice: Vec<f32>,
     /// Bed worn by ice so far, metres.
     pub worn: Vec<f32>,
@@ -59,6 +64,7 @@ impl Glaciers {
         let count = bed.len();
         Self {
             size,
+            rest: bed.clone(),
             ice: vec![0.0; count],
             worn: vec![0.0; count],
             till: vec![0.0; count],
@@ -141,7 +147,7 @@ impl Glaciers {
                 .total_cmp(&surface[*a as usize])
                 .then(a.cmp(b))
         });
-        // Where the ice of each cell goes, how thick it must be to go there, and its snow or melt.
+        // Where the ice of each cell goes, how far that is, and its snow or melt.
         let plan: Vec<(u32, f32, f32)> = order
             .par_iter()
             .map(|&i| {
@@ -157,24 +163,32 @@ impl Glaciers {
                     }
                 }
                 let gain = self.balance(i, surface[i], chill) * years;
-                if best.0 <= 0.0 {
-                    let brim = surface[best.1] - self.bed[i] + 30.0;
-                    return (best.1 as u32, brim.max(0.0), gain);
-                }
-                // Ice yields once thickness times slope is enough; thin on steep ground, a dome on flat.
-                let drop = self.bed[i] - surface[best.1];
-                let holds = YIELD * cell_m * best.2;
-                let thick = (-drop + (drop * drop + 4.0 * holds).sqrt()) * 0.5;
-                (best.1 as u32, thick, gain)
+                (best.1 as u32, best.2, gain)
             })
             .collect();
+        // From the margin up: how thick ice must be to move on. It yields once thickness times slope
+        // is enough, so it is thin on steep ground and rises to a dome on flat.
+        let mut level = surface.clone();
+        let mut limit = vec![0.0_f32; order.len()];
+        for (at, (&i, &(next, run, gain))) in order.iter().zip(&plan).enumerate().rev() {
+            let (i, next) = (i as usize, next as usize);
+            let thick = if surface[next] < surface[i] {
+                let drop = self.bed[i] - level[next];
+                (-drop + (drop * drop + 4.0 * YIELD * cell_m * run).sqrt()) * 0.5
+            } else {
+                // A hollow fills to its brim.
+                (surface[next] - self.bed[i] + 30.0).max(0.0)
+            };
+            limit[at] = thick;
+            level[i] = (self.bed[i] + thick.min(self.ice[i] + gain.max(0.0) + 300.0)).max(self.sea);
+        }
         // From the top down: what a cell cannot hold moves on, and carries its rubble along.
         let mut moving = vec![0.0_f32; count];
         let mut rubble = vec![0.0_f32; count];
         for (i, ice) in self.waiting.drain(..) {
             moving[i as usize] += ice;
         }
-        for (&i, &(next, holds, gain)) in order.iter().zip(&plan) {
+        for ((&i, &(next, _, gain)), &holds) in order.iter().zip(&plan).zip(&limit) {
             let (i, next) = (i as usize, next as usize);
             let supply = self.ice[i] + moving[i];
             let left = (supply + gain).max(0.0);
@@ -190,7 +204,12 @@ impl Glaciers {
             if leaves > 0.0 {
                 let speed = leaves * cell_m / (stays.max(20.0) * years);
                 let soft = 1.6 - 1.2 * self.hardness[i];
-                let wear = (WEAR * speed.min(500.0) * soft * years).min(60.0);
+                // In deep cold it is frozen to its bed and hardly slides.
+                let air = self.warmth[i]
+                    - climate::LAPSE * (self.bed[i] + stays - self.sea).max(0.0)
+                    - climate::chill_at(chill, self.slant[i]);
+                let slides = ((air + 26.0) / 14.0).clamp(0.05, 1.0);
+                let wear = (WEAR * speed.min(500.0) * slides * soft * years).min(20.0);
                 let mut floor = self.bed[i] - wear;
                 // The sea fills what lies below it only where it can get in.
                 if floor <= 0.0
@@ -229,6 +248,18 @@ impl Glaciers {
                 self.waiting.push((i as u32, leaves));
             }
         }
+        let share = years / RISES;
+        self.bed
+            .par_iter_mut()
+            .zip(&mut self.worn)
+            .zip(&mut self.till)
+            .zip(&self.rest)
+            .filter(|(((_, worn), till), _)| **worn > 0.0 || **till > 0.0)
+            .for_each(|(((bed, worn), till), rest)| {
+                *bed += (rest - *bed) * share;
+                *worn -= *worn * share;
+                *till -= *till * share;
+            });
         if let Some(usual) = self.usual {
             self.sea = (-(self.volume() - usual) * 0.9 / self.seas).clamp(-160.0, 40.0) as f32;
         }
@@ -289,5 +320,23 @@ mod tests {
         let higher = before.iter().zip(&world.bed).any(|(a, b)| b - a > 1.0);
         assert!(deeper && higher, "valleys are deeper, moraines stand");
         assert!(world.bed.iter().all(|h| h.is_finite()));
+    }
+
+    #[test]
+    fn a_hundred_ice_ages_do_not_grind_the_land_away() {
+        let (_, mut world) = world();
+        world.settle_sea();
+        let mean = |bed: &[f32]| {
+            let land: Vec<f32> = bed.iter().copied().filter(|h| *h > 0.0).collect();
+            (land.len(), land.iter().sum::<f32>() / land.len() as f32)
+        };
+        let (cells, height) = mean(&world.bed);
+        for k in 0..2000 {
+            let chill = crate::pace::chill(f64::from(k) / 20.0) as f32;
+            world.step(chill * 1.5, 5000.0, 40e3);
+        }
+        let (now, still) = mean(&world.bed);
+        assert!(now as f32 > cells as f32 * 0.97, "{cells} {now}");
+        assert!(still > height * 0.85, "{height} {still}");
     }
 }

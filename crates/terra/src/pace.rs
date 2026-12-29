@@ -35,7 +35,7 @@ pub fn deep(hand: f32) -> f64 {
 
 /// Whether continents move visibly, so that the globe must be drawn anew all the time.
 pub fn moves_land(hand: f32) -> bool {
-    rate(hand) > 5_000.0 * YEAR
+    rate(hand) > 50_000.0 * YEAR
 }
 
 /// How far the sun still crosses the sky: 1 up to a few hours a second, 0 once days would flicker.
@@ -62,7 +62,7 @@ pub fn year(season: f64) -> [f64; 2] {
 
 /// How far ice ages still come and go: 1 up to some thousand years a second, 0 once they would flicker.
 pub fn ice_ages(hand: f32) -> f64 {
-    let t = ((rate(hand) / (12_000.0 * YEAR)).ln() / 5.0_f64.ln()).clamp(0.0, 1.0);
+    let t = ((rate(hand) / (4_000.0 * YEAR)).ln() / 8.0_f64.ln()).clamp(0.0, 1.0);
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 

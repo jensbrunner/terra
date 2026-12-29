@@ -24,7 +24,7 @@ pub fn chill_at(chill: f32, slant: f32) -> f32 {
 /// equator, so ice needs a much lower mean there.
 pub fn snow_left(mean: f32, rain: f32, slant: f32) -> f32 {
     use std::f32::consts::PI;
-    let swing = 3.0 + 10.0 * slant.abs();
+    let swing = 4.0 + 11.0 * slant.abs();
     let x = (mean / swing).clamp(-1.0, 1.0);
     // The share of the year below freezing, and the degrees above it added up over the days.
     let frost = x.acos() / PI;
@@ -33,7 +33,7 @@ pub fn snow_left(mean: f32, rain: f32, slant: f32) -> f32 {
     } else {
         365.0 / PI * (mean * (-x).acos() + swing * (1.0 - x * x).sqrt()).max(0.0)
     };
-    rain * frost - 0.006 * thaw
+    rain * frost - 0.008 * thaw
 }
 
 pub struct Climate {

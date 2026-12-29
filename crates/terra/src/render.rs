@@ -663,7 +663,24 @@ impl Renderer {
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
+    /// Another land.
     pub fn settle_on(&mut self, gpu: &Gpu, world: Prepared) {
+        self.bind_world(gpu, &world);
+        self.planet = Planet::new(world.bake, TILE_LAYERS);
+        self.flora.uproot();
+        // Tiles of the old world still on their way must not land in the new one.
+        self.finished = mpsc::channel();
+        self.probed = mpsc::channel();
+        self.in_flight = 0;
+    }
+
+    /// The same land, some time later.
+    pub fn renew(&mut self, gpu: &Gpu, world: Prepared) {
+        self.bind_world(gpu, &world);
+        self.planet.renew(world.bake);
+    }
+
+    fn bind_world(&mut self, gpu: &Gpu, world: &Prepared) {
         let weather = clouds::weather(gpu, &world.maps[1], &self.shared.linear);
         self.scene = self.shared.scene(
             gpu,
@@ -674,13 +691,7 @@ impl Renderer {
         );
         self.patch_group = self
             .shared
-            .patches(gpu, &self.tile_groups[0], &world, &self.patches);
-        self.planet = Planet::new(world.bake, TILE_LAYERS);
-        self.flora.uproot();
-        // Tiles of the old world still on their way must not land in the new one.
-        self.finished = mpsc::channel();
-        self.probed = mpsc::channel();
-        self.in_flight = 0;
+            .patches(gpu, &self.tile_groups[0], world, &self.patches);
     }
 
     fn resize(&mut self, gpu: &Gpu, size: [u32; 2], output: [u32; 2]) {
@@ -842,7 +853,9 @@ impl Renderer {
         while let Ok(batch) = self.finished.1.try_recv() {
             self.in_flight -= batch.len();
             for (key, range) in batch {
-                self.planet.finish(key, range);
+                if self.planet.finish(key, range) {
+                    self.flora.replant(key);
+                }
             }
         }
         self.planet.select(camera.position, clearance);

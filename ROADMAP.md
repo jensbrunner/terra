@@ -143,13 +143,29 @@ Six planets lived 10,000 million years again: land 23 to 34 %, middle values of 
 4K flight, planet 31: median 8.99 ms · p95 10.51 · p99 11.84 · worst 16.93, over budget, on another
 landscape than before; the graphics card alone stays below 7.7 ms at the sampled frames.
 
-Next: glaciers as a physical process that changes the land, then the lowlands, which are too flat and
-even. After that: speed back under budget.
+**6 · Third part: ice (29 December 2026).** Glaciers are a process, not a colour (docs/design.md). Every
+landed world has been through an ice age, and more pass while time runs at a thousand years a second:
+ice comes down the valleys, joins, ponds lakes, and draws back from land it has changed. First lakes.
+- Measured on planets 31 and 7: sheets 1.5 to 2.7 km thick; at the margin they cover 47 % of the land in a
+  mild age, 75 % at the coldest and 54 % soon after. The sea falls 15 to 45 m (Earth: 120), because these
+  two keep much of their polar ice in mild ages. One ice age moves the ground by over 5 m on 4 to 12 % of
+  the land and by over 60 m on 1 to 2 %. A hundred in a row do not grind it away (test).
+- Tried and dropped: letting hollows take all the ice that flows in (towers of ice), thickness worked out
+  from the last step (domes never grew), and wear by speed alone (up to 2 km in one ice age).
+- Window at 1,000 years a second: 120 Hz, worst frame 11 ms while new maps come in. Carving takes about
+  7 s instead of 4. 4K flight: median 8.81 ms · p95 10.39 · p99 11.15 · worst 12.91, still over budget.
+
+Weak: new maps take 4 s, so at fast paces the land changes in visible steps; drawing 10 million pieces of
+river is most of that. Large lakes are drawn as wide rivers. Moraines are only broad mounds. Snow
+edges show a faint grid from orbit. Crust does not sink under ice. Fjords have not been looked at closely.
+
+Next: the lowlands, which are too flat and even.
+After that: speed back under budget.
 
 Still weak in moving time: where plates collide, terrain changes by fading.
 
 Still weak on the ground: small streams still run rather straight between their loops; low over the coast is the most expensive place and has little time to spare; dry
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
 field, so they cannot curl over; tree shapes repeat, only four; no
-ferns, flowers or fallen wood; no lakes yet; weather does not develop; plains covered in one
+ferns, flowers or fallen wood; weather does not develop; plains covered in one
 kind of wood look even from high up; entering a carved world costs one frame of about 30 ms.

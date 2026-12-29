@@ -38,7 +38,8 @@ life.rs             lives a little ahead of the watcher, and saves the planet on
    │ two neighbouring moments
 epoch.wgsl          any instant between them as 6 × 1024² maps (10 km), about 1 ms (film.rs)
    │        └────── globe.wgsl: the planet while time moves; plates.wgsl: plates laid over it
-bake.rs             when time stops: rain-fed rivers cut the same land. About 4 s, cached.
+bake.rs             when time stops: rain-fed rivers cut the same land. About 7 s with the ice, cached.
+ice.rs              glaciers over that land: the last ice age, and those that pass while one watches
 rivers.rs           the drainage network as smooth curves, binned per map cell
 massif.rs           one 49 km mountain landscape, eroded once and tileable
    │
@@ -64,6 +65,19 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   the carved world is the one that was being watched.
 - **Bake.** Land is pulled toward that target while an implicit stream-power solver cuts it toward
   each river's outlet, from coarse to fine. Rivers are weighted by simulated rainfall.
+- **Ice.** Glaciers use the grid and the downhill routing of the rivers. In each step snow falls and
+  melts by `climate::snow_left`, the rule the simulated ice sheets follow too; the thickness at which
+  ice yields is worked out from the margin inward; then ice moves from the top down, mass conserved. It
+  wears its bed by how fast it slides, hardly at all where it is frozen to it, and drops rubble where
+  it melts. Ice comes out of the sea, whose level follows. Then water runs over what is left: hollows
+  become lakes (rivers drawn wide and level), valleys below the sea become fjords, and rivers start at
+  the snouts. Below 10 km `terrain.wgsl` widens valleys by how much ice has worn them, and fills them
+  with today's ice from the floor up, so peaks stand out of it. Worn crust rises again over 700,000
+  years, so old marks fade and ice never grinds a land flat.
+- **Living land.** At a pace of ice ages the landed world grows older on threads of its own (`Ages` in
+  `app.rs`). Each new state brings new maps; tiles and plants are made again a few each frame.
+- **Seasons** (`season.wgsl`) are laid over the picture: snow, autumn, bare trees, sea ice. Planting
+  goes by the yearly mean alone.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
   channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
   a constant one gave eight-sided facets with dead-level crests. The

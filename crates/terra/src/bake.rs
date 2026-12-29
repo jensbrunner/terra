@@ -346,36 +346,107 @@ pub fn bake(land: &Fields) -> Bake {
             }
         }
     }
-    let cell_m = (PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2 / size as f64) as f32;
     let warmth: Vec<f32> = (0..height.len())
         .into_par_iter()
         .map(|i| {
             land.climate[i][0] - climate::LAPSE * (height[i].max(0.0) - land.height[i].max(0.0))
         })
         .collect();
-    let mut glaciers = Glaciers::new(
+    let glaciers = Glaciers::new(
         size,
         height,
         &warmth,
         channel(&land.climate, 1),
         channel(&land.ground, 3),
     );
+    let mut land = Country {
+        glaciers,
+        cover: [
+            channel(&land.climate, 3),
+            channel(&land.ground, 0),
+            channel(&land.ground, 1),
+        ],
+    };
     // The last ice age, from one mild spell to the next.
     const STEPS: u32 = 40;
     for k in 0..STEPS {
         let share = (f64::from(k) + 0.5) / f64::from(STEPS);
         let years = pace::ICE_AGE / f64::from(STEPS);
-        glaciers.step(pace::chill(share) as f32, years as f32, cell_m);
+        land.live(pace::chill(share) as f32, years as f32);
     }
-    glaciers.settle_sea();
-    finish(
-        &glaciers,
-        [
-            channel(&land.climate, 3),
-            channel(&land.ground, 0),
-            channel(&land.ground, 1),
-        ],
-    )
+    // Let what is left come to rest.
+    for _ in 0..4 {
+        land.live(0.0, 2500.0);
+    }
+    land.glaciers.settle_sea();
+    land.draw_up()
+}
+
+/// Land that goes on living while ice comes and goes.
+pub struct Country {
+    glaciers: Glaciers,
+    /// Relief, trees and grass, as in the maps.
+    cover: [Vec<f32>; 3],
+}
+
+impl Country {
+    /// Take up a carved world where it stands, in a mild age.
+    pub fn of(bake: &Bake) -> Self {
+        let stride = bake.size + 2 * GUTTER;
+        let inside = |at: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
+            (0..6 * bake.size * bake.size)
+                .into_par_iter()
+                .map(|i| {
+                    let (x, y, face) = (
+                        i % bake.size,
+                        i / bake.size % bake.size,
+                        i / (bake.size * bake.size),
+                    );
+                    at((face * stride + y + GUTTER) * stride + x + GUTTER)
+                })
+                .collect()
+        };
+        let mut glaciers = Glaciers::new(
+            bake.size,
+            inside(&|i| bake.height[i]),
+            &inside(&|i| bake.climate[i][0]),
+            inside(&|i| bake.climate[i][1]),
+            inside(&|i| bake.ground[i][3]),
+        );
+        glaciers.ice = inside(&|i| bake.ground[i][2]);
+        glaciers.worn = inside(&|i| bake.climate[i][2] * SHAPED);
+        glaciers.settle_sea();
+        Self {
+            glaciers,
+            cover: [
+                inside(&|i| bake.climate[i][3]),
+                inside(&|i| bake.ground[i][0]),
+                inside(&|i| bake.ground[i][1]),
+            ],
+        }
+    }
+
+    /// Let `years` pass, `chill` degrees colder than a mild age.
+    pub fn live(&mut self, chill: f32, years: f32) {
+        let across = PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2;
+        self.glaciers
+            .step(chill, years, (across / self.glaciers.size as f64) as f32);
+    }
+
+    /// Its maps as they are now.
+    pub fn draw_up(&self) -> Bake {
+        finish(&self.glaciers, self.cover.clone())
+    }
+
+    /// The ground without ice or water, metres above the sea of a mild age.
+    pub fn bed(&self) -> &[f32] {
+        &self.glaciers.bed
+    }
+
+    /// How far the sea stands above that of a mild age, metres.
+    pub fn sea(&self) -> f32 {
+        self.glaciers.sea
+    }
 }
 
 /// Let water run over the land as the ice has left it, and draw up its maps.

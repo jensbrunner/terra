@@ -7,12 +7,13 @@ use terra_core::cube;
 use wgpu::*;
 
 use crate::{
-    bake::{Bake, GUTTER},
+    bake::{Bake, Country, GUTTER},
     camera::Camera,
     ear::{Around, Ear},
     gpu::Gpu,
     image,
     life::Life,
+    pace,
     pilot::{EYE_M, Ground, Input, Pilot, Solid},
     render::{Prepared, Renderer, Show, View, read_buffer},
     sound::Scene,
@@ -330,6 +331,82 @@ pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, again: bool) {
     renderer.settle_on(gpu, Prepared::new(gpu, bake));
 }
 
+/// One place as an ice age comes and goes: photographs after each of `years`.
+pub fn ages(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &Path,
+    size: [u32; 2],
+    shot: &Shot,
+    years: &[f64],
+) {
+    let site = find(&renderer.planet.bake, shot.site);
+    let (east, north) = cube::tangent(site);
+    let offset = east * shot.offset[0] + north * shot.offset[1];
+    let direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
+    let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
+    let camera = Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch);
+    let mut country = Country::of(&renderer.planet.bake);
+    let mut now = 0.0_f64;
+    let first = country.bed().to_vec();
+    for &stop in years {
+        let started = Instant::now();
+        while now < stop - 1.0 {
+            let span = (stop - now).min(2000.0);
+            let chill = pace::chill((now + span * 0.5) / pace::ICE_AGE);
+            country.live(chill as f32, span as f32);
+            now += span;
+        }
+        let lived = started.elapsed();
+        renderer.renew(gpu, Prepared::new(gpu, country.draw_up()));
+        println!(
+            "{now:7.0} years: ice {:.1} s, maps {:.1} s, sea {:.0} m",
+            lived.as_secs_f64(),
+            (started.elapsed() - lived).as_secs_f64(),
+            country.sea()
+        );
+        let moved = |least: f32| {
+            let count = first
+                .iter()
+                .zip(country.bed())
+                .filter(|(a, b)| **a > 0.0 && (*a - *b).abs() > least)
+                .count();
+            count as f64 / first.iter().filter(|h| **h > 0.0).count() as f64 * 100.0
+        };
+        println!(
+            "        ground moved by over 5 m on {:.1} % of the land, 20 m on {:.1} %, 60 m on {:.1} %",
+            moved(5.0),
+            moved(20.0),
+            moved(60.0)
+        );
+        let view = View {
+            camera,
+            sun: sun_for(direction, shot.heading, shot.sun),
+            time: shot.time,
+            wind: shot.time,
+            delta: 1.0 / 60.0,
+            clearance: shot.clearance,
+            snap: true,
+            cut: true,
+            scale: 1.0,
+            show: Show {
+                cloud: 0.0,
+                year: [0.0, 0.0, pace::chill(now / pace::ICE_AGE) as f32],
+                ..Show::LAND
+            },
+        };
+        renderer.settle(gpu, &view.camera, shot.clearance);
+        photograph(
+            gpu,
+            renderer,
+            size,
+            &view,
+            48,
+            &out.join(format!("{now:07.0}.png")),
+        );
+    }
+}
+
 /// Which instants of a life to photograph, and from where.
 pub struct Reel {
     pub ages: Vec<f64>,
@@ -575,9 +652,9 @@ fn hear(gpu: &Gpu, renderer: &Renderer, view: &View) -> String {
 
 /// A spot just above the waterline that looks out on open water, and the heading of that water.
 fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
-    for i in 0..6000 {
+    for i in 0..12000 {
         let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
-        let r = 9000.0 * (f64::from(i) / 6000.0).sqrt();
+        let r = 18000.0 * (f64::from(i) / 12000.0).sqrt();
         let step = |d: DVec3, x: f64, y: f64| {
             let (east, north) = cube::tangent(d);
             (d + (east * x + north * y) / terra_core::PLANET_RADIUS_M).normalize()
@@ -604,7 +681,7 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
             }
         }
     }
-    println!("no beach within 9 km");
+    println!("no beach within 18 km");
     (foothold(gpu, renderer, from, true), 0.0)
 }
 

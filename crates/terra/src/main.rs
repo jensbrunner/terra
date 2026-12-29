@@ -34,6 +34,7 @@ terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
                       at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
 terra flight          orbit to ground, with frame times, to build/look/flight
+terra ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
 terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
 terra sound           what the planet sounds like in seven places, to build/look/sound
 terra panel           the interface, to build/look/panel.png
@@ -100,7 +101,7 @@ fn main() {
     let command = args.first().map_or("", String::as_str);
     if !matches!(
         command,
-        "shots" | "flight" | "walk" | "sound" | "panel" | "film" | "map"
+        "shots" | "ages" | "flight" | "walk" | "sound" | "panel" | "film" | "map"
     ) {
         app::run(app::Options {
             world: id,
@@ -197,6 +198,23 @@ fn main() {
             2000,
         )
         .expect("write map");
+        return;
+    }
+    if command == "ages" {
+        let years: Vec<f64> = value("--years")
+            .map_or("0,30000,60000,80000,100000", String::as_str)
+            .split(',')
+            .map(|n| n.parse().expect("--years expects years"))
+            .collect();
+        let at = value("--at").map_or("glacier,0,-22000,4000,0,-18,30,100", String::as_str);
+        shots::ages(
+            &gpu,
+            &mut renderer,
+            &out,
+            size,
+            &shots::Shot::free(at),
+            &years,
+        );
         return;
     }
     if command == "panel" {

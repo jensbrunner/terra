@@ -153,6 +153,8 @@ struct Slot {
     used: u64,
     /// Lowest and highest ground; `None` until the GPU reports back.
     range: Option<[f64; 2]>,
+    /// Which state of the land it shows.
+    edition: u32,
 }
 
 pub struct Leaf {
@@ -179,6 +181,7 @@ pub struct Planet {
     slots: HashMap<TileKey, Slot>,
     free: Vec<u32>,
     clock: u64,
+    edition: u32,
     pub leaves: Vec<Leaf>,
     pub stands: Vec<Stand>,
     wanted: Vec<(f64, TileKey)>,
@@ -191,10 +194,17 @@ impl Planet {
             slots: HashMap::new(),
             free: (0..layers).rev().collect(),
             clock: 0,
+            edition: 0,
             leaves: Vec::new(),
             stands: Vec::new(),
             wanted: Vec::new(),
         }
+    }
+
+    /// The same land, some time later. Tiles stay until their turn comes to be made again.
+    pub fn renew(&mut self, bake: Bake) {
+        self.bake = bake;
+        self.edition += 1;
     }
 
     /// Rebuild the leaf list for a camera; missing tiles land in the request queue.
@@ -228,11 +238,12 @@ impl Planet {
         })
     }
 
-    /// Record a generated tile's height range, which makes it drawable.
-    pub fn finish(&mut self, key: TileKey, range: [f64; 2]) {
-        if let Some(slot) = self.slots.get_mut(&key) {
-            slot.range = Some(range);
-        }
+    /// Record a generated tile's height range, which makes it drawable. Tells whether it was
+    /// drawn before, in an older state.
+    pub fn finish(&mut self, key: TileKey, range: [f64; 2]) -> bool {
+        self.slots
+            .get_mut(&key)
+            .is_some_and(|slot| slot.range.replace(range).is_some())
     }
 
     fn visit(&mut self, key: TileKey, camera: DVec3, clearance: f64, place: (usize, DVec2)) {
@@ -320,21 +331,42 @@ impl Planet {
                     layer,
                     used: self.clock,
                     range: None,
+                    edition: self.edition,
                 },
             );
-            jobs.push((
-                key,
-                Patch::new(
-                    key.face as usize,
-                    key.center(),
-                    key.half(),
-                    key.edge_m() / 256.0,
-                    layer,
-                    self.bake.size,
-                ),
-            ));
+            jobs.push((key, self.patch(key, layer)));
+        }
+        // Then what shows an older state of the land, the nearest and finest first.
+        let mut old: Vec<TileKey> = Vec::new();
+        if jobs.len() < budget {
+            old.extend(
+                self.slots
+                    .iter()
+                    .filter(|(_, s)| {
+                        s.used == self.clock && s.edition != self.edition && s.range.is_some()
+                    })
+                    .map(|(key, _)| *key),
+            );
+            old.sort_unstable_by_key(|key| (std::cmp::Reverse(key.level), key.face, key.y, key.x));
+        }
+        for key in old.into_iter().take(budget - jobs.len()) {
+            let slot = self.slots.get_mut(&key).expect("just listed");
+            slot.edition = self.edition;
+            let layer = slot.layer;
+            jobs.push((key, self.patch(key, layer)));
         }
         jobs
+    }
+
+    fn patch(&self, key: TileKey, layer: u32) -> Patch {
+        Patch::new(
+            key.face as usize,
+            key.center(),
+            key.half(),
+            key.edge_m() / 256.0,
+            layer,
+            self.bake.size,
+        )
     }
 
     fn evict(&mut self) -> Option<u32> {

@@ -4,7 +4,10 @@
 //! `plant.wgsl` fills once. Every frame `cull.wgsl` sorts the groves near the camera
 //! into indirect draws: meshes up close, captured views further out, and shadows.
 
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -96,6 +99,8 @@ pub struct Flora {
     blank: Vec<[u32; 5]>,
     slots: HashMap<(TileKey, u32), (usize, u64)>,
     free: Vec<usize>,
+    /// Tiles whose ground is no longer the one their plants stand on.
+    changed: HashSet<TileKey>,
     clock: u64,
     count: u32,
     near: Near,
@@ -292,6 +297,7 @@ impl Flora {
             blank,
             slots: HashMap::new(),
             free: (0..SLOTS).rev().collect(),
+            changed: HashSet::new(),
             clock: 0,
             count: 0,
             near,
@@ -311,10 +317,16 @@ impl Flora {
     /// Forget every plant, for new ground.
     pub fn uproot(&mut self) {
         self.slots.clear();
+        self.changed.clear();
         self.free = (0..SLOTS).rev().collect();
         self.count = 0;
         self.near.answers = mpsc::channel();
         self.near.asked = false;
+    }
+
+    /// The ground of a tile has changed: plant it again, in place.
+    pub fn replant(&mut self, key: TileKey) {
+        self.changed.insert(key);
     }
 
     /// Ask what stands around the camera; returns the newest answer, if one has come.
@@ -407,9 +419,24 @@ impl Flora {
         self.clock += 1;
         let mut jobs = Vec::new();
         let mut waiting = 0;
+        let mut later = HashSet::new();
         for stand in planet.stands.iter().take(MAX_GROVES) {
             if let Some(slot) = self.slots.get_mut(&(stand.key, stand.part)) {
                 slot.1 = self.clock;
+                if self.changed.contains(&stand.key) {
+                    if jobs.len() >= budget.min(MAX_GROVES) {
+                        later.insert(stand.key);
+                        waiting += 1;
+                        continue;
+                    }
+                    jobs.push(Job {
+                        tile: planet.tile(stand.key, stand.layer, camera),
+                        slot: slot.0 as u32,
+                        layer: stand.kind | stand.part << 4,
+                        x: stand.key.x,
+                        y: stand.key.y,
+                    });
+                }
                 continue;
             }
             if jobs.len() == budget.min(MAX_GROVES) {
@@ -429,6 +456,15 @@ impl Flora {
                 y: stand.key.y,
             });
         }
+        // What is out of sight by now will be planted anew when it comes back.
+        let gone = std::mem::replace(&mut self.changed, later);
+        self.slots.retain(|(key, _), slot| {
+            let keep = slot.1 == self.clock || !gone.contains(key);
+            if !keep {
+                self.free.push(slot.0);
+            }
+            keep
+        });
         if !jobs.is_empty() {
             gpu.queue
                 .write_buffer(&self.jobs, 0, bytemuck::cast_slice(&jobs));

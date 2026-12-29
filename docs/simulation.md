@@ -63,11 +63,13 @@ A step is a million years, so there is no weather, only what the planet settles 
   wet tropics.
 - **Rain** comes from air carried in from the sea by three belts of wind. It dries with distance
   and at each range; forest gives some of it back.
+- **Ice** lies where more snow falls in a year than melts (`snow_left`). The same rule moves the
+  glaciers of a landed world (`crates/terra/src/ice.rs`), where ice ages of 100,000 years pass.
 - **Plants** grow where it is warm and wet enough: forest, grassland, bare ground.
 
 ## Moments and saving (`record.rs`, `tape.rs`)
 
-A moment is 12 bytes a cell plus the turn and name of each terrane. `tape.rs` lets one description of
+A moment is 16 bytes a cell plus the turn and name of each terrane. `tape.rs` lets one description of
 the planet both write and read it, so the two cannot drift apart; a planet read back lives on exactly
 as it would have, which a test checks.
 
@@ -80,9 +82,9 @@ cargo run --release -p terra-core --example life -- 7 48 10000 1250 build/look/l
 lives planet 7 for 10,000 million years on a coarse grid, prints the lowest, middle and highest value of
 all that matters, and writes flat maps with plates below: ridges yellow, trenches blue, collisions
 red. Run several numbers at once. Lowest and highest of six planets over that time (29 December 2026),
-with today's Earth in brackets: land 23-35 % (29), largest continent 16-100 % of all (57), plates 6-18
-(15), 2.6-8.1 cm a year (5), mean 5-25 °C (15), ice 0.3-27 % (10), forest 14-61 % of land (31), desert
-6-71 % (33). At full size, planet 31: land 26-33 %, 7-29 °C, ice 0.4-23 %.
+with today's Earth in brackets: land 24-33 % (29), above 2 km 0.6-13 %, in the middle 3.1-3.6 % (3), largest
+continent 20-100 % of all (57), plates 6-19 (15), mean 5-28 °C (15), ice 0-25 %, in the middle 2-3 % (10). From
+before the glaciers, not measured again: 2.6-8.1 cm a year (5), forest 14-61 % of land (31), desert
+6-71 % (33).
 
-Known to be wrong: at full size the share of land above 2 km has a middle value of 8.5 % and peaks at 18 %
-(Earth 6), no rivers or lakes in the simulation itself, no asteroid impacts, no moon and no tides.
+Known to be wrong: mild ages have less ice than Earth has today, no rivers or lakes in the simulation itself, no asteroid impacts, no moon and no tides.

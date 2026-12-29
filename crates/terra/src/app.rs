@@ -18,6 +18,7 @@ use winit::{
 };
 
 use crate::{
+    bake::Country,
     ear::{Around, Ear},
     film,
     gpu::Gpu,
@@ -79,7 +80,7 @@ const VANTAGE: f64 = 11_000_000.0;
 
 /// Rivers being carved on another thread, so the world on screen can be landed on.
 struct Builder {
-    ready: mpsc::Receiver<std::io::Result<Prepared>>,
+    ready: mpsc::Receiver<std::io::Result<(Prepared, Country)>>,
 }
 
 impl Builder {
@@ -104,12 +105,77 @@ impl Builder {
                     Some(bake) => bake,
                     None => world::carve(&gpu, id, land)?,
                 };
-                Ok(Prepared::new(&gpu, bake))
+                let country = Country::of(&bake);
+                Ok((Prepared::new(&gpu, bake), country))
             });
             // Nobody listens once the window has closed.
             let _ = send.send(made);
         });
         Self { ready }
+    }
+}
+
+/// Years that pass over the land before its maps are drawn up again.
+const DUE: f64 = 400.0;
+
+/// The land one stands on, growing older on threads of its own.
+struct Ages {
+    ask: mpsc::Sender<Vec<[f64; 2]>>,
+    ready: mpsc::Receiver<Prepared>,
+    busy: bool,
+    /// Degrees of cold and years, not yet lived through.
+    owed: Vec<[f64; 2]>,
+}
+
+impl Ages {
+    fn start(gpu: &Gpu, mut country: Country) -> Self {
+        let (ask, asked) = mpsc::channel::<Vec<[f64; 2]>>();
+        let (send, ready) = mpsc::channel();
+        let gpu = gpu.clone();
+        std::thread::spawn(move || {
+            let cores = std::thread::available_parallelism().map_or(4, usize::from);
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads((cores / 2).max(1))
+                .build()
+                .expect("start threads for the ice");
+            // Ends when the land is left and nobody asks any more.
+            for spans in asked {
+                let world = pool.install(|| {
+                    for [chill, years] in spans {
+                        country.live(chill as f32, years as f32);
+                    }
+                    Prepared::new(&gpu, country.draw_up())
+                });
+                if send.send(world).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            ask,
+            ready,
+            busy: false,
+            owed: Vec::new(),
+        }
+    }
+
+    /// Note that time has passed, and return the land as it has become, if that is known.
+    fn pass(&mut self, chill: f64, years: f64) -> Option<Prepared> {
+        match self.owed.last_mut() {
+            Some(span) if span[1] < 2000.0 => {
+                span[0] = (span[0] * span[1] + chill * years) / (span[1] + years).max(1e-9);
+                span[1] += years;
+            }
+            _ => self.owed.push([chill, years]),
+        }
+        let world = self.ready.try_recv().ok();
+        if world.is_some() {
+            self.busy = false;
+        }
+        if !self.busy && self.owed.iter().map(|s| s[1]).sum::<f64>() > DUE {
+            self.busy = self.ask.send(std::mem::take(&mut self.owed)).is_ok();
+        }
+        world
     }
 }
 
@@ -156,12 +222,15 @@ struct App {
     /// Share of an ice age gone by, and the degrees it takes away.
     ice_age: f64,
     chill: f64,
+    /// Years the last frame took.
+    aged: f64,
     /// Seconds the wind has blown.
     wind: f64,
     /// How far the sky has turned while time rushed, radians.
     swirl: f64,
     state: State,
     builder: Option<Builder>,
+    ages: Option<Ages>,
     started: Instant,
     last: Instant,
     frame: u32,
@@ -208,10 +277,12 @@ pub fn run(options: Options) {
         year: [0.0; 2],
         ice_age: 0.0,
         chill: 0.0,
+        aged: 0.0,
         wind: 0.0,
         swirl: 0.0,
         state,
         builder: None,
+        ages: None,
         started: now,
         last: now,
         frame: 0,
@@ -356,6 +427,7 @@ impl App {
             *now += (goal * seasons - *now) * soon;
         }
         let ages = pace::ice_ages(hand);
+        self.aged = rate * ages * dt / pace::YEAR;
         self.ice_age =
             (self.ice_age + rate * ages * dt / pace::YEAR / pace::ICE_AGE).rem_euclid(1.0);
         let soon = 1.0 - (-2.0 * dt).exp();
@@ -440,8 +512,12 @@ impl App {
         }
         if let Some(builder) = &self.builder {
             let problem = match builder.ready.try_recv() {
-                Ok(Ok(world)) => {
+                Ok(Ok((world, country))) => {
                     session.renderer.settle_on(&session.gpu, world);
+                    self.ages = Some(Ages::start(&session.gpu, country));
+                    // It was carved in a mild age.
+                    self.ice_age = 0.0;
+                    self.chill = 0.0;
                     // Its weather belongs to this land.
                     self.swirl = 0.0;
                     self.stage = Stage::Arriving;
@@ -459,6 +535,14 @@ impl App {
                 self.stage = Stage::Lost;
                 self.builder = None;
             }
+        }
+        if self.stage == Stage::Film {
+            self.ages = None;
+        }
+        if let Some(ages) = &mut self.ages
+            && let Some(world) = ages.pass(self.chill, self.aged)
+        {
+            session.renderer.renew(&session.gpu, world);
         }
         self.state.carving = self.builder.is_some() || self.stage == Stage::Arriving;
     }
