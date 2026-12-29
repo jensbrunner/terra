@@ -40,7 +40,7 @@ tile.wgsl           256² samples per tile into texture arrays, plus height rang
    │                for the CPU quadtree (planet.rs)
 geometry.wgsl       tile grid that morphs continuously between levels
    │
-shadow → ground → clouds → light → expose → taa → post      (render.rs)
+cull → shadow → ground → clouds → light → expose → taa → post      (render.rs)
 ```
 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
@@ -48,7 +48,8 @@ shadow → ground → clouds → light → expose → taa → post      (render.
   converge) while an implicit stream-power solver cuts it toward each river's outlet, from
   coarse to fine. Rivers are weighted by simulated rainfall.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
-  channel slopes follow drained area and whose hillsides stop at the angle of rest. The
+  channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
+  a constant one gave eight-sided facets with dead-level crests. The
   shader lays turned copies around jittered points and keeps the lowest, so valleys stay
   open and the seams become divides. It only ever adds height to the baked valley floor.
 - **Rivers.** Each reach cuts, or raises, the land around it. The terms are combined with
@@ -58,6 +59,11 @@ shadow → ground → clouds → light → expose → taa → post      (render.
 - **Materials.** `materials.wgsl` paints seven tileable textures at startup. The ground
   shader mixes them by slope, temperature, rain, ice and drainage, and repeats each at
   4, 32 and 256 m so detail never runs out.
+- **Plants and stones.** Tiles of three fixed levels own groves of 4096 candidate spots.
+  `plant.wgsl` fills each once, on the drawn surface, using `cover.wgsl`, the same rules that
+  colour the ground, so a wood and its floor always agree. `cull.wgsl` sorts them every
+  frame into indirect draws: meshes to 240 m, then cards showing one of 64 captured views,
+  then only the ground's canopy colour past about 3 km. Models are grown in `plants.rs`.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
   height and its parent's, and slides between them with distance, so there are no seams or pops.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera

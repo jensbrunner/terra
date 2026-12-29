@@ -297,15 +297,22 @@ macro_rules! embed {
 
 const EMBEDDED: &[(&str, &str)] = embed![
     "atmosphere",
+    "capture",
+    "cards",
     "cloud",
     "clouds",
+    "cover",
+    "cull",
     "expose",
+    "flora",
+    "foliage",
     "geometry",
     "ground",
     "light",
     "luts",
     "materials",
     "noise",
+    "plant",
     "post",
     "probe",
     "scene",
@@ -378,6 +385,11 @@ pub fn instance() -> Instance {
 /// Shaders that compile on their own; the rest are includes.
 #[cfg(test)]
 pub const MODULES: &[&str] = &[
+    "capture",
+    "cards",
+    "cull",
+    "foliage",
+    "plant",
     "clouds",
     "expose",
     "ground",

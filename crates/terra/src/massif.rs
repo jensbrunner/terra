@@ -11,7 +11,7 @@ use rayon::prelude::*;
 /// Cells along one edge, and the edge of a cell in metres. Both match `terrain.wgsl`.
 pub const SIZE: usize = 1024;
 const CELL_M: f32 = 48.0;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// `[height m, log2 of drained cells]` per cell.
 pub type Massif = Vec<[f32; 2]>;
@@ -103,7 +103,10 @@ fn grow() -> Massif {
                 let wy = y + fbm(x, y, 5, 5, 72) * 0.10;
                 let trunk = noise(wx, wy, 3, 5).abs() / 3.0;
                 let lift = (1.0 + 1.5 * fbm(x, y, 5, 4, 31)).clamp(0.35, 1.9);
-                let hard = (0.80 + 0.75 * fbm(wx, wy, 14, 5, 47)).clamp(0.5, 1.15);
+                // Weak and strong rock down to a few hundred metres, or crests come out level.
+                let grain = 1.0 + 0.9 * fbm(wx, wy, 56, 4, 53);
+                let hard = (0.80 + 0.75 * fbm(wx, wy, 14, 5, 47)).clamp(0.5, 1.15)
+                    * grain.clamp(0.45, 1.6);
                 let start = trunk * 4000.0 + fbm(x, y, 12, 6, 13) * 300.0;
                 [trunk, lift, hard, start]
             })
@@ -185,7 +188,9 @@ fn grow() -> Massif {
                     h[i] = h[i].max(lowest + 0.01 * cell);
                 }
                 for (k, (_, _, run)) in AROUND.iter().enumerate() {
-                    h[i] = h[i].min(h[beside(n, i, k)] + talus * run);
+                    // Uneven by direction, so slopes do not turn into eight-sided facets.
+                    let uneven = 0.65 + 0.7 * hash(i as i32, k as i32, 17);
+                    h[i] = h[i].min(h[beside(n, i, k)] + talus * uneven * run);
                 }
             }
         }

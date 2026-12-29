@@ -20,7 +20,7 @@ fn measure() {
         }
     }
     let mean = exp2(sum / max(weight, 1.0));
-    let goal = clamp(0.19 / mean * pow(mean, 0.12), 0.02, 12.0);
+    let goal = clamp(0.18 / mean * pow(mean, 0.12), 0.02, 12.0);
     let old = exposure[0];
     let rate = select(1.0 - exp(-frame.delta * 2.5), 1.0, old == 0.0 || (frame.flags & 1u) != 0u);
     exposure[0] = exp2(mix(log2(max(old, 1e-3)), log2(goal), rate));

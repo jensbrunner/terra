@@ -1,0 +1,44 @@
+// What grows or lies where. The ground colours itself with this and the planter plants by it.
+
+struct Place {
+    height: f32, steep: f32, crease: f32, water: f32,
+    climate: vec4f, life: vec4f, base: f32,
+    broad: f32, patches: f32, small: f32,   // slow, medium and quick variation around zero
+};
+
+struct Cover {
+    temperature: f32, cold: f32, dry: f32, arid: f32,
+    rock: f32, scree: f32, growth: f32, wooded: f32, shore: f32, bank: f32, snow: f32,
+    stone: vec3f, earth: vec3f, turf: vec3f, leaves: vec3f,
+};
+
+fn cover_at(s: Place) -> Cover {
+    var c: Cover;
+    let wet = s.climate.y;
+    c.temperature = s.climate.x - 0.0062 * (s.height - max(s.base, 0.0));
+    let bare = s.steep + s.small * 0.10 + s.broad * 0.06 + s.crease * 0.02;
+    c.arid = 1.0 - smoothstep(0.2, 0.9, wet);
+    c.cold = smoothstep(4.0, -4.0, c.temperature + s.patches * 4.0);
+    c.rock = smoothstep(mix(mix(0.25, 0.16, c.arid), 0.13, c.cold), mix(mix(0.36, 0.28, c.arid), 0.24, c.cold), bare);
+    c.scree = smoothstep(0.12, 0.24, bare) * (1.0 - c.rock) * max(max(c.cold, c.arid * 0.6), 0.18);
+    c.growth = clamp((s.life.x + s.life.y) * 1.3 + s.patches * 0.5 - s.crease * 0.10, 0.0, 1.0)
+        * smoothstep(-6.0, 1.0, c.temperature) * (1.0 - c.scree);
+    c.shore = (1.0 - smoothstep(2.0, 6.0, s.height + s.small * 5.0)) * (1.0 - c.rock);
+    c.bank = smoothstep(-0.9, -0.1, s.water) * (1.0 - c.rock);
+    c.wooded = smoothstep(0.30, 0.55, s.life.x * 1.05 + s.patches * 1.1 - s.crease * 0.12 + s.small * 0.25)
+        * smoothstep(1.5, 5.5, c.temperature + s.small * 6.0) * (1.0 - smoothstep(0.24, 0.36, s.steep + s.small * 0.10))
+        * (1.0 - c.shore) * (1.0 - c.bank);
+    let firn = smoothstep(60.0, 300.0, s.life.z);
+    c.snow = clamp(max(smoothstep(-2.0, -6.0, c.temperature + s.patches * 5.0 + s.crease * 1.5), firn)
+        * (1.0 - smoothstep(0.20, 0.38, s.steep + s.small * 0.12)), 0.0, 1.0);
+
+    // Colours, linear.
+    let warm = smoothstep(0.35, 0.75, s.life.w + s.broad * 0.6);
+    c.stone = mix(vec3f(0.17, 0.165, 0.16), vec3f(0.29, 0.225, 0.165), warm);
+    c.dry = 1.0 - smoothstep(0.25, 1.1, wet + s.patches * 0.4);
+    c.earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.33, 0.215, 0.125), vec3f(0.42, 0.335, 0.215), warm), c.dry);
+    let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, c.temperature));
+    c.turf = mix(lush, vec3f(0.235, 0.185, 0.085), clamp(c.dry + s.patches * 0.5, 0.0, 1.0));
+    c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));
+    return c;
+}

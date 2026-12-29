@@ -5,6 +5,7 @@ mod bake;
 mod camera;
 mod clouds;
 mod cube;
+mod flora;
 mod gpu;
 mod image;
 mod massif;
@@ -12,6 +13,7 @@ mod materials;
 mod noise;
 mod pilot;
 mod planet;
+mod plants;
 mod render;
 mod rivers;
 #[cfg(test)]
@@ -100,7 +102,12 @@ fn main() {
         let (w, h) = s.split_once('x').expect("--size expects WIDTHxHEIGHT");
         [w.parse().expect("width"), h.parse().expect("height")]
     });
-    let out = PathBuf::from(value("--out").map_or("build/look/now", String::as_str));
+    let folder = if command == "flight" {
+        "build/look/flight"
+    } else {
+        "build/look/now"
+    };
+    let out = PathBuf::from(value("--out").map_or(folder, String::as_str));
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);

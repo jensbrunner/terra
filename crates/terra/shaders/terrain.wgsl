@@ -190,7 +190,7 @@ fn relief_at(p: u32, q: vec3f, spacing: f32) -> Relief {
     let level = clamp(i32(round(log2(spacing / 24.0))), 0, 9);
     let next = clamp(i32(round(log2(spacing / 24.0))) + 1, 0, 9);
     let up = patch_up(p);
-    // Soft minimum; heights stay below 2 km, so the weights never underflow.
+    // Soft minimum; heights stay below 3 km, so the weights never underflow.
     var r = Relief(0.0, 0.0, vec3f(0.0), 0.0);
     var sum = vec2f(0.0);
     var low = 1800.0;

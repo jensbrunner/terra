@@ -1,5 +1,6 @@
 //!include geometry
 //!include noise
+//!include cover
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -88,8 +89,6 @@ fn fragment(in: Vertex) -> Gbuffer {
     let climate = textureSampleLevel(bake_climate, linear, uv, t.face, 0.0);
     let life = textureSampleLevel(bake_ground, linear, uv, t.face, 0.0);
     let base = textureSampleLevel(bake_height, linear, uv, t.face, 0.0).x;
-    let temperature = climate.x - 0.0062 * (in.height - max(base, 0.0));
-    let wet = climate.y;
     let steep = 1.0 - dot(n, up);
 
     let p = t.origin + q + up * in.height;
@@ -100,43 +99,24 @@ fn fragment(in: Vertex) -> Gbuffer {
     let patches = sample_at(j, SNOW, 512.0).height - 0.5 + broad * 0.7;
     let small = sample_at(j, SOIL, 64.0).tone - 0.5;
 
-    // How much of each cover the place wants.
-    let bare = steep + small * 0.10 + broad * 0.06 + crease * 0.02;
-    let arid = 1.0 - smoothstep(0.2, 0.9, wet);
-    let cold = smoothstep(4.0, -4.0, temperature + patches * 4.0);
-    let rock = smoothstep(mix(mix(0.25, 0.16, arid), 0.13, cold), mix(mix(0.36, 0.28, arid), 0.24, cold), bare);
-    let scree = smoothstep(0.12, 0.24, bare) * (1.0 - rock) * max(max(cold, arid * 0.6), 0.18);
-    let growth = clamp((life.x + life.y) * 1.3 + patches * 0.5 - crease * 0.10, 0.0, 1.0)
-        * smoothstep(-6.0, 1.0, temperature) * (1.0 - scree);
-    let wooded = smoothstep(0.30, 0.55, life.x * 1.05 + patches * 1.1 - crease * 0.12 + small * 0.25)
-        * smoothstep(1.5, 5.5, temperature + small * 6.0) * (1.0 - smoothstep(0.24, 0.36, steep + small * 0.10));
+    let c = cover_at(Place(in.height, steep, crease, water, climate, life, base, broad, patches, small));
+    let rock = c.rock;
+    let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.
     let distance = length(in.at);
-    let canopy = wooded * smoothstep(120.0, 700.0, distance);
-    let litter = wooded - canopy;
-    let shore = (1.0 - smoothstep(2.0, 6.0, in.height + small * 5.0)) * (1.0 - rock);
-    let bank = smoothstep(-0.9, -0.1, water) * (1.0 - rock);
-    let firn = smoothstep(60.0, 300.0, life.z);
-    let snow = clamp(max(smoothstep(-2.0, -6.0, temperature + patches * 5.0 + crease * 1.5), firn)
-        * (1.0 - smoothstep(0.20, 0.38, steep + small * 0.12)), 0.0, 1.0);
-
-    // Colours, linear.
-    let warm = smoothstep(0.35, 0.75, life.w + broad * 0.6);
-    let stone = mix(vec3f(0.17, 0.165, 0.16), vec3f(0.29, 0.225, 0.165), warm);
-    let dry = 1.0 - smoothstep(0.25, 1.1, wet + patches * 0.4);
-    let earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.33, 0.215, 0.125), vec3f(0.42, 0.335, 0.215), warm), dry);
-    let floor_color = mix(earth, vec3f(0.055, 0.044, 0.026), litter * 0.8);
-    let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, temperature));
-    let turf = mix(lush, vec3f(0.235, 0.185, 0.085), clamp(dry + patches * 0.5, 0.0, 1.0));
-    let leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, temperature + patches * 8.0));
+    let canopy = c.wooded * smoothstep(2100.0, 3000.0, distance);
+    let litter = c.wooded - canopy;
+    // From further off the undergrowth closes over the soil.
+    let under = mix(vec3f(0.055, 0.044, 0.026), c.leaves * 0.8, smoothstep(30.0, 250.0, distance) * 0.8);
+    let floor_color = mix(c.earth, under, litter * 0.9);
 
     var albedo = vec3f(0.0);
     var bump = vec3f(0.0);
     var total = 0.0;
     var top = 0.0;
-    let grassy = (1.0 - 0.6 * litter) * growth * (1.0 - rock) * (1.0 - shore);
-    let weights = array<f32, 7>(rock, scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(shore, max(bank, dry * dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0, canopy * 2.5);
-    let colors = array<vec3f, 7>(stone, stone * 0.95, floor_color, turf, mix(vec3f(0.40, 0.33, 0.22), earth, 0.35 * dry), vec3f(0.80, 0.84, 0.88), leaves);
+    let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
+    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0, canopy * 2.5);
+    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), vec3f(0.80, 0.84, 0.88), c.leaves);
     var tint = 0.0;
     for (var m = 0u; m < 7u; m++) {
         if (weights[m] < 0.02) { continue; }
@@ -167,5 +147,5 @@ fn fragment(in: Vertex) -> Gbuffer {
     albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
     let shaded = normalize(n + bump - n * dot(bump, n));
     let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, crease), 0.02, 1.0);
-    return Gbuffer(vec4f(albedo, hollow), vec4f(shaded, 0.9));
+    return Gbuffer(vec4f(albedo, max(hollow * (1.0 - 0.5 * litter), 0.02)), vec4f(shaded, 0.9));
 }

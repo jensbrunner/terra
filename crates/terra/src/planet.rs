@@ -10,6 +10,7 @@ use terra_core::PLANET_RADIUS_M;
 use crate::{
     bake::{Bake, GUTTER},
     cube::{self, FACES},
+    flora::LAYERS,
 };
 
 pub const OCTAVES: usize = 18;
@@ -48,6 +49,11 @@ impl TileKey {
             (2.0 * f64::from(self.x) + 1.0) * h - 1.0,
             (2.0 * f64::from(self.y) + 1.0) * h - 1.0,
         )
+    }
+
+    /// Centre on the sea-level sphere, metres.
+    pub fn point(self) -> DVec3 {
+        cube::direction(self.face as usize, self.center()) * PLANET_RADIUS_M
     }
 
     fn edge_m(self) -> f64 {
@@ -158,12 +164,24 @@ pub struct Leaf {
     pub radius: f64,
 }
 
+/// A tile close enough to carry plants of one layer.
+pub struct Stand {
+    pub key: TileKey,
+    /// Metres from the camera.
+    pub gap: f64,
+    pub layer: u32,
+    pub kind: u32,
+    /// Which quarter of the tile, for layers dense enough to need four groves.
+    pub part: u32,
+}
+
 pub struct Planet {
     pub bake: Bake,
     slots: HashMap<TileKey, Slot>,
     free: Vec<u32>,
     clock: u64,
     pub leaves: Vec<Leaf>,
+    pub stands: Vec<Stand>,
     wanted: Vec<(f64, TileKey)>,
 }
 
@@ -175,6 +193,7 @@ impl Planet {
             free: (0..layers).rev().collect(),
             clock: 0,
             leaves: Vec::new(),
+            stands: Vec::new(),
             wanted: Vec::new(),
         }
     }
@@ -183,6 +202,7 @@ impl Planet {
     pub fn select(&mut self, camera: DVec3, clearance: f64) {
         self.clock += 1;
         self.leaves.clear();
+        self.stands.clear();
         self.wanted.clear();
         let place = cube::locate(camera);
         for face in 0..6 {
@@ -240,6 +260,20 @@ impl Planet {
         let horizon = |h: f64| (PLANET_RADIUS_M / (PLANET_RADIUS_M + h.max(0.0))).acos();
         let angle = nearest.dot(camera.normalize()).clamp(-1.0, 1.0).acos();
         let hidden = angle > horizon(altitude) + horizon(high) + 0.002;
+        if !hidden
+            && let Some(kind) = LAYERS
+                .iter()
+                .position(|(level, reach)| *level == key.level && gap < *reach)
+        {
+            let parts = if kind == 2 { 4 } else { 1 };
+            self.stands.extend((0..parts).map(|part| Stand {
+                key,
+                gap,
+                layer,
+                kind: kind as u32,
+                part,
+            }));
+        }
         if !hidden && key.level < MAX_LEVEL && distance < SPLIT * edge {
             let children = [0, 1, 2, 3].map(|k| key.child(k));
             let mut ready = true;
@@ -313,8 +347,7 @@ impl Planet {
         self.slots.remove(&key).map(|slot| slot.layer)
     }
 
-    pub fn tile(&self, leaf: &Leaf, camera: DVec3) -> Tile {
-        let key = leaf.key;
+    pub fn tile(&self, key: TileKey, layer: u32, camera: DVec3) -> Tile {
         let uv = key.center();
         let [n, u, v] = FACES[key.face as usize];
         let point = cube::direction(key.face as usize, uv) * PLANET_RADIUS_M;
@@ -329,7 +362,7 @@ impl Planet {
         let texel = (uv * 0.5 + 0.5) * self.bake.size as f64 + GUTTER as f64;
         Tile {
             center: (point - camera).as_vec3().to_array(),
-            layer: leaf.layer,
+            layer,
             normal: n.as_vec3().to_array(),
             half: (key.half() * FRAC_PI_4) as f32,
             u: u.as_vec3().to_array(),

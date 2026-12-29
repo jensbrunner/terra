@@ -120,6 +120,9 @@ pub fn sheet(
         cells.push((cw, ch, cell));
     }
     let (cw, ch) = (cells[0].0, cells[0].1);
+    if cells.iter().any(|c| (c.0, c.1) != (cw, ch)) {
+        return Err(io::Error::other("all images must have the same size"));
+    }
     let rows = cells.len().div_ceil(columns);
     let [w, h] = [cw * columns as u32, ch * rows as u32];
     let mut sheet = vec![0; (w * h * 4) as usize];

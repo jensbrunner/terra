@@ -106,7 +106,8 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let height = (length(center) - RADIUS) * 0.001;
         let sun_mu = dot(up, frame.sun);
         let sun = SUN_LIGHT * sun_through(height, sun_mu);
-        var shadow = sun_visibility(at, n, dither);
+        let leafy = packed.w > 1.5;
+        var shadow = sun_visibility(at, select(n, frame.sun, leafy), dither);
         var open = 1.0;
         if (sun_mu > -0.05) { open = cloud_shadow(at, height * 1000.0, up); }
         shadow *= open;
@@ -119,8 +120,14 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         } else {
             let facing = 0.5 + 0.5 * dot(n, up);
             let bounce = (sun * max(sun_mu, 0.0) + sky) * 0.15 * (1.0 - facing);
-            color = surface.rgb / PI * (sun * shadow * max(0.0, dot(n, frame.sun))
-                + (sky * facing + bounce) * surface.a);
+            // Light among leaves has been filtered by other leaves.
+            let around = select(sky, mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.5) * 1.5, leafy);
+            let facing_sun = dot(n, frame.sun);
+            // Leaves scatter light around the edge and glow when lit from behind.
+            let soft = max(0.0, (facing_sun + 0.35) / 1.35) * 0.85
+                + 0.22 * pow(max(dot(ray, frame.sun), 0.0), 3.0) * (0.4 + 0.6 * max(-facing_sun, 0.0));
+            color = surface.rgb / PI * (sun * shadow * select(max(0.0, facing_sun), soft, leafy)
+                + (around * facing + bounce) * surface.a);
         }
     }
 

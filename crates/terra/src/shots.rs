@@ -258,7 +258,7 @@ pub fn run(
         let offset = east * shot.offset[0] + north * shot.offset[1];
         let mut direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
         if shot.clearance < 3.0 {
-            direction = foothold(gpu, renderer, direction);
+            direction = foothold(gpu, renderer, direction, matches!(shot.site, Site::Coast));
         }
         let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
         let view = View {
@@ -295,7 +295,7 @@ pub fn run(
 }
 
 /// The gentlest dry ground within a kilometre and a half.
-pub fn foothold(gpu: &Gpu, renderer: &Renderer, direction: DVec3) -> DVec3 {
+pub fn foothold(gpu: &Gpu, renderer: &Renderer, direction: DVec3, shore: bool) -> DVec3 {
     const STEP: f64 = 12.0;
     let (east, north) = cube::tangent(direction);
     let at = |x: f64, y: f64| {
@@ -314,7 +314,13 @@ pub fn foothold(gpu: &Gpu, renderer: &Renderer, direction: DVec3) -> DVec3 {
                 continue;
             }
             let slope = (h[1] - h[0]).hypot(h[2] - h[0]) / STEP;
-            let score = slope.max(0.12) + r * 1e-5;
+            let score = slope.max(0.12)
+                + r * 1e-5
+                + if shore {
+                    (h[0] - 2.0).abs() * 0.05
+                } else {
+                    0.0
+                };
             if score < best.0 {
                 best = (score, at(x, y));
             }

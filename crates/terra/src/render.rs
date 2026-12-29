@@ -12,6 +12,7 @@ use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
     clouds, cube,
+    flora::Flora,
     gpu::{Gpu, Raster, Slot},
     massif, materials,
     pilot::Ground,
@@ -139,6 +140,7 @@ pub struct Renderer {
     probed: (mpsc::Sender<Ground>, mpsc::Receiver<Ground>),
     probe_out: Buffer,
     scene: BindGroup,
+    flora: Flora,
     shadow_map: TextureView,
     cascades: Vec<(TextureView, BindGroup)>,
     patch_group: BindGroup,
@@ -381,6 +383,7 @@ impl Renderer {
                 view(&shape),
             ],
         );
+        let flora = Flora::new(gpu, &layouts.scene, &scene, &[ALBEDO, HDR]);
         let shadows = gpu.texture(
             "shadow map",
             [SHADOW_SIZE, SHADOW_SIZE, CASCADES as u32],
@@ -484,6 +487,7 @@ impl Renderer {
             probed: mpsc::channel(),
             probe_out,
             scene,
+            flora,
             shadow_map,
             cascades,
             patch_group,
@@ -498,6 +502,7 @@ impl Renderer {
 
     pub fn reload_shaders(&mut self, gpu: &Gpu) {
         self.pipelines = Pipelines::new(gpu, &self.layouts, &self.tile_groups, self.output);
+        self.flora.reload(gpu, &self.layouts.scene, &[ALBEDO, HDR]);
     }
 
     fn resize(&mut self, gpu: &Gpu, size: [u32; 2], output: [u32; 2]) {
@@ -642,6 +647,12 @@ impl Renderer {
             }
         }
         self.planet.select(camera.position, clearance);
+        // Trees before grass, near before far, so a fast flight still has its forests.
+        self.planet.stands.sort_by(|a, b| {
+            (a.kind, a.gap)
+                .partial_cmp(&(b.kind, b.gap))
+                .expect("finite distances")
+        });
         let jobs = self.planet.generate(budget);
         self.stats.generated = jobs.len();
         self.in_flight += jobs.len();
@@ -681,7 +692,10 @@ impl Renderer {
                 let _ = send.send(keys.into_iter().zip(ranges).collect());
             });
         }
-        self.in_flight
+        let waiting = self
+            .flora
+            .grow(gpu, &self.scene, &self.planet, camera.position, budget * 3);
+        self.in_flight + waiting
     }
 
     /// Generate everything a still camera needs.
@@ -798,7 +812,7 @@ impl Renderer {
         let leaves = &self.planet.leaves[..self.planet.leaves.len().min(MAX_TILES as usize)];
         let tiles: Vec<_> = leaves
             .iter()
-            .map(|leaf| self.planet.tile(leaf, camera.position))
+            .map(|leaf| self.planet.tile(leaf.key, leaf.layer, camera.position))
             .collect();
         gpu.queue
             .write_buffer(&self.tiles, 0, bytemuck::cast_slice(&tiles));
@@ -812,6 +826,14 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("targets exist after resize");
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.timer.begin();
+        self.flora.cull(
+            gpu,
+            &self.scene,
+            &self.planet,
+            camera.position,
+            &mut encoder,
+            self.timer.compute("cull"),
+        );
         if shadowed && view.sun.dot(up) > -0.1 {
             for (c, (layer, group)) in self.cascades.iter().enumerate() {
                 let casters = runs(leaves, |center, radius| {
@@ -829,6 +851,7 @@ impl Renderer {
                 pass.set_bind_group(0, &self.scene, &[]);
                 pass.set_bind_group(1, group, &[]);
                 self.draw_tiles(&mut pass, &casters, c > 0);
+                self.flora.draw_shadow(&mut pass, c as u32);
             }
         }
         {
@@ -849,6 +872,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.ground);
             pass.set_bind_group(0, &self.scene, &[]);
             self.draw_tiles(&mut pass, &seen, false);
+            self.flora.draw(&mut pass);
         }
         {
             let clear = Operations {
