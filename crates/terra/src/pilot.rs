@@ -11,6 +11,8 @@ use terra_render::{
 pub const EYE_M: f64 = 1.7;
 /// Highest distance from the ground, metres.
 const CEILING_M: f64 = 40_000_000.0;
+/// Between these distances from the ground, metres, lifting changes into circling the globe.
+const CIRCLING_M: [f64; 2] = [1_000_000.0, 2_500_000.0];
 /// Looking up this far while moving forward lifts off, radians.
 const TAKE_OFF: f64 = 0.35;
 
@@ -18,6 +20,9 @@ const TAKE_OFF: f64 = 0.35;
 pub struct Input {
     /// Right, up, forward in `[-1, 1]`.
     pub thrust: DVec3,
+    /// Up in `[-1, 1]` as well, but high over the globe, where forward already leads down to it, along
+    /// the screen: the globe turns under the watcher.
+    pub lift: f64,
     pub fast: bool,
     pub slow: bool,
     /// Accumulated look, radians: right, up.
@@ -93,13 +98,22 @@ impl Pilot {
         (4.0 + (clearance - EYE_M).max(0.0) * 0.8).min(6_000_000.0) * self.throttle
     }
 
-    pub fn update(&mut self, input: Input, ground: Ground, solids: &[Solid], dt: f64) {
+    /// How far one circles the globe instead of rising from it: only from high up and looking down at it.
+    fn circling(&self, clearance: f64) -> f64 {
+        let [from, to] = CIRCLING_M;
+        let high = ((clearance - from) / (to - from)).clamp(0.0, 1.0);
+        high * ((-self.pitch.sin() - 0.4) / 0.3).clamp(0.0, 1.0)
+    }
+
+    pub fn update(&mut self, mut input: Input, ground: Ground, solids: &[Solid], dt: f64) {
         let up = self.position.normalize();
         self.heading = DQuat::from_axis_angle(up, -input.look[0]) * self.heading;
         let limit = 89.5_f64.to_radians();
         self.pitch = (self.pitch + input.look[1]).clamp(-limit, limit);
 
         let clearance = self.clearance(ground);
+        let circling = self.circling(clearance);
+        input.thrust.y = (input.thrust.y + input.lift * (1.0 - circling)).clamp(-1.0, 1.0);
         let camera = self.camera();
         let right = camera.forward.cross(camera.up);
         // Near the ground "forward" means along it, so looking down does not dig in.
@@ -123,7 +137,10 @@ impl Pilot {
             // However slow the cruise was set, leaving the ground takes a moment, not minutes.
             speed = speed.max(6.0);
         }
-        let wish = (right * input.thrust.x + up * sink + forward * input.thrust.z)
+        let wish = (right * input.thrust.x
+            + up * sink
+            + forward * input.thrust.z
+            + self.heading * (input.lift * circling))
             .clamp_length_max(1.0)
             * speed;
         // Quick to start, quicker to stop.
@@ -162,6 +179,8 @@ impl Pilot {
             altitude = floor + EYE_M + (height - EYE_M) * (-7.0 * dt).exp();
         }
         self.position = direction * (PLANET_RADIUS_M + altitude.min(CEILING_M));
+        // What went along the ground still does, or circling the globe would lead away from it.
+        self.velocity = DQuat::from_rotation_arc(up, direction) * self.velocity;
         self.heading = (self.heading - direction * self.heading.dot(direction)).normalize();
     }
 }
@@ -198,6 +217,30 @@ mod tests {
         assert!((pilot.clearance(FLAT) - EYE_M).abs() < 0.01);
         fly(&mut pilot, DVec3::Y, 30.0, 60.0);
         assert!(pilot.clearance(FLAT) > 1_000_000.0);
+    }
+
+    #[test]
+    fn lifting_turns_the_globe_from_orbit_and_rises_below() {
+        let lift = |altitude: f64, pitch: f64, lift: f64| {
+            let mut pilot = Pilot::new(DVec3::X, altitude, 0.0, pitch);
+            for _ in 0..60 {
+                let input = Input {
+                    lift,
+                    ..Default::default()
+                };
+                pilot.update(input, FLAT, &[], 1.0 / 60.0);
+            }
+            (pilot.position.normalize().z, pilot.altitude() / altitude)
+        };
+        for way in [1.0, -1.0] {
+            // North is up on the screen.
+            let (north, height) = lift(11_000_000.0, -89.0, way);
+            assert!(north * way > 0.2 && (height - 1.0).abs() < 1e-6);
+            let (north, height) = lift(100_000.0, -89.0, way);
+            assert!(north.abs() < 1e-6 && (height - 1.0) * way > 0.2);
+        }
+        // Looking past the globe, forward does not lead to it.
+        assert!(lift(11_000_000.0, 0.0, 1.0).1 > 1.2);
     }
 
     #[test]

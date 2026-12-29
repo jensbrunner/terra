@@ -409,9 +409,10 @@ impl App {
         let input = Input {
             thrust: DVec3::new(
                 self.held(KeyCode::KeyD) - self.held(KeyCode::KeyA),
-                self.held(KeyCode::KeyE).max(self.held(KeyCode::Space)) - self.held(KeyCode::KeyQ),
+                self.held(KeyCode::Space),
                 self.held(KeyCode::KeyW) - self.held(KeyCode::KeyS),
             ),
+            lift: self.held(KeyCode::KeyE) - self.held(KeyCode::KeyQ),
             fast: self.keys.contains(&KeyCode::ShiftLeft),
             slow: self.keys.contains(&KeyCode::ControlLeft),
             look: std::mem::take(&mut self.look),
@@ -427,7 +428,7 @@ impl App {
             session.ground = ground;
             self.ear.hear(soundings);
         }
-        if input.thrust != DVec3::ZERO {
+        if input.thrust != DVec3::ZERO || input.lift != 0.0 {
             self.state.hint = (self.state.hint - dt as f32 * 0.5).max(0.0);
         }
         if let Some(solids) = session.renderer.solids(&session.gpu, self.pilot.position) {

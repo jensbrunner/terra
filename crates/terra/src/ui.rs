@@ -352,7 +352,7 @@ fn compose(context: &egui::Context, state: &mut State) {
         text(
             screen.center_bottom() - vec2(0.0, STRIP + 44.0),
             Align2::CENTER_BOTTOM,
-            "Click to look around   ·   W A S D to move   ·   Q down, E up   ·   P for real time and back   ·   M shows plates   ·   Tab for more",
+            "Click to look around   ·   W A S D, Q and E to move   ·   P for real time and back   ·   M shows plates   ·   Tab for more",
             16.0,
             state.hint,
         );

@@ -18,6 +18,7 @@ from there next time.
 | Look | Click to capture the mouse, click again to release |
 | Fly or walk | W A S D |
 | Rise, descend | E or Space, Q |
+| From orbit: turn the planet, come closer or go away | A, D, E, Q; W, S |
 | Faster, slower | Shift, Ctrl; scroll changes cruising speed |
 | Move the sun | [ and ] |
 | Speed of time | The slider, or , and . |
@@ -27,7 +28,7 @@ from there next time.
 | Time of day, another planet | Tab |
 | Photo, fullscreen, quit | F12, F11, Esc |
 
-Speed follows height, so hold Q to land from anywhere. Near the ground you settle to
+Speed follows height, so hold W to come down from orbit, looking at the planet, and Q to land from there. Near the ground you settle to
 walking height. To lift off, hold E or Space, or look up and move forward. Continents only move while
 you are high up: flying down slows time to real time, and speeding it up lifts you into orbit.
 
