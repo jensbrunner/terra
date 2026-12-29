@@ -263,8 +263,14 @@ impl Flora {
         targets: &[TextureFormat; 2],
     ) {
         self.pipelines = Pipelines::new(gpu, scene_layout, &self.layouts, targets);
+        self.uproot();
+    }
+
+    /// Forget every plant, for new ground.
+    pub fn uproot(&mut self) {
         self.slots.clear();
         self.free = (0..SLOTS).rev().collect();
+        self.count = 0;
     }
 
     /// Plant up to `budget` new groves near the camera; returns how many still wait.

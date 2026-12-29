@@ -11,7 +11,7 @@ Three paths were compared after running it on Windows (RTX 5070, 4K).
 | Landscape and renderer | improve | replace | replace |
 | Main problem | CPU tiles took 5–30 s to settle a view; every feature fought the engine's scene model | must rebuild streaming, sky and controls | throws away the best part |
 
-**Chosen: rebuild everything above `terra-core`.** The simulation was fast (2.4 million
+**Chosen: rebuild everything above `terra-core`.** (The core was replaced later the same day, see below.) The simulation was fast (2.4 million
 years a second), tested, and already produced plates, climate and drainage worth
 looking at. The renderer was the opposite: flat colour from orbit, blurred hills and
 low-poly trees close up, after a long wait.
@@ -24,13 +24,21 @@ Why no engine: planet-scale precision, on-demand geometry, one sky from orbit to
 and headless capture are the whole project, and a general engine helps with none of them.
 `wgpu` and `winit` are enough. The release build takes seconds, which keeps the loop short.
 
+Then the goal became to watch a planet evolve, and the old core could not do that: it needed
+minutes for 200 million years, had no beginning and slowly lost its continents. It was replaced
+by one more than ten times faster that covers a whole life. Its bit-exact parity with an older version went too:
+nobody looking at the planet could tell.
+
 ## Pipeline
 
 ```
-terra-core          24,500 cells: plates, crust, climate, ice, rivers
-   │ snapshot
-bake.rs             6 × 1024² cube-sphere maps (~10 km): ranges along plate boundaries,
-   │                rain-fed rivers cutting valleys. 10–15 s once, cached on disk.
+terra-core          a planet's life: plates, crust, climate, ice, plants (simulation.md)
+   │ moments, one every 4 million years
+chronicle.rs        records them ahead of playback and on disk
+   │ two neighbouring moments
+epoch.wgsl          any instant between them as 6 × 1024² maps (10 km), about 1 ms (film.rs)
+   │        └────── globe.wgsl: the planet while time moves; plates.wgsl: plates laid over it
+bake.rs             when time stops: rain-fed rivers cut the same land. About 4 s, cached.
 rivers.rs           the drainage network as smooth curves, binned per map cell
 massif.rs           one 49 km mountain landscape, eroded once and tileable
    │
@@ -44,9 +52,18 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
 ```
 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
-- **Bake.** Land is pulled toward an uplift target (simulated bed plus ranges where plates
-  converge) while an implicit stream-power solver cuts it toward each river's outlet, from
-  coarse to fine. Rivers are weighted by simulated rainfall.
+- **Moving time.** Fading between two moments makes continents dissolve and reappear. Instead each
+  texel asks which terranes lie around it, turns back to where that rock was at both moments, and
+  blends what it finds there. So continents slide, at any speed and in both directions. The finer
+  landscape is noise in the rock's own frame (`home.wgsl`, painted once), and moves along.
+- **The globe while time moves** is one sphere shaded from those maps into the same buffers as
+  the ground, so light, sea and air are shared. Making the tiles again every frame would cost far
+  more and show nothing extra from that high. Clouds are thinned to a veil: weather has no meaning
+  at twenty million years a second, and it hid the continents.
+- **One definition of the land.** The bake reads its uplift target back from the maps on screen, so
+  the carved world is the one that was being watched.
+- **Bake.** Land is pulled toward that target while an implicit stream-power solver cuts it toward
+  each river's outlet, from coarse to fine. Rivers are weighted by simulated rainfall.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
   channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
   a constant one gave eight-sided facets with dead-level crests. The
@@ -92,7 +109,11 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   shows the 256 steps of texture filtering as blocks.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
-- **Changing worlds.** `app.rs` builds a second `Renderer` on its own thread, from simulation
-  to settled tiles, and swaps it in behind a short fade. `ui.rs` draws the interface with egui.
+- **Stopping and landing.** `app.rs` has three stages: the film; the film while tiles of the
+  carved world arrive behind it; the carved world. Rivers are carved on half the processor. One
+  renderer lives all along and only its maps are exchanged, so nothing fades to black. Below
+  280 km the film is too coarse, so descent waits there until the ground is ready.
+- **Ages in the picture.** `frame.era` carries the age: lava and its cracks, steam, a sea green with
+  iron and an orange haze before there was oxygen, then red rock, then plants.
 - **Walking.** The GPU evaluates the ground under the camera each frame and the answer comes
   back a frame or two later with its slope, so the CPU needs no copy of the terrain.

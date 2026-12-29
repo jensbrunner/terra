@@ -1,19 +1,17 @@
-//! Turns one simulation snapshot into planet-wide surface maps.
+//! Turns one instant of the film into the world one can land on.
 //!
-//! The simulation resolves ~145 km cells. The bake refines it onto a ~10 km
-//! cube-sphere grid, adds unresolved relief guided by plate boundaries, then lets
-//! rainfall-weighted rivers cut the land with an implicit stream-power solver.
+//! The film resolves about 10 km and knows nothing of rivers. The bake starts from the same land and
+//! lets rainfall-weighted rivers cut it with an implicit stream-power solver, coarse to fine.
 //! Everything the GPU later adds below 10 km hangs off these drainage networks.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
-use terra_core::{PLANET_RADIUS_M, simulation::WorldSnapshot, tectonics::Boundary};
+use terra_core::{PLANET_RADIUS_M, cube};
 
 use crate::{
-    cube,
-    noise::{fbm, noise, ridged, warp},
+    film::Fields,
     rivers::{self, Rivers},
 };
 
@@ -34,6 +32,22 @@ pub struct Bake {
 }
 
 impl Bake {
+    /// A world of nothing but sea, to stand in until the first real one.
+    pub fn blank() -> Self {
+        let size = 16;
+        let count = 6 * (size + 2 * GUTTER).pow(2);
+        Self {
+            size,
+            height: vec![-4000.0; count],
+            climate: vec![[10.0, 0.7, 0.0, 0.0]; count],
+            ground: vec![[0.0; 4]; count],
+            rivers: Rivers {
+                bins: vec![0; 6 * size * size + 1],
+                ..Default::default()
+            },
+        }
+    }
+
     /// Texel nearest to a point on a face.
     pub fn index(&self, face: usize, uv: DVec2) -> usize {
         let stride = self.size + 2 * GUTTER;
@@ -52,15 +66,6 @@ pub struct Map {
 }
 
 impl Map {
-    fn build(size: usize, f: impl Fn(DVec3) -> f32 + Sync) -> Self {
-        let stride = size + 2 * GUTTER;
-        let data = (0..6 * stride * stride)
-            .into_par_iter()
-            .map(|i| f(gutter_direction(size, i)))
-            .collect();
-        Self { size, data }
-    }
-
     /// Uniform cubic B-spline; smooth to the second derivative.
     pub fn sample(&self, d: DVec3) -> f32 {
         let (face, uv) = cube::locate(d);
@@ -250,115 +255,38 @@ fn with_gutter(size: usize, data: &[f32]) -> Map {
     Map { size, data }
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// Average of each block of four texels.
+fn halve(size: usize, data: &[f32]) -> Vec<f32> {
+    let half = size / 2;
+    (0..6 * half * half)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y, face) = (i % half, i / half % half, i / (half * half));
+            let at = |dx: usize, dy: usize| data[(face * size + 2 * y + dy) * size + 2 * x + dx];
+            (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25
+        })
+        .collect()
 }
 
-/// Smooth parents of the simulation's cell fields.
-struct Parents {
-    bed: Map,
-    belt: Map,
-    rift: Map,
-    temperature: Map,
-    rain: Map,
-    trees: Map,
-    grass: Map,
-    ice: Map,
-}
-
-impl Parents {
-    fn new(world: &WorldSnapshot) -> Self {
-        const SIZE: usize = 160;
-        // Seven taps hide the triangular cells before the B-spline takes over.
-        let smooth = |f: &(dyn Fn(usize) -> f64 + Sync), radius_m: f64| {
-            Map::build(SIZE, |d| {
-                let (east, north) = cube::tangent(d);
-                let mut sum = 2.0 * world.surface.interpolate(d, f).unwrap();
-                for k in 0..6 {
-                    let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_3).sin_cos();
-                    let q = d + (east * c + north * s) * (radius_m / PLANET_RADIUS_M);
-                    sum += world.surface.interpolate(q, f).unwrap();
-                }
-                (sum / 8.0) as f32
-            })
-        };
-        let c = &world.climate;
-        let g = &world.geology;
-        Self {
-            bed: smooth(&|i| world.bed_m[i], 45_000.0),
-            belt: smooth(
-                &|i| {
-                    f64::from(matches!(
-                        g[i].boundary,
-                        Boundary::Collision | Boundary::Subduction
-                    ))
-                },
-                130_000.0,
-            ),
-            rift: smooth(
-                &|i| f64::from(matches!(g[i].boundary, Boundary::Spreading)),
-                70_000.0,
-            ),
-            temperature: smooth(&|i| c[i].annual_temperature_c, 90_000.0),
-            rain: smooth(&|i| c[i].annual_precipitation_mm / 1000.0, 90_000.0),
-            trees: smooth(&|i| c[i].tree_fraction, 90_000.0),
-            grass: smooth(&|i| c[i].grass_fraction, 90_000.0),
-            ice: smooth(&|i| c[i].grounded_ice_m, 60_000.0),
-        }
+pub fn bake(land: &Fields) -> Bake {
+    let size = land.size;
+    // What the land would look like if rivers did nothing; how hard it is; how much it rains.
+    let channel = |maps: &[[f32; 4]], k: usize| -> Vec<f32> { maps.iter().map(|m| m[k]).collect() };
+    let mut levels = vec![[
+        land.height.clone(),
+        channel(&land.ground, 3),
+        channel(&land.climate, 1),
+    ]];
+    while levels.len() < 3 {
+        let last = levels.last().expect("starts with one");
+        let n = size >> (levels.len() - 1);
+        let next = [0, 1, 2].map(|k: usize| halve(n, &last[k]));
+        levels.push(next);
     }
-}
-
-pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
-    let seed = world.settings.seed as u32;
-    let parents = Parents::new(world);
-    let shifted = |d: DVec3| {
-        // Fractal displacement of the lookup gives coasts and ranges natural outlines.
-        (d + warp(d * 9.0, 7, seed) * 0.045).normalize()
-    };
-
-    let start = size / 4;
-    let mut n = start;
     let mut height: Vec<f32> = Vec::new();
-    let mut hardness: Vec<f32> = Vec::new();
-    let mut relief: Vec<f32> = Vec::new();
     let mut flow = None;
-    while n <= size {
-        // Uplift target: what the land would look like if rivers did nothing.
-        let fields: Vec<[f32; 4]> = (0..6 * n * n)
-            .into_par_iter()
-            .map(|i| {
-                let d = direction_of(n, i);
-                let q = shifted(d);
-                let bed = parents.bed.sample(q);
-                let belt = parents.belt.sample(q).clamp(0.0, 1.0);
-                let rift = parents.rift.sample(q).clamp(0.0, 1.0);
-                let land = smoothstep(-300.0, 500.0, bed);
-                let upland = smoothstep(500.0, 3200.0, bed);
-                let ranges = ridged(d * 34.0 + warp(d * 14.0, 3, seed ^ 7) * 1.6, 6, seed ^ 11);
-                let hills = fbm(d * 60.0, 8, seed ^ 23);
-                let relief = (0.10 + 0.25 * noise(d * 11.0, seed ^ 5) + 0.9 * belt + 0.8 * upland)
-                    .clamp(0.04, 1.0)
-                    * land;
-                let mountains = (ranges - 0.32) * 5200.0 * relief;
-                let coast = fbm(d * 40.0, 9, seed ^ 41) * 420.0 * (1.0 - upland);
-                let shelf = if bed < 0.0 {
-                    // Broad shallow shelf before the slope.
-                    bed * smoothstep(0.0, -900.0, bed).max(0.12)
-                } else {
-                    bed
-                };
-                let target = shelf + mountains + coast + hills * (180.0 + 900.0 * relief)
-                    - rift * land * 700.0;
-                let hard = (0.5 + 0.9 * fbm(d * 75.0, 5, seed ^ 61)).clamp(0.0, 1.0);
-                let rain = parents.rain.sample(q).max(0.02);
-                [target, hard, rain, relief]
-            })
-            .collect();
-        let target: Vec<f32> = fields.iter().map(|f| f[0]).collect();
-        let rain: Vec<f32> = fields.iter().map(|f| f[2]).collect();
-        hardness = fields.iter().map(|f| f[1]).collect();
-        relief = fields.iter().map(|f| f[3]).collect();
+    for (level, [target, hardness, rain]) in levels.iter().enumerate().rev() {
+        let n = size >> level;
         height = if height.is_empty() {
             target.clone()
         } else {
@@ -366,7 +294,7 @@ pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
             let coarse = resize(n / 2, &height, n);
             coarse
                 .par_iter()
-                .zip(&target)
+                .zip(target)
                 .map(|(c, t)| {
                     if *t <= 0.0 {
                         *t
@@ -377,9 +305,9 @@ pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
                 .collect()
         };
         let km = (PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2 / n as f64 / 1000.0) as f32;
-        let passes = if n == start { 24 } else { 8 };
-        for _ in 0..passes {
-            let f = route(n, &height, &rain);
+        // Large valleys are found on the small grid, where a pass costs next to nothing.
+        for _ in 0..[4, 8, 24][level] {
+            let f = route(n, &height, rain);
             for &i in &f.order {
                 let i = i as usize;
                 let r = f.receiver[i] as usize;
@@ -391,49 +319,38 @@ pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
             }
             flow = Some(f);
         }
-        n *= 2;
     }
-    let flow = flow.expect("bake size is at least 4");
-    let drained = with_gutter(
-        size,
-        &flow
-            .drained
-            .par_iter()
-            .zip(&height)
-            .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
-            .collect::<Vec<_>>(),
-    );
+    let flow = flow.expect("at least one level");
+    let logs: Vec<f32> = flow
+        .drained
+        .par_iter()
+        .zip(&height)
+        .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
+        .collect();
     let bed = with_gutter(size, &height);
     let rivers = rivers::trace(size, &height, &bed, &flow);
-    let relief = with_gutter(size, &relief);
-    let hardness = with_gutter(size, &hardness);
-    let stride = size + 2 * GUTTER;
-    let maps: Vec<([f32; 4], [f32; 4])> = (0..6 * stride * stride)
+    // The valleys are lower, and so warmer, than the land they were cut into.
+    let warmth: Vec<f32> = (0..height.len())
         .into_par_iter()
-        .map(|i| {
-            let q = shifted(gutter_direction(size, i));
-            let lapse = 0.0062 * (bed.data[i].max(0.0) - parents.bed.sample(q).max(0.0));
-            (
-                [
-                    parents.temperature.sample(q) - lapse,
-                    parents.rain.sample(q).max(0.0),
-                    drained.data[i],
-                    relief.data[i],
-                ],
-                [
-                    parents.trees.sample(q),
-                    parents.grass.sample(q),
-                    parents.ice.sample(q).max(0.0),
-                    hardness.data[i],
-                ],
-            )
-        })
+        .map(|i| land.climate[i][0] - 0.0062 * (height[i].max(0.0) - land.height[i].max(0.0)))
         .collect();
+    let join = |parts: [Vec<f32>; 4]| -> Vec<[f32; 4]> {
+        let maps = parts.map(|p| with_gutter(size, &p).data);
+        (0..maps[0].len())
+            .into_par_iter()
+            .map(|i| [maps[0][i], maps[1][i], maps[2][i], maps[3][i]])
+            .collect()
+    };
     Bake {
         size,
+        climate: join([
+            warmth,
+            channel(&land.climate, 1),
+            logs,
+            channel(&land.climate, 3),
+        ]),
+        ground: join([0, 1, 2, 3].map(|k| channel(&land.ground, k))),
         height: bed.data,
-        climate: maps.iter().map(|m| m.0).collect(),
-        ground: maps.iter().map(|m| m.1).collect(),
         rivers,
     }
 }

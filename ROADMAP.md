@@ -18,7 +18,8 @@ Not: saturated greens, uniform noise, floating detail, fog that hides missing co
 | 1 | Land worth flying over: real mountains, visible rivers and lakes, believable materials | done |
 | 2 | Weather and light: volumetric clouds with shadows, better light | done |
 | 3 | Ground worth walking on: forests, grass, rocks, close-up materials | done |
-| 4 | A living world: on-screen interface, change seed and age live, watch deep time, sound | begun |
+| 4 | A living world: interface, water, clouds from every height | done |
+| 5 | Watch a planet live: its whole life on a timeline, stop and land anywhere in it | begun |
 
 ## Log
 
@@ -81,36 +82,20 @@ and the median is 1.4 ms above milestone 3. These times are processor and graphi
 after the other; the card alone stayed below 7 ms at every sampled frame of the flight, and
 reached 7.8 ms in the sea views.
 
-Still weak: low over the coast is the most expensive place and has little time to spare; dry
+**5 · Watch a planet live, first part (29 December 2026).** The plan was to publish the old
+simulation's steps and fade between them. It was too slow, started in the middle of a life and
+wore its continents away, so it was replaced (docs/simulation.md): 5,000 million years now take
+about 90 seconds. Time plays at 5 to 150 million years a second, forwards, or by dragging the
+timeline to anywhere. Continents slide with their mountains and bays instead of dissolving.
+Stopping carves rivers in about 4 seconds, then you can land. The planet is drawn in about
+1.6 ms of GPU time while time moves (900 lines). Lava, steam, iron-green sea, orange haze, red
+land and forests follow the age. Plates, edges and speeds can be laid over the globe.
+
+Still weak in moving time: continents are plain and rather round, with too much desert and high
+ground; snow and dry land are speckled; where plates collide, terrain changes by fading.
+
+Still weak on the ground: low over the coast is the most expensive place and has little time to spare; dry
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
 field, so they cannot curl over; you can walk through trees; tree shapes repeat, only four; no
 ferns, flowers or fallen wood; no lakes yet; weather does not develop; plains covered in one
-kind of wood look even from high up; loading a new world still hitches for 30 to 160 ms.
-
-## Plan: watching plates move
-
-Verdict: viable from orbit, not on the ground. Measured with
-`cargo run --release -p terra-core --example pace` on this PC, seed 31742, per simulated step
-of 390,625 years:
-
-| Grid | Million years a second |
-| --- | --- |
-| 20 | 8.9 |
-| 35 (today, 24,500 cells) | 3.6 |
-| 50 | 1.07 |
-| 70 | 0.34 |
-
-A map for drawing takes about 0 s at 128, 1 s at 256, 2 s at 512 and 9 s at 1024 cells a side.
-So 200 million years play in about a minute at today's grid, with coarse maps drawn on the way.
-The full map, with rivers and valleys, is what cannot keep up.
-
-1. The simulation publishes every step from its own thread. A 128 map without rivers is baked
-   from it, uploaded, and the roughly 50 tiles seen from orbit are made again.
-2. The picture crossfades between the last two steps, so movement is smooth although steps are not.
-3. Every step is kept, for a time slider that runs back and forth, and plate outlines with
-   arrows can be laid over the globe.
-4. Stopping bakes the full map in the background. Descending is held at a few hundred
-   kilometres until it is ready.
-
-Open risk: coastlines on the coarse grid may jump between steps. Try step 1 and 2 on a recorded
-sequence first; if it flickers, blend heights over several steps before drawing.
+kind of wood look even from high up; entering a carved world costs one frame of about 30 ms.

@@ -3,11 +3,10 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
 use std::f64::consts::TAU;
-use terra_core::PLANET_RADIUS_M;
+use terra_core::{PLANET_RADIUS_M, cube};
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
-    cube,
     gpu::{Gpu, Slot},
     planet::Patch,
 };

@@ -1,0 +1,309 @@
+//! One planet, from molten rock to forests, a million years at a time.
+
+use glam::Quat;
+use rayon::prelude::*;
+
+use crate::{
+    climate::Climate,
+    grid::Grid,
+    noise,
+    plates::{Edge, Plates, floats_at},
+    record::{Cell, Moment, Shell},
+};
+
+/// Age of a grown planet, million years.
+pub const TODAY: f32 = 4567.0;
+/// Million years per step.
+pub const STEP: f32 = 1.0;
+/// All water, as kilometres spread evenly over the globe.
+const WATER_KM: f32 = 2.62;
+
+pub struct Planet {
+    pub grid: Grid,
+    pub now: f32,
+    pub plates: Plates,
+    pub climate: Climate,
+    /// Metres above the sea.
+    pub height: Vec<f32>,
+    sea_km: f32,
+    steps: u32,
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Share of the oceans that has rained out of the first steam.
+pub fn oceans(now: f32) -> f32 {
+    smoothstep(90.0, 260.0, now)
+}
+
+/// 1 while the surface is an ocean of lava, 0 once it is solid.
+pub fn molten(now: f32) -> f32 {
+    1.0 - smoothstep(15.0, 120.0, now)
+}
+
+impl Planet {
+    pub fn new(seed: i32, n: usize) -> Self {
+        let grid = Grid::new(n);
+        let plates = Plates::new(&grid, seed);
+        let climate = Climate::new(&grid, seed);
+        let height = vec![0.0; grid.len()];
+        let mut planet = Self {
+            grid,
+            now: 0.0,
+            plates,
+            climate,
+            height,
+            sea_km: -6.0,
+            steps: 0,
+        };
+        planet.level();
+        planet
+            .climate
+            .settle(&planet.grid, 0.0, 1.0, &planet.height, 1.0, 0.0);
+        planet
+    }
+
+    pub fn step(&mut self) {
+        self.now += STEP;
+        self.steps += 1;
+        // Arcs make less new land once much of the globe is already covered.
+        let share = self.plates.total_felsic / (4.0 * std::f32::consts::PI) / 35.0;
+        let goal = 0.03 + 0.35 * (1.0 - (-self.now / 1300.0).exp());
+        let growth = ((goal - share) / 0.05).clamp(0.05, 1.0) * (1.0 - molten(self.now));
+        self.plates.step(&self.grid, self.now, STEP, growth);
+        if self.steps.is_multiple_of(4) && self.now > 60.0 {
+            self.plates.rearrange(&self.grid, self.now, 4.0 * STEP);
+        }
+        self.plates.compose(&self.grid);
+        self.level();
+        self.erode();
+        self.climate.settle(
+            &self.grid,
+            self.now,
+            STEP,
+            &self.height,
+            self.plates.fire,
+            oceans(self.now),
+        );
+    }
+
+    /// Float the crust, then pour in the water that is not locked up in ice.
+    fn level(&mut self) {
+        let p = &self.plates;
+        let now = self.now;
+        let turns: Vec<Quat> = (0..p.terranes.len())
+            .map(|t| p.turn_of(t as u16).conjugate().as_quat())
+            .collect();
+        let mut bed: Vec<f32> = (0..self.grid.len())
+            .into_par_iter()
+            .map(|i| {
+                let age = (now - p.born[i]).max(0.0);
+                let mut h = floats_at(p.felsic[i], age, p.lava[i]);
+                if p.edge[i] == Edge::Trench && p.felsic[i] < 8.0 {
+                    h -= 1.6 * p.vigour[i].min(1.0);
+                }
+                // Basins and swells inside the continents, which travel with the rock.
+                let solid = smoothstep(14.0, 30.0, p.felsic[i]);
+                if solid > 0.0 {
+                    let home = turns[p.terrane[i] as usize] * self.grid.out[i];
+                    h += 1.5 * solid * noise::fbm(home.as_dvec3() * 5.5, 4, 91);
+                }
+                // Folding lifts young ranges beyond what their roots carry.
+                h + 1.1 * p.fold[i] * smoothstep(14.0, 32.0, p.felsic[i])
+            })
+            .collect();
+        let globe = 4.0 * std::f32::consts::PI;
+        let frozen: f32 = self
+            .climate
+            .ice
+            .iter()
+            .zip(&self.grid.area)
+            .zip(&self.height)
+            .filter(|(_, h)| **h > 0.0)
+            .map(|((ice, a), _)| ice * 0.0009 * a)
+            .sum::<f32>()
+            / globe;
+        let water = (WATER_KM - frozen).max(0.1) * globe * oceans(now);
+        let (mut low, mut high) = (-9.0_f32, 6.0_f32);
+        for _ in 0..22 {
+            let level = 0.5 * (low + high);
+            let held: f32 = bed
+                .iter()
+                .zip(&self.grid.area)
+                .map(|(b, a)| (level - b).max(0.0) * a)
+                .sum();
+            if held < water {
+                low = level
+            } else {
+                high = level
+            }
+        }
+        // A dry planet has its zero far below, where the first water will gather.
+        self.sea_km = if water > 0.0 {
+            low
+        } else {
+            bed.iter().copied().fold(0.0, f32::min)
+        };
+        for b in &mut bed {
+            *b = (*b - self.sea_km) * 1000.0;
+        }
+        self.height = bed;
+    }
+
+    /// Rain wears land down and rivers carry it to the shelf; very thick crust also flows apart.
+    fn erode(&mut self) {
+        let grid = &self.grid;
+        let (height, felsic, rain) = (&self.height, &self.plates.felsic, &self.climate.rain);
+        let ice = &self.climate.ice;
+        let mut load: Vec<f32> = (0..grid.len())
+            .into_par_iter()
+            .map(|i| {
+                let km = height[i] * 0.001;
+                if km <= 0.0 {
+                    return 0.0;
+                }
+                let wear = 0.25 + 0.5 * rain[i].min(2.5) + (ice[i] / 1500.0).min(0.8);
+                (0.055 * km * wear * STEP).min(felsic[i] * 0.2)
+            })
+            .collect();
+        let mut change: Vec<f32> = load.iter().map(|l| -l).collect();
+        // Downhill in a few long strides a step; what does not arrive settles on the way.
+        for stride in 0..10 {
+            let mut next = vec![0.0_f32; grid.len()];
+            for i in 0..grid.len() {
+                if load[i] <= 0.0 {
+                    continue;
+                }
+                let low = *grid.next[i]
+                    .iter()
+                    .min_by(|a, b| height[**a as usize].total_cmp(&height[**b as usize]))
+                    .expect("eight neighbours") as usize;
+                // Under water a shelf fills to just below the surface before mud goes over its edge.
+                let room = (-height[i] * 0.001 - 0.05).max(0.0) * 0.5;
+                let stays = if stride == 9 || height[low] >= height[i] {
+                    load[i]
+                } else {
+                    load[i].min(room)
+                };
+                change[i] += stays;
+                next[low] += (load[i] - stays) * grid.area[i] / grid.area[low];
+            }
+            load = next;
+        }
+        for i in 0..grid.len() {
+            for &j in &grid.next[i][..4] {
+                let j = j as usize;
+                // Thick crust creeps into thinner, and the very thickest out over the sea floor.
+                let holds = if felsic[j].min(felsic[i]) > 9.0 {
+                    37.0
+                } else {
+                    46.0
+                };
+                let excess = felsic[i].max(holds) - felsic[j].max(holds);
+                if excess != 0.0 {
+                    let flow = excess * 0.085 * STEP * (0.012_27 / grid.step()).powi(2);
+                    change[i] -= flow;
+                }
+            }
+        }
+        self.plates.weather(grid, &change);
+    }
+
+    /// What the rest of the program sees of this instant.
+    pub fn moment(&self) -> Moment {
+        let p = &self.plates;
+        let c = &self.climate;
+        let mut slot = vec![u8::MAX; p.terranes.len()];
+        let mut turns = Vec::new();
+        let mut names = Vec::new();
+        let mut cells = Vec::with_capacity(self.grid.len());
+        for i in 0..self.grid.len() {
+            let t = p.terrane[i] as usize;
+            if slot[t] == u8::MAX && turns.len() < 255 {
+                slot[t] = turns.len() as u8;
+                turns.push(p.turn_of(t as u16).as_quat());
+                names.push([p.terranes[t].name, p.terranes[t].parent]);
+            }
+            cells.push(Cell::pack(
+                self.height[i],
+                [p.fold[i], c.trees[i], c.grass[i]],
+                c.warmth[i],
+                c.rain[i],
+                c.ice[i],
+                slot[t].min(turns.len() as u8 - 1),
+                p.owner[i] as u8,
+                p.edge[i],
+                p.vigour[i],
+                self.now - p.born[i],
+                p.felsic[i],
+            ));
+        }
+        Moment {
+            now: self.now,
+            n: self.grid.n,
+            cells,
+            turns,
+            names,
+            shells: p
+                .plates
+                .iter()
+                .map(|p| Shell {
+                    id: p.id,
+                    omega: p.omega.as_vec3(),
+                    center: p.center.as_vec3(),
+                    area: p.area / (4.0 * std::f32::consts::PI),
+                })
+                .collect(),
+            carbon_ppm: c.carbon_ppm,
+            mean_c: c.mean_c,
+            white: c.white,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_seed_lives_the_same_life() {
+        let life = |seed| {
+            let mut p = Planet::new(seed, 20);
+            for _ in 0..150 {
+                p.step();
+            }
+            p.moment()
+        };
+        let (a, b, c) = (life(3), life(3), life(4));
+        assert!(a.cells == b.cells);
+        assert!(a.cells != c.cells);
+    }
+
+    #[test]
+    fn a_long_life_stays_whole() {
+        let mut p = Planet::new(11, 24);
+        for _ in 0..1500 {
+            p.step();
+            assert!(p.height.iter().all(|h| h.is_finite() && h.abs() < 15_000.0));
+        }
+        assert!(
+            (4..40).contains(&p.plates.plates.len()),
+            "{} plates",
+            p.plates.plates.len()
+        );
+        let land = p.height.iter().filter(|h| **h > 0.0).count() as f32 / p.height.len() as f32;
+        assert!((0.02..0.6).contains(&land), "land {land}");
+        // The first ocean is as deep as the water that rained out.
+        let held: f32 = p
+            .height
+            .iter()
+            .zip(&p.grid.area)
+            .map(|(h, a)| (-h).max(0.0) * a)
+            .sum();
+        let km = held / 1000.0 / (4.0 * std::f32::consts::PI);
+        assert!((km - WATER_KM).abs() < 0.4, "{km} km of water");
+    }
+}

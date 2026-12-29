@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::Instant,
 };
 
@@ -18,11 +18,11 @@ use winit::{
 };
 
 use crate::{
-    bake::Bake,
-    cube,
+    chronicle::{Chronicle, END},
+    film,
     gpu::Gpu,
     pilot::{Ground, Input, Pilot},
-    render::{Renderer, View},
+    render::{Era, Prepared, Renderer, View},
     shots,
     ui::{self, Overlay, State},
     world::{self, WorldId},
@@ -30,6 +30,8 @@ use crate::{
 
 pub struct Options {
     pub world: WorldId,
+    /// Whether that age was asked for, or is only the default.
+    pub aged: bool,
     /// Quit after this many frames; used to smoke-test the window.
     pub frames: Option<u32>,
     pub scale: Option<f32>,
@@ -55,48 +57,74 @@ struct Session {
     ground: Ground,
 }
 
-/// A world being made on another thread.
+/// Below this the film is too coarse to look at, metres.
+const FILM_FLOOR: f64 = 280_000.0;
+/// Height at which time starts to run, and below which it stops.
+const FILM_START: f64 = 2_500_000.0;
+const FILM_STOP: f64 = 1_600_000.0;
+/// Where watching begins.
+const VANTAGE: f64 = 11_000_000.0;
+
+/// Rivers being carved on another thread, so the world on screen can be landed on.
 struct Builder {
-    world: WorldId,
-    step: Arc<Mutex<String>>,
-    ready: mpsc::Receiver<std::io::Result<Renderer>>,
+    age: f32,
+    ready: mpsc::Receiver<std::io::Result<Prepared>>,
 }
 
 impl Builder {
-    fn start(gpu: &Gpu, format: TextureFormat, world: WorldId, view: &View) -> Self {
-        let step = Arc::new(Mutex::new(String::from("starting")));
+    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f32) -> Self {
+        let id = WorldId {
+            seed,
+            age_myr: age as u32,
+            size: film::SIZE,
+        };
         let (send, ready) = mpsc::channel();
-        let (gpu, camera, clearance) = (gpu.clone(), view.camera, view.clearance);
-        let heard = Arc::clone(&step);
+        let land = film.expose(gpu);
+        let gpu = gpu.clone();
         std::thread::spawn(move || {
-            let say = |text: &str| {
-                if let Ok(mut step) = heard.lock() {
-                    text.clone_into(&mut step);
-                }
-            };
-            // A quarter of the processor, so the world on screen stays smooth.
+            // Half the processor, so the picture stays smooth.
             let cores = std::thread::available_parallelism().map_or(4, usize::from);
             let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads((cores / 4).max(1))
+                .num_threads((cores / 2).max(1))
                 .build()
                 .expect("start builder threads");
             let made = pool.install(|| {
-                world::load(world, false, &say).map(|bake| {
-                    let mut renderer = Renderer::new(&gpu, bake, format);
-                    renderer.settle(&gpu, &camera, clearance);
-                    renderer
-                })
+                let bake = match world::known(id) {
+                    Some(bake) => bake,
+                    None => world::carve(&gpu, id, land)?,
+                };
+                Ok(Prepared::new(&gpu, bake))
             });
             // Nobody listens once the window has closed.
             let _ = send.send(made);
         });
-        Self { world, step, ready }
+        Self { age, ready }
     }
+}
+
+/// What the renderer shows and what it could show.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// The film, moving or still.
+    Film,
+    /// The film, while tiles of the carved world of this age come in.
+    Arriving(f32),
+    /// The carved world of this age.
+    Land(f32),
 }
 
 struct App {
     options: Options,
-    bake: Option<Bake>,
+    chronicle: Chronicle,
+    stage: Stage,
+    /// Million years since the planet formed.
+    now: f64,
+    /// Seconds since time last moved.
+    still: f64,
+    /// Seconds since the carved world appeared.
+    landed: f64,
+    /// Rising to where the whole planet can be watched.
+    rising: bool,
     session: Option<Session>,
     pilot: Pilot,
     keys: Vec<KeyCode>,
@@ -105,7 +133,6 @@ struct App {
     hours: f64,
     state: State,
     builder: Option<Builder>,
-    next: Option<(WorldId, Box<Renderer>)>,
     started: Instant,
     last: Instant,
     frame: u32,
@@ -114,25 +141,34 @@ struct App {
     slow: Vec<f32>,
 }
 
-pub fn run(bake: Bake, options: Options) {
-    let site = shots::opening(&bake);
+pub fn run(options: Options) {
+    let site = DVec3::new(0.7, 0.5, 0.35).normalize();
     let events = EventLoop::new().expect("create event loop");
     events.set_control_flow(ControlFlow::Poll);
     let hours = 12.0 - site.y.atan2(site.x) / std::f64::consts::TAU * 24.0 - 3.0;
     let now = Instant::now();
     let world = options.world;
+    let chronicle = Chronicle::open(world.seed);
+    // A planet met for the first time is watched from its birth.
+    let old = options.aged || chronicle.has(world.age_myr as f32);
+    let mut state = State::new(world.seed);
+    state.time.playing = !old;
     let mut app = App {
         options,
-        bake: Some(bake),
+        chronicle,
+        stage: Stage::Film,
+        now: if old { f64::from(world.age_myr) } else { 0.0 },
+        still: 0.0,
+        landed: 0.0,
+        rising: false,
         session: None,
-        pilot: Pilot::new(site, 9_000_000.0, 0.0, -89.0),
+        pilot: Pilot::new(site, VANTAGE, 0.0, -89.0),
         keys: Vec::new(),
         look: [0.0; 2],
         captured: false,
         hours,
-        state: State::new(world),
+        state,
         builder: None,
-        next: None,
         started: now,
         last: now,
         frame: 0,
@@ -172,6 +208,8 @@ impl App {
                 }
             }
             KeyCode::KeyT => self.state.flowing = !self.state.flowing,
+            KeyCode::KeyP => self.state.time.playing = !self.state.time.playing,
+            KeyCode::KeyM => self.state.time.plates = !self.state.time.plates,
             KeyCode::F11 => {
                 if let Some(session) = &self.session {
                     let next = match session.window.fullscreen() {
@@ -204,61 +242,131 @@ impl App {
             cut: self.fresh == 0,
             // Shade about 1440 lines and let temporal upscaling fill the rest.
             scale: self.options.scale.unwrap_or((1440.0 / height).min(1.0)),
+            era: self.era(),
         }
     }
 
-    /// Start, follow and finish the change to another world.
-    fn change_world(&mut self, dt: f32) {
-        if std::mem::take(&mut self.state.wanted) && self.builder.is_none() {
-            let view = self.view(dt);
-            if let Some(session) = &self.session {
-                self.state.problem = None;
+    fn era(&self) -> Era {
+        let now = self.now as f32;
+        let mut era = Era::passing(now);
+        if let Stage::Land(age) = self.stage {
+            // Clouds gather again once time stands still.
+            let calm = (self.landed / 2.5).min(1.0) as f32;
+            let cloud = era.cloud + (1.0 - era.cloud) * calm * calm * (3.0 - 2.0 * calm);
+            era = Era {
+                cloud,
+                ..Era::at(age)
+            };
+        }
+        // Seen from close up, the lines would only hide the land.
+        let far = ((self.pilot.altitude() - 0.5e6) / 1.5e6).clamp(0.0, 1.0) as f32;
+        era.plates = self.state.plates_shown * far;
+        era
+    }
+
+    /// Follow another planet from its beginning.
+    fn change_planet(&mut self, seed: i32) {
+        self.chronicle = Chronicle::open(seed);
+        self.now = 0.0;
+        self.stage = Stage::Film;
+        self.builder = None;
+        self.rising = self.pilot.altitude() < FILM_START;
+        let state = &mut self.state;
+        state.seed = seed;
+        state.time.playing = true;
+        state.time.curve.clear();
+        if let Some(session) = &mut self.session {
+            session.renderer.film.rewind();
+        }
+    }
+
+    /// Let millions of years pass, or carve and enter the world at which they stopped.
+    fn pass_time(&mut self, dt: f64) {
+        if let Some(seed) = self.state.wanted.take() {
+            self.change_planet(seed);
+        }
+        let recorded = f64::from(self.chronicle.recorded());
+        let altitude = self.pilot.altitude();
+        let time = &mut self.state.time;
+        let mut moved = false;
+        if let Some(to) = time.seek.take() {
+            self.now = f64::from(to).min(recorded);
+            moved = true;
+        }
+        if time.playing && !self.rising {
+            if altitude > FILM_STOP {
+                let next = self.now + dt * f64::from(time.speed);
+                if next >= f64::from(END) {
+                    time.playing = false;
+                }
+                moved |= next.min(recorded) > self.now;
+                self.now = next.min(recorded).max(self.now);
+            } else if self.stage == Stage::Film {
+                // Flying down is asking for this moment.
+                time.playing = false;
+            } else {
+                self.rising = true;
+            }
+        }
+        if moved && altitude < FILM_START {
+            self.rising = true;
+        }
+        if self.rising {
+            self.pilot.rise(FILM_START * 2.2, dt);
+            if self.pilot.altitude() > FILM_START * 1.6 {
+                self.rising = false;
+            }
+        }
+        if moved || time.playing {
+            self.still = 0.0;
+            self.stage = Stage::Film;
+            self.builder = None;
+        } else {
+            self.still += dt;
+        }
+        self.landed += dt;
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        // Up to the moment recorded so far, whole years only: that is how carved worlds are named.
+        let age = self.now.round() as f32;
+        if self.stage == Stage::Film && self.still > 0.35 && self.builder.is_none() {
+            self.now = f64::from(age);
+            if session
+                .renderer
+                .film
+                .show(&session.gpu, &self.chronicle, age, None)
+                .is_some()
+            {
                 self.builder = Some(Builder::start(
                     &session.gpu,
-                    session.config.format,
-                    self.state.draft,
-                    &view,
+                    &session.renderer.film,
+                    self.chronicle.seed,
+                    age,
                 ));
             }
         }
         if let Some(builder) = &self.builder {
-            self.state.building = builder.step.lock().ok().map(|step| step.clone());
             match builder.ready.try_recv() {
-                Ok(Ok(renderer)) => self.next = Some((builder.world, Box::new(renderer))),
-                Ok(Err(error)) => self.state.problem = Some(format!("World not made: {error}")),
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.state.problem = Some(String::from("World not made: the builder failed"));
+                Ok(Ok(world)) => {
+                    session.renderer.settle_on(&session.gpu, world);
+                    self.stage = Stage::Arriving(builder.age);
+                    self.builder = None;
                 }
+                Ok(Err(error)) => {
+                    self.state.problem = Some(format!("This moment cannot be visited: {error}"));
+                    self.stage = Stage::Arriving(-1.0);
+                    self.builder = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.state.problem = Some(String::from("This moment cannot be visited."));
+                    self.stage = Stage::Arriving(-1.0);
+                    self.builder = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
-            self.builder = None;
-            self.state.building = None;
         }
-        if self.next.is_none() {
-            self.state.fade = (self.state.fade - dt * 1.6).max(0.0);
-            return;
-        }
-        self.state.fade = (self.state.fade + dt * 2.5).min(1.0);
-        if self.state.fade < 1.0 {
-            return;
-        }
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        let clearance = self.pilot.clearance(session.ground);
-        let (world, renderer) = self.next.take().expect("checked above");
-        session.renderer = *renderer;
-        let direction = self.pilot.position.normalize();
-        let height = session.renderer.probe(&session.gpu, &[direction])[0];
-        session.ground = Ground {
-            at: direction,
-            height,
-            slope: DVec3::ZERO,
-        };
-        self.pilot.rise_to(session.ground, clearance);
-        self.state.world = world;
-        println!("arrived at seed {} in frame {}", world.seed, self.frame);
-        self.fresh = 0;
+        self.state.carving = self.builder.is_some() || matches!(self.stage, Stage::Arriving(_));
     }
 
     fn photograph(&mut self) {
@@ -313,20 +421,53 @@ impl App {
             self.state.hint = (self.state.hint - dt as f32 * 0.5).max(0.0);
         }
         self.pilot.update(input, session.ground, dt);
+        if !matches!(self.stage, Stage::Land(_)) {
+            self.pilot.keep_above(FILM_FLOOR);
+        }
         if self.frame == 120
             && let Some(seed) = self.options.change
         {
-            self.state.draft.seed = seed;
-            self.state.wanted = true;
+            self.state.wanted = Some(seed);
         }
-        self.change_world(dt as f32);
+        self.pass_time(dt);
+        let shown = f32::from(u8::from(self.state.time.plates));
+        self.state.plates_shown += (shown - self.state.plates_shown) * (dt as f32 * 6.0).min(1.0);
         let view = self.view(dt as f32);
         let Some(session) = &mut self.session else {
             return;
         };
-        session
-            .renderer
-            .stream(&session.gpu, &view.camera, view.clearance, 10);
+        match self.stage {
+            Stage::Land(_) => {
+                session
+                    .renderer
+                    .stream(&session.gpu, &view.camera, view.clearance, 10);
+            }
+            Stage::Arriving(age) if age >= 0.0 => {
+                let left = session
+                    .renderer
+                    .stream(&session.gpu, &view.camera, view.clearance, 24);
+                if left == 0 && !session.renderer.planet.leaves.is_empty() {
+                    self.stage = Stage::Land(age);
+                    self.landed = 0.0;
+                    println!("arrived in year {age} million in frame {}", self.frame);
+                }
+            }
+            _ => {}
+        }
+        // The film also feeds the plate overlay and the facts of a world one stands on.
+        {
+            // Once it holds still, the far side is painted as well and then left alone.
+            let turning = self.still < 0.35;
+            let eye = turning.then(|| (self.pilot.position, view.camera.altitude()));
+            if let Some(facts) =
+                session
+                    .renderer
+                    .film
+                    .show(&session.gpu, &self.chronicle, self.now as f32, eye)
+            {
+                self.state.facts = facts;
+            }
+        }
         let texture = match session.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
@@ -338,7 +479,21 @@ impl App {
             _ => return,
         };
         let up = self.pilot.position.normalize();
-        self.state.place = ui::place(&session.renderer.planet.bake, up);
+        self.state.place = matches!(self.stage, Stage::Land(_))
+            .then(|| ui::place(&session.renderer.planet.bake, up));
+        let time = &mut self.state.time;
+        time.now = self.now as f32;
+        time.recorded = self.chronicle.recorded();
+        time.curve.extend(self.chronicle.glances(time.curve.len()));
+        let points = session.input.egui_ctx().pixels_per_point();
+        self.state.arrows = arrows(
+            &view,
+            &self.state.facts,
+            [
+                session.config.width as f32 / points,
+                session.config.height as f32 / points,
+            ],
+        );
         self.state.clearance = view.clearance;
         let zone = up.y.atan2(up.x) / std::f64::consts::TAU * 24.0;
         let before = (self.hours + zone).rem_euclid(24.0);
@@ -369,14 +524,10 @@ impl App {
             } else {
                 format!("{clearance:.0} m")
             };
-            let (_, uv) = cube::locate(self.pilot.position);
-            debug_assert!(uv.is_finite());
             session.window.set_title(&format!(
-                "{} · {height} up · {:.0} fps",
-                format_args!(
-                    "Terra · seed {} · {} million years",
-                    self.state.world.seed, self.state.world.age_myr
-                ),
+                "Terra · planet {} · year {:.0} million · {height} up · {:.0} fps",
+                self.state.seed,
+                self.now,
                 1000.0 / times[30]
             ));
             if self.options.frames.is_some() {
@@ -390,6 +541,47 @@ impl App {
             events.exit();
         }
     }
+}
+
+/// Arrows on screen for where plates head, in interface points.
+fn arrows(view: &View, facts: &film::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
+    if view.era.plates < 0.05 {
+        return Vec::new();
+    }
+    let clip = view.camera.clip_from_view(size[0] / size[1]);
+    let eye = view.camera.position;
+    let up = eye.normalize();
+    let edge = terra_core::PLANET_RADIUS_M / eye.length();
+    let place = |d: glam::Vec3| {
+        let d = d.as_dvec3();
+        if d.dot(up) < edge + 0.06 {
+            return None;
+        }
+        let p = clip
+            * (d * terra_core::PLANET_RADIUS_M - eye)
+                .as_vec3()
+                .extend(1.0);
+        (p.w > 0.0).then(|| {
+            [
+                (p.x / p.w * 0.5 + 0.5) * size[0],
+                (0.5 - p.y / p.w * 0.5) * size[1],
+            ]
+        })
+    };
+    facts
+        .shells
+        .iter()
+        .filter(|s| s.area > 0.012)
+        .filter_map(|shell| {
+            let (from, to, speed) = film::arrow(shell);
+            Some(ui::Arrow {
+                from: place(from)?,
+                to: place(to)?,
+                speed,
+                ink: view.era.plates,
+            })
+        })
+        .collect()
 }
 
 impl ApplicationHandler for App {
@@ -420,8 +612,7 @@ impl ApplicationHandler for App {
         config.present_mode = PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&gpu.device, &config);
-        let bake = self.bake.take().expect("one session per run");
-        let renderer = Renderer::new(&gpu, bake, config.format);
+        let renderer = Renderer::new(&gpu, config.format);
         let overlay = Overlay::new(&gpu, config.format);
         let input = egui_winit::State::new(
             overlay.context.clone(),
@@ -432,7 +623,6 @@ impl ApplicationHandler for App {
             Some(gpu.device.limits().max_texture_dimension_2d as usize),
         );
         let direction = self.pilot.position.normalize();
-        let height = renderer.probe(&gpu, &[direction])[0];
         self.session = Some(Session {
             window,
             gpu,
@@ -443,7 +633,7 @@ impl ApplicationHandler for App {
             renderer,
             ground: Ground {
                 at: direction,
-                height,
+                height: 0.0,
                 slope: DVec3::ZERO,
             },
         });

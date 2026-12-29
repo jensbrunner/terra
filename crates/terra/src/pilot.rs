@@ -1,9 +1,9 @@
 //! One continuous flight model from orbit to walking. Pure: input in, camera out.
 
 use glam::{DQuat, DVec3};
-use terra_core::PLANET_RADIUS_M;
+use terra_core::{PLANET_RADIUS_M, cube};
 
-use crate::{camera::Camera, cube};
+use crate::camera::Camera;
 
 pub const EYE_M: f64 = 1.7;
 /// Highest distance from the ground, metres.
@@ -79,10 +79,25 @@ impl Pilot {
         self.position.length() - PLANET_RADIUS_M - ground.below(self.position.normalize())
     }
 
-    /// Keep the same distance to other ground.
-    pub fn rise_to(&mut self, ground: Ground, clearance: f64) {
-        let up = self.position.normalize();
-        self.position = up * (PLANET_RADIUS_M + ground.below(up) + clearance.max(EYE_M));
+    /// Metres above the sea.
+    pub fn altitude(&self) -> f64 {
+        self.position.length() - PLANET_RADIUS_M
+    }
+
+    /// Never sink below this altitude.
+    pub fn keep_above(&mut self, altitude: f64) {
+        if self.altitude() < altitude {
+            self.position = self.position.normalize() * (PLANET_RADIUS_M + altitude);
+        }
+    }
+
+    /// Glide up toward an altitude while turning to look down at the whole globe.
+    pub fn rise(&mut self, altitude: f64, dt: f64) {
+        let share = 1.0 - (-2.2 * dt).exp();
+        let from = self.altitude().max(200.0).ln();
+        let next = (from + (altitude.ln() - from) * share).exp();
+        self.position = self.position.normalize() * (PLANET_RADIUS_M + next.max(self.altitude()));
+        self.pitch += (-89.0_f64.to_radians() - self.pitch) * share;
         self.velocity = DVec3::ZERO;
     }
 

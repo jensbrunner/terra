@@ -3,14 +3,14 @@
 mod app;
 mod bake;
 mod camera;
+mod chronicle;
 mod clouds;
-mod cube;
+mod film;
 mod flora;
 mod gpu;
 mod image;
 mod massif;
 mod materials;
-mod noise;
 mod ocean;
 mod pilot;
 mod planet;
@@ -30,10 +30,11 @@ terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth]
 terra flight          orbit to ground, with frame times, to build/look/flight
 terra panel           the interface, to build/look/panel.png
+terra film            a planet's life from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
 terra map | massif    debug pictures
 terra sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
---seed N  --age MYR   which world        --size WxH  --scale S   picture size and shading scale
+--seed N  --age MYR   which planet, when --size WxH  --scale S   picture size and shading scale
 --out PATH            where to write     --frames N  --change SEED   smoke tests of the window";
 
 fn main() {
@@ -84,39 +85,16 @@ fn main() {
     if let Some(size) = value("--bake") {
         id.size = size.parse().expect("--bake expects texels per face");
     }
-    let bake = world::load(id, args.iter().any(|a| a == "--rebake"), &|step| {
-        println!("{step}")
-    })
-    .expect("load world");
-    if args.first().is_some_and(|a| a == "map") {
-        let numbers: Vec<f64> = value("--window")
-            .map_or("0,0,360", String::as_str)
-            .split(',')
-            .map(|n| n.parse().expect("--window expects lon,lat,span"))
-            .collect();
-        let out = PathBuf::from(value("--out").map_or("build/look/map.png", String::as_str));
-        image::debug_map(
-            &bake,
-            &out,
-            glam::DVec2::new(numbers[0], numbers[1]),
-            numbers[2],
-            2000,
-        )
-        .expect("write map");
-        return;
-    }
     let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
     let command = args.first().map_or("", String::as_str);
-    if !matches!(command, "shots" | "flight" | "panel") {
-        app::run(
-            bake,
-            app::Options {
-                world: id,
-                frames: value("--frames").map(|n| n.parse().expect("--frames expects a count")),
-                change: value("--change").map(|s| s.parse().expect("--change expects a seed")),
-                scale,
-            },
-        );
+    if !matches!(command, "shots" | "flight" | "panel" | "film" | "map") {
+        app::run(app::Options {
+            world: id,
+            aged: value("--age").is_some(),
+            frames: value("--frames").map(|n| n.parse().expect("--frames expects a count")),
+            change: value("--change").map(|s| s.parse().expect("--change expects a seed")),
+            scale,
+        });
         return;
     }
     let size = value("--size").map_or([1920, 1080], |s| {
@@ -129,23 +107,65 @@ fn main() {
         "build/look/now"
     };
     let out = PathBuf::from(value("--out").map_or(folder, String::as_str));
-    if command == "panel" {
-        let gpu = gpu::Gpu::new(&gpu::instance(), None);
-        let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);
-        shots::panel(
-            &gpu,
-            &mut renderer,
-            id,
-            size,
-            std::path::Path::new("build/look/panel.png"),
-        );
-        return;
-    }
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
-    let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);
-    if command == "flight" {
-        shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0));
+    let mut renderer = render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let chronicle = chronicle::Chronicle::open(id.seed);
+    if command == "film" {
+        let ages: Vec<f32> = value("--ages")
+            .map_or(
+                "20,70,130,200,500,1200,2200,3200,4100,4300,4567,4900",
+                String::as_str,
+            )
+            .split(',')
+            .map(|n| n.parse().expect("--ages expects millions of years"))
+            .collect();
+        let plates = args.iter().any(|a| a == "--plates");
+        let out = PathBuf::from(value("--out").map_or("build/look/film", String::as_str));
+        let from: Vec<f64> = value("--from")
+            .map_or("35,20", String::as_str)
+            .split(',')
+            .map(|n| n.parse().expect("--from expects longitude,latitude"))
+            .collect();
+        let reel = shots::Reel {
+            ages,
+            from: [from[0], from[1]],
+            plates,
+        };
+        shots::film(&gpu, &mut renderer, &chronicle, &out, size, &reel);
+        return;
+    }
+    shots::land(
+        &gpu,
+        &mut renderer,
+        &chronicle,
+        id,
+        args.iter().any(|a| a == "--rebake"),
+    );
+    if command == "map" {
+        let bake = &renderer.planet.bake;
+        let numbers: Vec<f64> = value("--window")
+            .map_or("0,0,360", String::as_str)
+            .split(',')
+            .map(|n| n.parse().expect("--window expects lon,lat,span"))
+            .collect();
+        let out = PathBuf::from(value("--out").map_or("build/look/map.png", String::as_str));
+        image::debug_map(
+            bake,
+            &out,
+            glam::DVec2::new(numbers[0], numbers[1]),
+            numbers[2],
+            2000,
+        )
+        .expect("write map");
+        return;
+    }
+    let now = id.age_myr as f32;
+    if command == "panel" {
+        let path = std::path::Path::new("build/look/panel.png");
+        shots::panel(&gpu, &mut renderer, &chronicle, id, size, path);
+    } else if command == "flight" {
+        shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0), now);
     } else {
         let wanted = match value("--at") {
             Some(text) => vec![shots::Shot::free(text)],
@@ -158,6 +178,7 @@ fn main() {
             size,
             &wanted,
             scale.unwrap_or(1.0),
+            now,
         );
     }
 }

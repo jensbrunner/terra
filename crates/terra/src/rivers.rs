@@ -3,12 +3,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
-use terra_core::PLANET_RADIUS_M;
+use terra_core::{PLANET_RADIUS_M, cube};
 
-use crate::{
-    bake::{Flow, Map, direction_of, index_of},
-    cube,
-};
+use crate::bake::{Flow, Map, direction_of, index_of};
 
 /// Rain-weighted km² (roughly a million m³ of rain a year) needed for a drawn stream.
 const SPRING: f32 = 160.0;

@@ -1,9 +1,7 @@
 //! A camera anywhere from orbit to eye height, in planet-fixed coordinates.
 
 use glam::{DQuat, DVec3, Mat4, Vec3};
-use terra_core::PLANET_RADIUS_M;
-
-use crate::cube;
+use terra_core::{PLANET_RADIUS_M, cube};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {

@@ -1,4 +1,4 @@
-//! World identity, simulation and the on-disk cache of baked maps.
+//! World identity and the on-disk cache of baked maps.
 
 use std::{
     fs,
@@ -7,24 +7,22 @@ use std::{
     time::Instant,
 };
 
-use terra_core::{
-    simulation::{Fidelity, Simulation, WorldSettings},
-    time::PlanetTime,
-};
-
 use crate::{
     bake::{self, Bake},
+    film::Exposure,
+    gpu::Gpu,
     rivers::{Reach, Rivers},
 };
 
 /// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 4;
-/// Baked worlds kept on disk. Simulated ones are small and all stay.
+const CACHE_VERSION: u32 = 5;
+/// Baked worlds kept on disk.
 const KEPT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldId {
     pub seed: i32,
+    /// Million years since the planet formed.
     pub age_myr: u32,
     pub size: usize,
 }
@@ -32,9 +30,9 @@ pub struct WorldId {
 impl Default for WorldId {
     fn default() -> Self {
         Self {
-            seed: 31742,
-            age_myr: 45,
-            size: 1024,
+            seed: 31,
+            age_myr: terra_core::planet::TODAY as u32,
+            size: crate::film::SIZE,
         }
     }
 }
@@ -43,43 +41,30 @@ fn cache_directory() -> PathBuf {
     PathBuf::from("build/worlds")
 }
 
-/// Read a baked world, or simulate and bake it. `say` hears what is happening.
-pub fn load(id: WorldId, rebake: bool, say: &dyn Fn(&str)) -> io::Result<Bake> {
-    let directory = cache_directory();
-    fs::create_dir_all(&directory)?;
-    let baked = directory.join(format!(
+fn path(id: WorldId) -> PathBuf {
+    cache_directory().join(format!(
         "{}-{}-{}.v{CACHE_VERSION}.bake",
         id.seed, id.age_myr, id.size
-    ));
-    if !rebake && let Ok(bake) = read(&baked, id.size) {
-        return Ok(bake);
-    }
+    ))
+}
+
+/// The world of an instant whose rivers were carved before.
+pub fn known(id: WorldId) -> Option<Bake> {
+    read(&path(id), id.size).ok()
+}
+
+/// Carve rivers into an instant of the film, and remember the result.
+pub fn carve(gpu: &Gpu, id: WorldId, land: Exposure) -> io::Result<Bake> {
     let started = Instant::now();
-    let checkpoint = directory.join(format!("{}-{}.world", id.seed, id.age_myr));
-    let mut simulation = match Simulation::load(&checkpoint) {
-        Ok(simulation) => simulation,
-        Err(_) => {
-            say(&format!("simulating {} million years", id.age_myr));
-            let mut simulation = Simulation::new(WorldSettings {
-                seed: id.seed,
-                ..Default::default()
-            })?;
-            simulation.advance_to(
-                PlanetTime::at_year(u64::from(id.age_myr) * 1_000_000),
-                Fidelity::Representative,
-            )?;
-            simulation.save(&checkpoint)?;
-            simulation
-        }
-    };
-    say("carving mountains and rivers");
-    let bake = bake::bake(&simulation.snapshot(), id.size);
-    say(&format!(
-        "done after {:.0} s",
+    let bake = bake::bake(&land.develop(gpu));
+    println!(
+        "carved year {} million in {:.1} s",
+        id.age_myr,
         started.elapsed().as_secs_f32()
-    ));
-    write(&baked, &bake)?;
-    prune(&directory)?;
+    );
+    fs::create_dir_all(cache_directory())?;
+    write(&path(id), &bake)?;
+    prune(&cache_directory())?;
     Ok(bake)
 }
 

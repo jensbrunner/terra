@@ -1,11 +1,10 @@
-// Painted once at startup: planet-wide weather, and the 3D noise that shapes clouds.
+// Planet-wide weather, painted once per world, and the 3D noise that shapes clouds.
 //!include noise
 
 @group(0) @binding(0) var bake_climate: texture_2d_array<f32>;
-@group(0) @binding(1) var bake_height: texture_2d_array<f32>;
-@group(0) @binding(2) var linear: sampler;
-@group(0) @binding(3) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
-@group(0) @binding(4) var shape_out: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(1) var linear: sampler;
+@group(0) @binding(2) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
+@group(2) @binding(0) var shape_out: texture_storage_3d<rgba8unorm, write>;
 
 const QUARTER_PI: f32 = 0.78539816339;
 

@@ -5,13 +5,17 @@ use std::sync::mpsc;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3};
 use half::f16;
-use terra_core::PLANET_RADIUS_M;
+use terra_core::{
+    PLANET_RADIUS_M, cube,
+    planet::{molten, oceans},
+};
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
-    clouds, cube,
+    clouds,
+    film::Film,
     flora::Flora,
     gpu::{Gpu, Raster, Slot},
     massif, materials,
@@ -57,6 +61,7 @@ struct FrameData {
     wind: Vec3,
     clearance: f32,
     drift: [f32; 4],
+    era: [f32; 4],
 }
 
 /// Height ranges of one generated batch.
@@ -75,6 +80,72 @@ pub struct View {
     pub cut: bool,
     /// Rendered pixels per output pixel along each axis.
     pub scale: f32,
+    pub era: Era,
+}
+
+/// What the age of the planet does to the picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Era {
+    /// Million years since the planet formed.
+    pub now: f32,
+    /// Show the film instead of the ground one can land on.
+    pub film: bool,
+    /// Amount of cloud; 1 is an ordinary day.
+    pub cloud: f32,
+    /// How clearly plates and their edges show, 0..1.
+    pub plates: f32,
+}
+
+impl Era {
+    /// A still world at an age.
+    pub fn at(now: f32) -> Self {
+        Self {
+            now,
+            film: false,
+            cloud: 1.0,
+            plates: 0.0,
+        }
+    }
+
+    /// Time rushing by. Weather is a blur then, so the sky mostly clears.
+    pub fn passing(now: f32) -> Self {
+        let steam = (1.0 - molten(now)) * (1.0 - oceans(now));
+        Self {
+            now,
+            film: true,
+            cloud: 0.30 * oceans(now) + 2.6 * steam,
+            plates: 0.0,
+        }
+    }
+}
+
+/// Everything the renderer needs of one baked world. Made on any thread.
+pub struct Prepared {
+    bake: Bake,
+    maps: [TextureView; 3],
+    rivers: [Buffer; 3],
+}
+
+impl Prepared {
+    pub fn new(gpu: &Gpu, bake: Bake) -> Self {
+        let store = |label, bytes: &[u8]| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                // A world without rivers still needs something to bind.
+                contents: if bytes.is_empty() { &[0; 64] } else { bytes },
+                usage: BufferUsages::STORAGE,
+            })
+        };
+        Self {
+            maps: upload_maps(gpu, &bake),
+            rivers: [
+                store("reaches", bytemuck::cast_slice(&bake.rivers.reaches)),
+                store("river bins", bytemuck::cast_slice(&bake.rivers.bins)),
+                store("river lists", bytemuck::cast_slice(&bake.rivers.lists)),
+            ],
+            bake,
+        }
+    }
 }
 
 /// Size-dependent images.
@@ -105,6 +176,20 @@ struct Layouts {
     post: BindGroupLayout,
     cascade: BindGroupLayout,
     nothing: BindGroupLayout,
+    strata: BindGroupLayout,
+}
+
+/// What every world shares of the scene's bindings.
+struct Shared {
+    heights: TextureView,
+    normals: TextureView,
+    luts: [TextureView; 3],
+    linear: Sampler,
+    repeat: Sampler,
+    compare: Sampler,
+    materials: TextureView,
+    shape: TextureView,
+    massif: TextureView,
 }
 
 struct Pipelines {
@@ -113,6 +198,8 @@ struct Pipelines {
     reduce: ComputePipeline,
     probe: ComputePipeline,
     ground: RenderPipeline,
+    globe: RenderPipeline,
+    plates: RenderPipeline,
     shadow: RenderPipeline,
     light: RenderPipeline,
     mirror: RenderPipeline,
@@ -126,6 +213,10 @@ pub struct Renderer {
     pub planet: Planet,
     pub stats: Stats,
     pub output: TextureFormat,
+    pub film: Film,
+    film_scene: BindGroup,
+    strata: BindGroup,
+    shared: Shared,
     layouts: Layouts,
     tile_groups: [BindGroupLayout; 3],
     pipelines: Pipelines,
@@ -230,9 +321,67 @@ fn grid_indices(step: u16) -> Vec<u16> {
     }
     indices
 }
+impl Shared {
+    fn scene(
+        &self,
+        gpu: &Gpu,
+        layout: &BindGroupLayout,
+        [frame, tiles]: [&Buffer; 2],
+        maps: &[TextureView; 3],
+        weather: &TextureView,
+    ) -> BindGroup {
+        let view = BindingResource::TextureView;
+        gpu.bind(
+            layout,
+            &[
+                frame.as_entire_binding(),
+                tiles.as_entire_binding(),
+                view(&self.heights),
+                view(&self.normals),
+                view(&maps[0]),
+                view(&maps[1]),
+                view(&maps[2]),
+                view(&self.luts[0]),
+                view(&self.luts[1]),
+                view(&self.luts[2]),
+                BindingResource::Sampler(&self.linear),
+                BindingResource::Sampler(&self.repeat),
+                BindingResource::Sampler(&self.compare),
+                view(&self.materials),
+                view(weather),
+                view(&self.shape),
+            ],
+        )
+    }
+
+    fn patches(
+        &self,
+        gpu: &Gpu,
+        layout: &BindGroupLayout,
+        world: &Prepared,
+        patches: &Buffer,
+    ) -> BindGroup {
+        let view = BindingResource::TextureView;
+        gpu.bind(
+            layout,
+            &[
+                view(&world.maps[0]),
+                view(&world.maps[1]),
+                view(&world.maps[2]),
+                patches.as_entire_binding(),
+                world.rivers[0].as_entire_binding(),
+                world.rivers[1].as_entire_binding(),
+                world.rivers[2].as_entire_binding(),
+                view(&self.massif),
+            ],
+        )
+    }
+}
+
 impl Renderer {
-    pub fn new(gpu: &Gpu, bake: Bake, output: TextureFormat) -> Self {
-        let maps = upload_maps(gpu, &bake);
+    /// Starts with nothing but sea; see [`Self::settle_on`].
+    pub fn new(gpu: &Gpu, output: TextureFormat) -> Self {
+        let world = Prepared::new(gpu, Bake::blank());
         let store = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING;
         let tile_map = |label, format| {
             gpu.texture(
@@ -275,7 +424,7 @@ impl Renderer {
             Some(CompareFunction::GreaterEqual),
         );
         build_luts(gpu, &luts, &linear);
-        let [weather, shape] = clouds::paint(gpu, &maps[1], &maps[0], &linear);
+        let film = Film::new(gpu, &linear);
 
         let layouts = Layouts {
             scene: gpu.layout(&[
@@ -315,6 +464,7 @@ impl Renderer {
             post: gpu.layout(&[Slot::Float, Slot::Read]),
             cascade: gpu.layout(&[Slot::Uniform]),
             nothing: gpu.layout(&[]),
+            strata: gpu.layout(&[Slot::FloatArray]),
         };
         let tile_groups = [
             gpu.layout(&[
@@ -374,27 +524,47 @@ impl Renderer {
             usage: BufferUsages::INDEX,
         });
         let view = BindingResource::TextureView;
-        let scene = gpu.bind(
-            &layouts.scene,
-            &[
-                frame.as_entire_binding(),
-                tiles.as_entire_binding(),
-                view(&heights),
-                view(&normals),
-                view(&maps[0]),
-                view(&maps[1]),
-                view(&maps[2]),
-                view(&luts[0]),
-                view(&luts[1]),
-                view(&luts[2]),
-                BindingResource::Sampler(&linear),
-                BindingResource::Sampler(&repeat),
-                BindingResource::Sampler(&compare),
-                view(&materials),
-                view(&weather),
-                view(&shape),
-            ],
-        );
+        let massif = gpu
+            .device
+            .create_texture_with_data(
+                &gpu.queue,
+                &TextureDescriptor {
+                    label: Some("massif"),
+                    size: Extent3d {
+                        width: massif::SIZE as u32,
+                        height: massif::SIZE as u32,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: massif::SIZE.ilog2() + 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rg32Float,
+                    usage: TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(&massif::mips(massif::load())),
+            )
+            .create_view(&Default::default());
+        let shared = Shared {
+            heights,
+            normals,
+            luts,
+            linear,
+            repeat,
+            compare,
+            materials,
+            shape: clouds::shape(gpu),
+            massif,
+        };
+        let bind = |maps: &[TextureView; 3], weather: &TextureView| {
+            shared.scene(gpu, &layouts.scene, [&frame, &tiles], maps, weather)
+        };
+        let weather = clouds::weather(gpu, &world.maps[1], &shared.linear);
+        let scene = bind(&world.maps, &weather);
+        // Weather painted for one instant would flicker as time runs: the film keeps this one.
+        let film_scene = bind(&film.maps, &weather);
+        let strata = gpu.bind(&layouts.strata, &[view(&film.strata)]);
         let flora = Flora::new(gpu, &layouts.scene, &scene, &[ALBEDO, HDR]);
         let ocean = Ocean::new(gpu, &tile_groups[0]);
         let mirror = gpu
@@ -432,67 +602,25 @@ impl Renderer {
                 )
             })
             .collect();
-        let fixed = |label, bytes: &[u8]| {
-            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: BufferUsages::STORAGE,
-            })
-        };
-        let rivers = [
-            fixed("reaches", bytemuck::cast_slice(&bake.rivers.reaches)),
-            fixed("river bins", bytemuck::cast_slice(&bake.rivers.bins)),
-            fixed("river lists", bytemuck::cast_slice(&bake.rivers.lists)),
-        ];
-        let massif = gpu
-            .device
-            .create_texture_with_data(
-                &gpu.queue,
-                &TextureDescriptor {
-                    label: Some("massif"),
-                    size: Extent3d {
-                        width: massif::SIZE as u32,
-                        height: massif::SIZE as u32,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: massif::SIZE.ilog2() + 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: TextureFormat::Rg32Float,
-                    usage: TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                util::TextureDataOrder::LayerMajor,
-                bytemuck::cast_slice(&massif::mips(massif::load())),
-            )
-            .create_view(&Default::default());
-        let patch_group = gpu.bind(
-            &tile_groups[0],
-            &[
-                view(&maps[0]),
-                view(&maps[1]),
-                view(&maps[2]),
-                patches.as_entire_binding(),
-                rivers[0].as_entire_binding(),
-                rivers[1].as_entire_binding(),
-                rivers[2].as_entire_binding(),
-                view(&massif),
-            ],
-        );
+        let patch_group = shared.patches(gpu, &tile_groups[0], &world, &patches);
         let tile_out = gpu.bind(
             &tile_groups[1],
             &[
-                view(&heights),
+                view(&shared.heights),
                 scratch.as_entire_binding(),
-                view(&normals),
+                view(&shared.normals),
                 bounds.as_entire_binding(),
             ],
         );
         let probe_group = gpu.bind(&tile_groups[2], &[probe_out.as_entire_binding()]);
         Self {
-            planet: Planet::new(bake, TILE_LAYERS),
+            planet: Planet::new(world.bake, TILE_LAYERS),
             stats: Stats::default(),
             output,
+            film,
+            film_scene,
+            strata,
+            shared,
             layouts,
             tile_groups,
             pipelines,
@@ -528,6 +656,28 @@ impl Renderer {
     pub fn reload_shaders(&mut self, gpu: &Gpu) {
         self.pipelines = Pipelines::new(gpu, &self.layouts, &self.tile_groups, self.output);
         self.flora.reload(gpu, &self.layouts.scene, &[ALBEDO, HDR]);
+        self.film.reload(gpu);
+    }
+
+    /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
+    pub fn settle_on(&mut self, gpu: &Gpu, world: Prepared) {
+        let weather = clouds::weather(gpu, &world.maps[1], &self.shared.linear);
+        self.scene = self.shared.scene(
+            gpu,
+            &self.layouts.scene,
+            [&self.frame, &self.tiles],
+            &world.maps,
+            &weather,
+        );
+        self.patch_group = self
+            .shared
+            .patches(gpu, &self.tile_groups[0], &world, &self.patches);
+        self.planet = Planet::new(world.bake, TILE_LAYERS);
+        self.flora.uproot();
+        // Tiles of the old world still on their way must not land in the new one.
+        self.finished = mpsc::channel();
+        self.probed = mpsc::channel();
+        self.in_flight = 0;
     }
 
     fn resize(&mut self, gpu: &Gpu, size: [u32; 2], output: [u32; 2]) {
@@ -803,7 +953,8 @@ impl Renderer {
         let shift = (camera.position - old_position).as_vec3();
         let up = camera.position.normalize();
         let (shadow_clip, extents, shadowed) = Self::fit_cascades(view);
-        let shadowed = shadowed && view.sun.dot(up) > -0.1;
+        let era = view.era;
+        let shadowed = shadowed && view.sun.dot(up) > -0.1 && !era.film;
         let data = FrameData {
             clip_from_view: Mat4::from_translation(offset) * clip,
             view_from_clip: clip.inverse(),
@@ -832,7 +983,7 @@ impl Renderer {
             exposure: 1.0,
             focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
             delta: view.delta,
-            flags: u32::from(view.snap) | u32::from(fresh) << 1,
+            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(era.film) << 2,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
             drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.time)
@@ -840,6 +991,12 @@ impl Renderer {
                 .as_vec3()
                 .extend(0.0)
                 .to_array(),
+            era: [
+                era.cloud,
+                era.now,
+                if era.film { molten(era.now) } else { 0.0 },
+                era.plates,
+            ],
         };
         self.ocean.update(
             gpu,
@@ -873,14 +1030,21 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("targets exist after resize");
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.timer.begin();
-        self.flora.cull(
-            gpu,
-            &self.scene,
-            &self.planet,
-            camera.position,
-            &mut encoder,
-            self.timer.compute("cull"),
-        );
+        let scene = if era.film {
+            &self.film_scene
+        } else {
+            &self.scene
+        };
+        if !era.film {
+            self.flora.cull(
+                gpu,
+                &self.scene,
+                &self.planet,
+                camera.position,
+                &mut encoder,
+                self.timer.compute("cull"),
+            );
+        }
         if shadowed {
             for (c, (layer, group)) in self.cascades.iter().enumerate() {
                 let casters = runs(leaves, |center, radius| {
@@ -916,10 +1080,15 @@ impl Renderer {
                 timestamp_writes: self.timer.raster("ground"),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipelines.ground);
-            pass.set_bind_group(0, &self.scene, &[]);
-            self.draw_tiles(&mut pass, &seen, false);
-            self.flora.draw(&mut pass);
+            pass.set_bind_group(0, scene, &[]);
+            if era.film {
+                pass.set_pipeline(&self.pipelines.globe);
+                pass.draw(0..3, 0..1);
+            } else {
+                pass.set_pipeline(&self.pipelines.ground);
+                self.draw_tiles(&mut pass, &seen, false);
+                self.flora.draw(&mut pass);
+            }
         }
         {
             let clear = Operations {
@@ -936,13 +1105,14 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipelines.clouds);
-            pass.set_bind_group(0, &self.scene, &[]);
+            pass.set_bind_group(0, scene, &[]);
             pass.set_bind_group(1, &targets.clouds, &[]);
             pass.draw(0..3, 0..1);
         }
         self.ocean.draw(&mut encoder, self.timer.compute("waves"));
         self.screen(
             &mut encoder,
+            scene,
             "mirror",
             &self.pipelines.mirror,
             &self.nothing,
@@ -950,6 +1120,7 @@ impl Renderer {
         );
         self.screen(
             &mut encoder,
+            scene,
             "light",
             &self.pipelines.light,
             &targets.light,
@@ -968,6 +1139,7 @@ impl Renderer {
         let new = self.count as usize % 2;
         self.screen(
             &mut encoder,
+            scene,
             "taa",
             &self.pipelines.taa,
             &targets.taa[new],
@@ -975,11 +1147,30 @@ impl Renderer {
         );
         self.screen(
             &mut encoder,
+            scene,
             "post",
             &self.pipelines.post,
             &targets.post[new],
             target,
         );
+        if era.plates > 0.0 {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("plates"),
+                color_attachments: &[attachment(
+                    target,
+                    Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                )],
+                timestamp_writes: self.timer.raster("plates"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipelines.plates);
+            pass.set_bind_group(0, &self.film_scene, &[]);
+            pass.set_bind_group(1, &self.strata, &[]);
+            pass.draw(0..3, 0..1);
+        }
         self.timer.resolve(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
     }
@@ -999,6 +1190,7 @@ impl Renderer {
     fn screen(
         &self,
         encoder: &mut CommandEncoder,
+        scene: &BindGroup,
         label: &'static str,
         pipeline: &RenderPipeline,
         group: &BindGroup,
@@ -1017,7 +1209,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.scene, &[]);
+        pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(1, group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -1068,6 +1260,24 @@ impl Pipelines {
                     targets: &[ALBEDO, HDR],
                     depth: Some(CompareFunction::Greater),
                     cull: Some(Face::Back),
+                    ..Default::default()
+                },
+            ),
+            globe: gpu.raster(
+                &gpu.module("globe"),
+                &[&layouts.scene],
+                Raster {
+                    targets: &[ALBEDO, HDR],
+                    depth: Some(CompareFunction::Greater),
+                    ..Default::default()
+                },
+            ),
+            plates: gpu.raster(
+                &gpu.module("plates"),
+                &[&layouts.scene, &layouts.strata],
+                Raster {
+                    targets: &[output],
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     ..Default::default()
                 },
             ),

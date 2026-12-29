@@ -1,5 +1,5 @@
-//! Seeded gradient noise for the CPU bake. The GPU has its own copy in `noise.wgsl`;
-//! the two never need to agree, because the bake is only consumed as textures.
+//! Seeded gradient noise for the simulation. The GPU has its own copy in `noise.wgsl`;
+//! the two never need to agree, because results only ever reach it as textures.
 
 use glam::{DVec3, Vec3, ivec3};
 

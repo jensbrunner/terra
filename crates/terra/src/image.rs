@@ -3,11 +3,9 @@
 use std::{fs, io, path::Path};
 
 use glam::{DVec2, DVec3};
+use terra_core::cube;
 
-use crate::{
-    bake::{Bake, GUTTER},
-    cube,
-};
+use crate::bake::{Bake, GUTTER};
 
 pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {

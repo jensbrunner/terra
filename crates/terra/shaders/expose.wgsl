@@ -20,7 +20,9 @@ fn measure() {
         }
     }
     let mean = exp2(sum / max(weight, 1.0));
-    let goal = clamp(0.18 / mean * pow(mean, 0.12), 0.02, 12.0);
+    var goal = clamp(0.18 / mean * pow(mean, 0.12), 0.02, 12.0);
+    // The film has little cloud to hold the light down: keep its seas dark and its land deep.
+    if ((frame.flags & 4u) != 0u) { goal = min(goal * 0.62, 0.62); }
     let old = exposure[0];
     let rate = select(1.0 - exp(-frame.delta * 2.5), 1.0, old == 0.0 || (frame.flags & 1u) != 0u);
     exposure[0] = exp2(mix(log2(max(old, 1e-3)), log2(goal), rate));

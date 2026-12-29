@@ -5,11 +5,10 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec4};
 use std::f64::consts::FRAC_PI_4;
-use terra_core::PLANET_RADIUS_M;
+use terra_core::{PLANET_RADIUS_M, cube};
 
 use crate::{
     bake::{Bake, GUTTER},
-    cube::{self, FACES},
     flora::LAYERS,
 };
 
@@ -86,7 +85,7 @@ pub struct Patch {
 
 impl Patch {
     pub fn new(face: usize, uv: DVec2, half: f64, spacing: f64, layer: u32, bake: usize) -> Self {
-        let [n, u, v] = FACES[face];
+        let [n, u, v] = cube::FACES[face];
         let point = cube::direction(face, uv) * PLANET_RADIUS_M;
         let texel = (uv * 0.5 + 0.5) * bake as f64 - 0.5;
         let base = texel.floor();
@@ -349,7 +348,7 @@ impl Planet {
 
     pub fn tile(&self, key: TileKey, layer: u32, camera: DVec3) -> Tile {
         let uv = key.center();
-        let [n, u, v] = FACES[key.face as usize];
+        let [n, u, v] = cube::FACES[key.face as usize];
         let point = cube::direction(key.face as usize, uv) * PLANET_RADIUS_M;
         let edge = key.edge_m();
         // Fully morphed where the coarser neighbour begins.

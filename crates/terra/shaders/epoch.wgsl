@@ -1,0 +1,209 @@
+// Paints the planet-wide maps for any instant between two recorded moments.
+//
+// Crust is followed along with its plate, so continents slide instead of fading, and the finer
+// landscape is noise fixed to the rock, so a range keeps its shape wherever it drifts.
+//!include noise
+
+const QUARTER_PI: f32 = 0.78539816339;
+
+struct Epoch {
+    mix_: f32, n: i32, size: i32, now: f32,
+    molten: f32, wet: f32, steam: f32, spare: f32,
+    eye: vec4f,                     // where from, and the cosine beyond which nothing is seen
+};
+// Rotations as quaternions: from the world now to the rock's own frame, and from there to the
+// world at each of the two moments.
+struct Turn { home: vec4f, a: vec4f, b: vec4f, plate: vec4f };   // plate: colour, number
+
+@group(0) @binding(0) var<uniform> epoch: Epoch;
+@group(0) @binding(1) var<storage, read> cells: array<u32>;     // moment A, then B
+@group(0) @binding(2) var<storage, read> turns: array<Turn>;
+@group(0) @binding(3) var<storage, read> names: array<u32>;     // terrane slot to turn, A then B
+@group(0) @binding(4) var home_shape: texture_2d_array<f32>;    // warp in xyz, ranges in w
+@group(0) @binding(5) var home_ground: texture_2d_array<f32>;   // hills, coast, hardness, swell
+@group(0) @binding(6) var linear: sampler;
+@group(0) @binding(7) var height_out: texture_storage_2d_array<r32float, write>;
+@group(0) @binding(8) var climate_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(9) var ground_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(10) var strata_out: texture_storage_2d_array<rgba8unorm, write>;
+
+fn face_direction(face: u32, uv: vec2f) -> vec3f {
+    let t = tan(uv * QUARTER_PI);
+    switch face {
+        case 0u: { return normalize(vec3f(1.0, t.x, t.y)); }
+        case 1u: { return normalize(vec3f(-1.0, -t.x, t.y)); }
+        case 2u: { return normalize(vec3f(-t.x, 1.0, t.y)); }
+        case 3u: { return normalize(vec3f(t.x, -1.0, t.y)); }
+        case 4u: { return normalize(vec3f(-t.y, t.x, 1.0)); }
+        default: { return normalize(vec3f(t.y, t.x, -1.0)); }
+    }
+}
+
+struct Spot { uv: vec2f, face: u32 };   // uv in -1..1
+fn locate(d: vec3f) -> Spot {
+    let a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return Spot(atan(vec2f(select(d.y, -d.y, d.x < 0.0), d.z) / a.x) / QUARTER_PI, select(0u, 1u, d.x < 0.0));
+    } else if (a.y >= a.z) {
+        return Spot(atan(vec2f(select(-d.x, d.x, d.y < 0.0), d.z) / a.y) / QUARTER_PI, select(2u, 3u, d.y < 0.0));
+    }
+    return Spot(atan(vec2f(d.y, select(-d.x, d.x, d.z < 0.0)) / a.z) / QUARTER_PI, select(4u, 5u, d.z < 0.0));
+}
+
+fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+
+fn cubic(t: f32) -> vec4f {
+    let s = 1.0 - t;
+    return vec4f(s * s * s, 3.0 * t * t * t - 6.0 * t * t + 4.0,
+        3.0 * s * s * s - 6.0 * s * s + 4.0, t * t * t) / 6.0;
+}
+
+fn cell_at(moment: u32, face: u32, at: vec2<i32>) -> vec3<u32> {
+    let stride = epoch.n + 4;
+    let c = clamp(at + 2, vec2(0), vec2(stride - 1));
+    let i = u32((i32(moment * 6u + face) * stride + c.y) * stride + c.x) * 3u;
+    return vec3<u32>(cells[i], cells[i + 1u], cells[i + 2u]);
+}
+
+struct Rock {
+    own: f32,                       // how much of this terrane lies here
+    height: f32, fold: f32, warmth: f32,
+    wet: vec4f,                     // rain, trees, grass, root of ice
+    edge: vec4f,                    // ridge, trench, collision; age of the sea floor
+};
+
+// Smoothed crust of one terrane around a point, ignoring its neighbours.
+fn gather(moment: u32, d: vec3f, turn: u32) -> Rock {
+    let s = locate(d);
+    let q = (s.uv * 0.5 + 0.5) * f32(epoch.n) - 0.5;
+    let base = floor(q);
+    let f = q - base;
+    let wx = cubic(f.x);
+    let wy = cubic(f.y);
+    var r = Rock(0.0, 0.0, 0.0, 0.0, vec4f(0.0), vec4f(0.0));
+    for (var j = 0; j < 4; j++) {
+        for (var i = 0; i < 4; i++) {
+            let c = cell_at(moment, s.face, vec2<i32>(base) + vec2(i - 1, j - 1));
+            if (names[moment * 256u + (c.z & 255u)] != turn) { continue; }
+            let w = wx[i] * wy[j];
+            r.own += w;
+            r.height += w * (f32(c.x & 65535u) - 32768.0);
+            r.fold += w * f32((c.x >> 16u) & 255u) / 255.0;
+            r.warmth += w * (f32(c.x >> 24u) * 0.5 - 64.0);
+            r.wet += w * unpack4x8unorm(c.y) * vec4f(255.0 / 32.0, 1.0, 1.0, 255.0 / 4.0);
+            let kind = (c.z >> 21u) & 7u;
+            let vigour = f32((c.z >> 16u) & 31u) / 31.0;
+            let age = f32(c.z >> 24u);
+            r.edge += w * vec4f(select(0.0, vigour, kind == 1u), select(0.0, vigour, kind == 2u), select(0.0, vigour, kind == 3u), age / 255.0);
+        }
+    }
+    return r;
+}
+
+fn blend(a: Rock, b: Rock, t: f32) -> Rock {
+    // Crust seen at only one of the moments is taken from there.
+    let wa = (1.0 - t) * a.own;
+    let wb = t * b.own;
+    let u = wa / max(a.own, 1e-4);
+    let v = wb / max(b.own, 1e-4);
+    return Rock(wa + wb, a.height * u + b.height * v, a.fold * u + b.fold * v, a.warmth * u + b.warmth * v,
+        a.wet * u + b.wet * v, a.edge * u + b.edge * v);
+}
+
+fn home_uv(d: vec3f) -> vec3f {
+    let s = locate(d);
+    let size = f32(textureDimensions(home_shape).x);
+    return vec3f(((s.uv * 0.5 + 0.5) * (size - 4.0) + 2.0) / size, f32(s.face));
+}
+
+struct Land { height: f32, climate: vec4f, ground: vec4f, edge: vec4f };
+
+fn land_of(r: Rock, shape: vec4f, ground: vec4f) -> Land {
+    let k = 1.0 / max(r.own, 1e-4);
+    let bed = r.height * k;
+    let fold = r.fold * k;
+    let wet = r.wet * k;
+    let dry = smoothstep(-300.0, 500.0, bed);
+    let upland = smoothstep(900.0, 3400.0, bed);
+    let relief = clamp(0.10 + 0.30 * ground.w + 1.35 * fold + 0.60 * upland, 0.03, 1.1) * dry;
+    // A broad shallow shelf before the slope.
+    var h = bed;
+    if (bed < 0.0) { h = bed * max(smoothstep(0.0, -900.0, bed), 0.15); }
+    h += (shape.w - 0.30) * 6200.0 * relief * (1.0 - 0.75 * epoch.molten);
+    h += ground.y * 1150.0 * (1.0 - upland) * smoothstep(-2500.0, -400.0, bed);
+    h += ground.x * (160.0 + 900.0 * relief);
+    h += (shape.w - 0.4) * 500.0 * smoothstep(-1500.0, -3000.0, bed);
+    // Less than the true lapse: what is finer than a range would only speckle the snow.
+    let warmth = r.warmth * k - 0.0030 * (max(h, 0.0) - max(bed, 0.0));
+    let ice = wet.w * wet.w;
+    return Land(h, vec4f(warmth, wet.x + epoch.steam * 3.0, 0.0, relief),
+        vec4f(wet.y, wet.z, ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0)), r.edge * k);
+}
+
+@compute @workgroup_size(8, 8)
+fn paint(@builtin(global_invocation_id) id: vec3<u32>) {
+    let stride = epoch.size + 4;
+    let at = vec2<i32>(id.xy);
+    if (any(at >= vec2(stride))) { return; }
+    let d = face_direction(id.z, (vec2f(at) - 1.5) / f32(epoch.size) * 2.0 - 1.0);
+    if (dot(d, epoch.eye.xyz) < epoch.eye.w) { return; }
+
+    // Which terranes may lie here: whatever covers the four nearest cells at either moment.
+    var list: array<u32, 6>;
+    var count = 0u;
+    let s = locate(d);
+    let base = vec2<i32>(floor((s.uv * 0.5 + 0.5) * f32(epoch.n) - 0.5));
+    for (var k = 0u; k < 8u; k++) {
+        let c = cell_at(k >> 2u, s.face, base + vec2<i32>(i32(k & 1u), i32((k >> 1u) & 1u)));
+        let turn = names[(k >> 2u) * 256u + (c.z & 255u)];
+        var known = false;
+        for (var i = 0u; i < count; i++) { known = known || list[i] == turn; }
+        if (!known && count < 6u) {
+            list[count] = turn;
+            count++;
+        }
+    }
+    var h = 0.0;
+    var climate = vec4f(0.0);
+    var ground = vec4f(0.0);
+    var edge = vec4f(0.0);
+    var total = 0.0;
+    var first = vec4f(0.0, 0.0, 0.0, -1.0);     // colour and weight of the two strongest plates
+    var second = first;
+    var number = -1.0;
+    for (var i = 0u; i < count; i++) {
+        let turn = turns[list[i]];
+        let home = turned(turn.home, d);
+        let uv = home_uv(home);
+        let shape = textureSampleLevel(home_shape, linear, uv.xy, i32(uv.z), 0.0);
+        let bent = normalize(home + shape.xyz * 0.062);
+        let r = blend(gather(0u, turned(turn.a, bent), list[i]), gather(1u, turned(turn.b, bent), list[i]), epoch.mix_);
+        if (r.own < 1e-3) { continue; }
+        let l = land_of(r, shape, textureSampleLevel(home_ground, linear, uv.xy, i32(uv.z), 0.0));
+        // Sharper than linear, so sutures between terranes stay narrow.
+        let w = r.own * r.own;
+        h += l.height * w;
+        climate += l.climate * w;
+        ground += l.ground * w;
+        edge += l.edge * w;
+        total += w;
+        if (turn.plate.w == number) { first.w += r.own; }
+        else if (r.own > first.w) { second = first; first = vec4f(turn.plate.xyz, r.own); number = turn.plate.w; }
+        else if (r.own > second.w) { second = vec4f(turn.plate.xyz, r.own); }
+    }
+    let k = 1.0 / max(total, 1e-5);
+    h *= k;
+    climate *= k;
+    ground *= k;
+    edge *= k;
+    let line = select(0.0, 1.0 - smoothstep(0.10, 0.45, (first.w - second.w) / max(first.w + second.w, 1e-3)), second.w > 0.0);
+    // Ridges glow yellow, trenches blue, collisions red, and plates that slide past each other white.
+    let pull = edge.xyz * edge.xyz + 1e-5;
+    let kind = (vec3f(1.0, 0.72, 0.12) * pull.x + vec3f(0.10, 0.45, 1.0) * pull.y + vec3f(1.0, 0.10, 0.05) * pull.z
+        + vec3f(0.8) * 2e-4) / (pull.x + pull.y + pull.z + 2e-4);
+    let ink = mix(0.20, 0.92, line);
+    textureStore(height_out, at, id.z, vec4f(h, 0.0, 0.0, 0.0));
+    textureStore(climate_out, at, id.z, climate);
+    textureStore(ground_out, at, id.z, ground);
+    textureStore(strata_out, at, id.z, vec4f(mix(first.xyz * first.xyz, kind, line) * ink, ink));
+}

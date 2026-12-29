@@ -1,52 +1,14 @@
-//! Headless planet data and numerical simulation.
+//! The life of a planet: plates, crust, sea, air, ice and plants, without any drawing.
 //!
-//! `terra-core` is the authoritative physical model. It owns the icosphere mesh,
-//! the fixed calendar, generated initial terrain, tectonics, climate, hydrology,
-//! snapshots and checkpoints. It has no renderer, camera, GPU or cube-sphere
-//! code; presentation layers consume [`simulation::WorldSnapshot`] and must not
-//! mutate physical state.
-//!
-//! # Modules
-//!
-//! - [`mesh`] — icosphere topology, cell addressing and canonical interpolation.
-//! - [`time`] — exact 365-day calendar in milliseconds.
-//! - [`terrain`] — seeded initial continents and inherited erosion.
-//! - [`hydrology`] — depression-filled flow routing and basin discovery.
-//! - [`simulation`] — step orchestration, fidelity and immutable snapshots.
-//! - [`tectonics`] — plate material, motion, boundaries and sea level.
-//!
-//! `checkpoint`, `climate` and `random` are private implementation modules; their
-//! contracts are documented locally and in `docs/simulation.md`.
-//!
-//! # Units and conventions
-//!
-//! Distances are metres, times are milliseconds on a fixed 365-day year, and
-//! elevations in [`simulation::WorldSnapshot`] are relative to that snapshot's
-//! sea datum. Geographic directions are unit `DVec3` values in a planet-fixed
-//! right-handed frame with north on +Z. See `docs/simulation.md` for the
-//! full unit table.
-//!
-//! # Invariants
-//!
-//! - Physical state is authoritative; derived detail cannot change history.
-//! - [`simulation::Simulation::advance_to`] never moves time backwards.
-//! - Total water is conserved; sea level is derived from the liquid ocean volume.
-//! - Seeded generation is deterministic: `Random` draw order and the value-noise
-//!   lattice are compatibility contracts, not free parameters.
-//! - Checkpoint version 1 has no migrations; changing field order or types breaks
-//!   existing saves.
-//!
-//! Deep architecture: `docs/simulation.md`.
+//! [`planet::Planet`] steps a million years at a time and yields [`record::Moment`]s, which are
+//! all the rest of the program ever sees. How it works and why: `docs/simulation.md`.
 
-mod checkpoint;
-mod climate;
-pub mod hydrology;
-pub mod mesh;
-mod random;
-pub mod simulation;
-pub mod tectonics;
-pub mod terrain;
-pub mod time;
+pub mod climate;
+pub mod cube;
+pub mod grid;
+pub mod noise;
+pub mod planet;
+pub mod plates;
+pub mod record;
 
-/// Mean planetary radius used for all spherical geometry, in metres.
 pub const PLANET_RADIUS_M: f64 = 6_371_000.0;
