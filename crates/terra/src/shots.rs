@@ -10,7 +10,7 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
-    bake::Bake,
+    bake::{Bake, Climate, Soil},
     camera::Camera,
     ear::{Around, Ear},
     gpu::Gpu,
@@ -159,9 +159,14 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                 let at = |dx: isize, dy: isize| padded.at(face, x as isize + dx, y as isize + dy);
                 let i = at(0, 0);
                 let h = bake.height[i];
-                let [temperature, rain, shaped, relief] = bake.climate[i];
+                let Climate {
+                    warmth: temperature,
+                    rain,
+                    shaped,
+                    relief,
+                } = bake.climate[i];
                 let drained = bake.drained[i];
-                let [trees, _, ice, _] = bake.ground[i];
+                let Soil { trees, ice, .. } = bake.ground[i];
                 let ring =
                     [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| bake.height[at(dx, dy)]);
                 let high = ring.into_iter().fold(f32::MIN, f32::max);

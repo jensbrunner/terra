@@ -12,6 +12,7 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
+    bake::{Climate, Soil},
     gpu::{Gpu, Layout, Slot},
     life::{EVERY, Life},
 };
@@ -93,8 +94,8 @@ pub struct Exposure {
 pub struct Fields {
     pub size: usize,
     pub height: Vec<f32>,
-    pub climate: Vec<[f32; 4]>,
-    pub ground: Vec<[f32; 4]>,
+    pub climate: Vec<Climate>,
+    pub ground: Vec<Soil>,
 }
 
 fn color_of(id: u32) -> [f32; 4] {
@@ -428,8 +429,8 @@ impl Exposure {
         Fields {
             size: SIZE,
             height: bytemuck::pod_collect_to_vec(&interior(0, 4)),
-            climate: halves(1),
-            ground: halves(2),
+            climate: bytemuck::cast_vec(halves(1)),
+            ground: bytemuck::cast_vec(halves(2)),
         }
     }
 }

@@ -300,12 +300,12 @@ fn upload_maps(gpu: &Gpu, bake: &Bake) -> [TextureView; 3] {
         make(
             "bake climate",
             TextureFormat::Rgba16Float,
-            bytemuck::cast_slice(&halves(&bake.climate)),
+            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&bake.climate))),
         ),
         make(
             "bake ground",
             TextureFormat::Rgba16Float,
-            bytemuck::cast_slice(&halves(&bake.ground)),
+            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&bake.ground))),
         ),
     ]
 }

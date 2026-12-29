@@ -21,18 +21,43 @@ use crate::{
     rivers::Rivers,
 };
 
-/// Channels of [`Bake::climate`] and [`Bake::ground`] are documented at the push site.
+/// A texel of the climate map; `Climate` in `maps.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Climate {
+    /// Mean temperature of the ground in °C.
+    pub warmth: f32,
+    /// Precipitation in m a year.
+    pub rain: f32,
+    /// How far ice has shaped it, 0..1.
+    pub shaped: f32,
+    /// 0..1.
+    pub relief: f32,
+}
+
+/// A texel of the ground map; `Soil` in `maps.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Soil {
+    /// Cover, 0..1.
+    pub trees: f32,
+    /// Cover, 0..1.
+    pub grass: f32,
+    /// Thickness in m.
+    pub ice: f32,
+    /// Of the rock, 0..1.
+    pub hardness: f32,
+}
+
 pub struct Bake {
     /// Interior texels per face edge.
     pub size: usize,
     /// Eroded bed height in metres above sea level, with gutter. Lakes are filled to the brim.
     pub height: Vec<f32>,
-    /// `[temperature °C, precipitation m/yr, how far ice has shaped it 0..1, relief 0..1]`.
-    pub climate: Vec<[f32; 4]>,
+    pub climate: Vec<Climate>,
     /// log2(1 + drained km²).
     pub drained: Vec<f32>,
-    /// `[tree cover, grass cover, ice thickness m, rock hardness 0..1]`.
-    pub ground: Vec<[f32; 4]>,
+    pub ground: Vec<Soil>,
     pub rivers: Rivers,
 }
 
@@ -44,9 +69,16 @@ impl Bake {
         Self {
             size,
             height: vec![-4000.0; count],
-            climate: vec![[10.0, 0.7, 0.0, 0.0]; count],
+            climate: vec![
+                Climate {
+                    warmth: 10.0,
+                    rain: 0.7,
+                    ..Default::default()
+                };
+                count
+            ],
             drained: vec![0.0; count],
-            ground: vec![[0.0; 4]; count],
+            ground: vec![Soil::default(); count],
             rivers: Rivers {
                 bins: vec![0; 6 * size * size + 1],
                 ..Default::default()
@@ -176,11 +208,13 @@ pub(crate) fn route(cells: Cells, height: &[f32], rain: &[f32], carved: bool) ->
 pub fn carve(land: &Fields) -> Land {
     let size = land.size;
     // What the land would look like if rivers did nothing; how hard it is; how much it rains.
-    let channel = |maps: &[[f32; 4]], k: usize| -> Vec<f32> { maps.iter().map(|m| m[k]).collect() };
+    let climate_map =
+        |of: fn(&Climate) -> f32| -> Vec<f32> { land.climate.iter().map(of).collect() };
+    let soil_map = |of: fn(&Soil) -> f32| -> Vec<f32> { land.ground.iter().map(of).collect() };
     let mut levels = vec![[
         land.height.clone(),
-        channel(&land.ground, 3),
-        channel(&land.climate, 1),
+        soil_map(|s| s.hardness),
+        climate_map(|c| c.rain),
     ]];
     while levels.len() < 3 {
         let last = levels.last().expect("starts with one");
@@ -226,18 +260,18 @@ pub fn carve(land: &Fields) -> Land {
     let warmth: Vec<f32> = (0..height.len())
         .into_par_iter()
         .map(|i| {
-            land.climate[i][0] - climate::LAPSE * (height[i].max(0.0) - land.height[i].max(0.0))
+            land.climate[i].warmth - climate::LAPSE * (height[i].max(0.0) - land.height[i].max(0.0))
         })
         .collect();
     let mut land = Land::new(Start {
         size,
         bed: height,
         warmth,
-        rain: channel(&land.climate, 1),
-        hardness: channel(&land.ground, 3),
-        relief: channel(&land.climate, 3),
-        trees: channel(&land.ground, 0),
-        grass: channel(&land.ground, 1),
+        rain: climate_map(|c| c.rain),
+        hardness: soil_map(|s| s.hardness),
+        relief: climate_map(|c| c.relief),
+        trees: soil_map(|s| s.trees),
+        grass: soil_map(|s| s.grass),
     });
     // The last ice age, from one mild spell to the next.
     const STEPS: u32 = 40;

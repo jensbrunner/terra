@@ -14,7 +14,7 @@ use terra_core::{
 };
 
 use crate::{
-    bake::{self, Bake},
+    bake::{self, Bake, Climate, Soil},
     ice::SHAPED,
     rivers,
 };
@@ -165,18 +165,31 @@ impl Land {
             .par_iter()
             .map(|w| (w / SHAPED).min(1.0))
             .collect();
-        let join = |parts: [&[f32]; 4]| -> Vec<[f32; 4]> {
-            let maps = parts.map(|p| padded.pad(p));
-            (0..padded.count())
-                .into_par_iter()
-                .map(|i| [maps[0][i], maps[1][i], maps[2][i], maps[3][i]])
-                .collect()
-        };
+        let [warmth, rain, shaped, relief] =
+            [&warmth, &self.rain, &shaped, &self.relief].map(|p| padded.pad(p));
+        let [trees, grass, ice, hardness] =
+            [&self.trees, &self.grass, &self.ice, &self.hardness].map(|p| padded.pad(p));
         Bake {
             size,
-            climate: join([&warmth, &self.rain, &shaped, &self.relief]),
+            climate: (0..padded.count())
+                .into_par_iter()
+                .map(|i| Climate {
+                    warmth: warmth[i],
+                    rain: rain[i],
+                    shaped: shaped[i],
+                    relief: relief[i],
+                })
+                .collect(),
             drained: padded.pad(&logs),
-            ground: join([&self.trees, &self.grass, &self.ice, &self.hardness]),
+            ground: (0..padded.count())
+                .into_par_iter()
+                .map(|i| Soil {
+                    trees: trees[i],
+                    grass: grass[i],
+                    ice: ice[i],
+                    hardness: hardness[i],
+                })
+                .collect(),
             height: bed,
             rivers,
         }

@@ -159,8 +159,8 @@ fn read(path: &Path, size: usize) -> io::Result<Bake> {
     let mut bake = Bake {
         size,
         height: vec![0.0; count],
-        climate: vec![[0.0; 4]; count],
-        ground: vec![[0.0; 4]; count],
+        climate: vec![Default::default(); count],
+        ground: vec![Default::default(); count],
         drained: vec![0.0; count],
         rivers: Rivers::default(),
     };
@@ -192,7 +192,12 @@ mod tests {
     fn a_carved_world_reads_back_as_written() {
         let mut bake = Bake::blank();
         bake.height[7] = 123.0;
-        bake.ground[9] = [1.0, 2.0, 3.0, 4.0];
+        bake.ground[9] = crate::bake::Soil {
+            trees: 1.0,
+            grass: 2.0,
+            ice: 3.0,
+            hardness: 4.0,
+        };
         bake.rivers.reaches = vec![Reach::default(); 3];
         bake.rivers.lists = vec![2, 1, 0];
         let folder = std::env::temp_dir().join(format!("terra-test-{}", std::process::id()));

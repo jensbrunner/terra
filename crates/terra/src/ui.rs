@@ -8,7 +8,12 @@ use glam::DVec3;
 use terra_core::cube;
 use wgpu::*;
 
-use crate::{bake::Bake, film::Facts, gpu::Gpu, pace};
+use crate::{
+    bake::{Bake, Climate, Soil},
+    film::Facts,
+    gpu::Gpu,
+    pace,
+};
 
 /// The slider that sets how fast time runs.
 pub struct Pace {
@@ -135,8 +140,15 @@ pub struct Place {
 pub fn place(bake: &Bake, direction: DVec3) -> Place {
     let (face, uv) = cube::locate(direction);
     let i = bake.index(face, uv);
-    let [temperature, rain, _, relief] = bake.climate[i];
-    let [trees, grass, ice, _] = bake.ground[i];
+    let Climate {
+        warmth: temperature,
+        rain,
+        relief,
+        ..
+    } = bake.climate[i];
+    let Soil {
+        trees, grass, ice, ..
+    } = bake.ground[i];
     let land = bake.height[i] > 0.0;
     let name = match () {
         () if ice > 50.0 => "Ice sheet",

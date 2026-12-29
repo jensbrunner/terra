@@ -1,10 +1,10 @@
 //! What the listener stands among: turns the world around the camera into a `sound::Scene`.
 
-use glam::{DVec3, Vec4};
+use glam::DVec3;
 use terra_core::PLANET_RADIUS_M;
 
 use crate::{
-    bake::Bake,
+    bake::{Bake, Climate, Soil},
     camera::Camera,
     render::SPOTS,
     sound::{Scene, Tread},
@@ -92,8 +92,15 @@ impl Ear {
         };
         let (face, uv) = terra_core::cube::locate(up);
         let i = bake.index(face, uv);
-        let [temperature, rain, _, relief] = bake.climate[i];
-        let [trees, grass, ice, _] = Vec4::from(bake.ground[i]).to_array();
+        let Climate {
+            warmth: temperature,
+            rain,
+            relief,
+            ..
+        } = bake.climate[i];
+        let Soil {
+            trees, grass, ice, ..
+        } = bake.ground[i];
         let low = (-a.clearance / 70.0).exp() as f32;
 
         // The nearest water of each kind, and its side.
