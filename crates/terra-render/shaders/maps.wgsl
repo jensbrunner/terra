@@ -7,6 +7,19 @@ fn cubic(t: f32) -> vec4f {
         3.0 * s * s * s - 6.0 * s * s + 4.0, t * t * t) / 6.0;
 }
 
+// The same weights for the hardware's linear filter: two taps along each axis instead of four.
+// Straight interpolation would show the 10 km cells of the maps as facets and as edges of snow and ice.
+struct Taps { low: vec2f, high: vec2f, share: vec2f };
+fn cubic_taps(texel: vec2f) -> Taps {
+    let q = texel - 0.5;
+    let base = floor(q);
+    let x = cubic(q.x - base.x);
+    let y = cubic(q.y - base.y);
+    let a = vec2f(x.x + x.y, y.x + y.y);
+    let b = vec2f(x.z + x.w, y.z + y.w);
+    return Taps(base - 0.5 + vec2f(x.y, y.y) / a, base + 1.5 + vec2f(x.w, y.w) / b, b);
+}
+
 struct Climate {
     warmth: f32,                     // yearly mean, °C
     rain: f32,                       // metres a year

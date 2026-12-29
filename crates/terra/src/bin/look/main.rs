@@ -20,6 +20,7 @@ look check           a life, a carved land and the views against those kept  [--
 look flight            orbit to ground, with frame times, to build/look/flight
 look ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
 look walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
+look walls           search the land for torn ground, and photograph the worst, to build/look/walls   [--show n] [--skip n]
 look sound           what the planet sounds like in seven places, to build/look/sound
 look panel           the interface, to build/look/panel.png
 look film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat|peak] [--height m] [--pitch down] [--plates] [--still]
@@ -73,7 +74,7 @@ fn main() {
         "sheet" => return sheet(&args),
         "massif" => return massif::picture("build/look/massif.png".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
-        "shots" | "check" | "ages" | "flight" | "walk" | "panel" | "film" | "map" => {}
+        "shots" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film" | "map" => {}
         _ => return println!("{HELP}"),
     }
     let mut id = LandId::default();
@@ -124,6 +125,11 @@ fn main() {
             shots::ages(&gpu, renderer, &out, size, land, &shot, &years);
         }
         "panel" => shots::panel(&gpu, renderer, id, size, "build/look/panel.png".as_ref()),
+        "walls" => {
+            let out = args.out("build/look/walls");
+            let which = [args.number("--skip", 0), args.number("--show", 6)];
+            shots::walls(&gpu, renderer, &out, size, which);
+        }
         "walk" => shots::walk(&gpu, renderer, &args.out("build/look/walk"), size),
         "flight" => {
             let out = args.out("build/look/flight");

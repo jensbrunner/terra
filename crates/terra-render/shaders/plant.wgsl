@@ -52,10 +52,8 @@ fn plant(@builtin(global_invocation_id) id: vec3<u32>) {
     let broad = broad_of(mask(p, n, 2u, 1024.0).a - 0.5, wander);
     let patches = patches_of(mask(p, n, 5u, 512.0).r - 0.5, broad, wander);
     let small = mask(p, n, 2u, 64.0).a - 0.5;
-    let c = cover_at(Place(height, steep, data.z, data.w,
-        climate_of(textureSampleLevel(land_climate, linear, map, t.face, 0.0)),
-        soil_of(textureSampleLevel(land_ground, linear, map, t.face, 0.0)),
-        textureSampleLevel(land_height, linear, map, t.face, 0.0).x, broad, patches, small));
+    let nature = nature_at(map, t.face);
+    let c = cover_at(Place(height, steep, data.z, data.w, nature.climate, nature.soil, nature.base, broad, patches, small));
     let at = q + up * height;
     let shade = mix(0.75, 1.3, k.x);
     if (layer == 0u) {

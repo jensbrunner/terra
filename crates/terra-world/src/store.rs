@@ -59,12 +59,14 @@ pub fn known(id: LandId) -> Option<(Land, Maps)> {
     let mut input = DeflateDecoder::new(io::BufReader::new(file));
     let land = Land::read(&mut input, id.size).ok()?;
     // A land that has changed since it was last looked at has no maps yet.
-    let maps = read(&path(id, "maps"), id.size).unwrap_or_else(|_| {
+    let mut maps = read(&path(id, "maps"), id.size).unwrap_or_else(|_| {
         let mut maps = land.maps();
         // Only the next visit is slower if this fails.
         let _ = write(&path(id, "maps"), &mut maps);
         maps
     });
+    // Quick to do again, and lands saved by older versions left cells out.
+    maps.rivers.file(id.size);
     Some((land, maps))
 }
 

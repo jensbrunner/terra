@@ -54,12 +54,14 @@ pub enum Site {
     Fjord,
     /// A sizeable river through wooded lowland.
     River,
+    /// The edge of an ice sheet over level ground.
+    Sheet,
 }
 
-const SITES: [Site; 11] = {
+const SITES: [Site; 12] = {
     use Site::*;
     [
-        Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River,
+        Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River, Sheet,
     ]
 };
 
@@ -190,6 +192,9 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
                     Site::Glacier if (60.0..500.0).contains(&ice) && relief > 0.3 => {
                         relief * 900.0 - (ice - 200.0).abs() + (high - low).min(1500.0)
                             - (temperature + 4.0).abs() * 60.0
+                    }
+                    Site::Sheet if h > 0.0 && ice > 20.0 && relief < 0.3 => {
+                        500.0 - (ice - 120.0).abs() - relief * 800.0 - drained.min(20.0) * 5.0
                     }
                     Site::Trough if h > 20.0 && ice < 1.0 && relief > 0.3 => {
                         shaped * 1500.0 + (high - low).min(1500.0) + temperature.min(6.0) * 60.0
@@ -807,6 +812,69 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
          closest {closest:.2} m from a surface; stood still for {held} frames",
         (pilot.position.normalize() - site).length() * PLANET_RADIUS_M
     );
+}
+
+/// Search the land for torn ground: sudden steps that no slope leads up to. Photographs the worst.
+pub fn walls(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &Path,
+    size: [u32; 2],
+    [skip, show]: [usize; 2],
+) {
+    const PLACES: usize = 9_000;
+    // Tiles some 5 km across, sampled every 19 m.
+    const HALF: f64 = 1.0 / 2048.0;
+    let maps = &renderer.tiles.tree.maps;
+    let (cells, padded) = (Cells(maps.size), Padded(maps.size));
+    // Rivers, coasts and ice are where ground has been torn before.
+    let places: Vec<DVec3> = (0..cells.count())
+        .filter(|&i| {
+            let h = padded.sample(&maps.height, cells.direction(i));
+            let river = maps.rivers.bins[i + 1] > maps.rivers.bins[i];
+            h > -200.0 && (river || h < 150.0)
+        })
+        .map(|i| cells.direction(i))
+        .collect();
+    let stride = (places.len() / PLACES).max(1);
+    let places: Vec<_> = places.into_iter().step_by(stride).collect();
+    let started = Instant::now();
+    let mut found = renderer.tiles.walls(gpu, &places, HALF);
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let over = |least: f32| found.iter().filter(|f| f.0 > least).count();
+    println!(
+        "{} places in {:.1} s: steps over 60 m in {}, 30 m in {}, 15 m in {}, 8 m in {}",
+        places.len(),
+        started.elapsed().as_secs_f32(),
+        over(60.0),
+        over(30.0),
+        over(15.0),
+        over(8.0)
+    );
+    let mut shown: Vec<DVec3> = Vec::new();
+    for (step, at) in found.into_iter().skip(skip) {
+        if shown.len() == show {
+            break;
+        }
+        // Not the same wall twice.
+        if shown.iter().any(|s| s.dot(at) > 0.999_99) {
+            continue;
+        }
+        shown.push(at);
+        let ground = renderer.probe(gpu, &[at])[0].max(0.0);
+        let from = beside(at, [0.0, -900.0]);
+        let camera = Camera::looking(from, ground + 450.0, 0.0, -24.0);
+        let mut view = still(camera, sun_for(at, 0.0, [35.0, 110.0]), 450.0);
+        view.show.cloud = 0.0;
+        renderer.settle(gpu, &view.camera, 450.0);
+        let name = format!("{:02}.png", shown.len());
+        photograph(gpu, renderer, size, &view, 24, &out.join(name));
+        let (lon, lat) = (at.y.atan2(at.x).to_degrees(), at.z.asin().to_degrees());
+        println!(
+            "{:02}: {step:.0} m at {lon:.2},{lat:.2}, ground {ground:.0} m",
+            shown.len()
+        );
+    }
 }
 
 /// The interface with its panel open, over the opening site.

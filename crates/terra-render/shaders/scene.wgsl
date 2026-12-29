@@ -60,6 +60,26 @@ fn face_uv(d: vec3f) -> FaceUv {
     return FaceUv(uv / size, at.face);
 }
 
+// What the maps say of a place, without their cells showing. Drawing and planting share it.
+struct Nature { climate: Climate, soil: Soil, base: f32 };
+fn nature_at(uv: vec2f, face: u32) -> Nature {
+    let size = vec2f(textureDimensions(land_climate));
+    let t = cubic_taps(uv * size);
+    var climate = vec4f(0.0);
+    var soil = vec4f(0.0);
+    var base = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let far = vec2f(f32(k & 1u), f32(k >> 1u));
+        let at = mix(t.low, t.high, far) / size;
+        let part = mix(1.0 - t.share, t.share, far);
+        let w = part.x * part.y;
+        climate += textureSampleLevel(land_climate, linear, at, face, 0.0) * w;
+        soil += textureSampleLevel(land_ground, linear, at, face, 0.0) * w;
+        base += textureSampleLevel(land_height, linear, at, face, 0.0).x * w;
+    }
+    return Nature(climate_of(climate), soil_of(soil), base);
+}
+
 fn sun_through(altitude_km: f32, mu: f32) -> vec3f {
     let r = GROUND_KM + max(altitude_km, 0.0);
     // The solar disc sinks through the horizon over about half a degree.

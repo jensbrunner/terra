@@ -3,7 +3,7 @@
 
 use std::sync::mpsc;
 
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use terra_world::{PLANET_RADIUS_M, cube};
 use wgpu::*;
 
@@ -38,6 +38,7 @@ struct Pipelines {
     heights: ComputePipeline,
     normals: ComputePipeline,
     reduce: ComputePipeline,
+    walls: ComputePipeline,
     probe: ComputePipeline,
     draw: RenderPipeline,
 }
@@ -50,6 +51,7 @@ impl Pipelines {
             heights: gpu.compute(&tile, "heights", &generate),
             normals: gpu.compute(&tile, "normals", &generate),
             reduce: gpu.compute(&tile, "reduce", &generate),
+            walls: gpu.compute(&tile, "walls", &generate),
             probe: gpu.compute(&gpu.module("probe"), "probe", &[&groups[0], &groups[2]]),
             draw: gpu.raster(
                 &gpu.module("ground"),
@@ -285,6 +287,48 @@ impl Tiles {
     pub fn draw(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>]) {
         pass.set_pipeline(&self.pipelines.draw);
         self.draw_runs(pass, runs, false);
+    }
+
+    /// The worst sudden step within `half` of each direction (in face coordinates), metres, and
+    /// where it is. Works the ground out anew without touching the tiles on screen; for checks only.
+    pub fn walls(&self, gpu: &Gpu, places: &[DVec3], half: f64) -> Vec<(f32, DVec3)> {
+        let maps = self.tree.maps.size;
+        let spacing = half * 2.0 * std::f64::consts::FRAC_PI_4 * PLANET_RADIUS_M / 256.0;
+        // The heights pass also stores a tile; the last layer is the last to be handed out.
+        let layer = TILE_LAYERS - 1;
+        let mut found = Vec::new();
+        for batch in places.chunks(BATCH) {
+            let located: Vec<_> = batch.iter().map(|d| cube::locate(*d)).collect();
+            let patches: Vec<_> = located
+                .iter()
+                .map(|(face, uv)| Patch::new(*face, *uv, half, spacing, layer, maps))
+                .collect();
+            gpu.queue
+                .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let groups = TILE_SAMPLES.div_ceil(8);
+            let count = batch.len() as u32;
+            let bound = [&self.patch_group, &self.out_group];
+            for (pipeline, size) in [
+                (&self.pipelines.heights, [groups, groups, count]),
+                (&self.pipelines.walls, [count, 1, 1]),
+            ] {
+                dispatch(&mut encoder, pipeline, 0, &bound, size);
+            }
+            let read = gpu.copy_out(&mut encoder, &self.bounds);
+            gpu.queue.submit([encoder.finish()]);
+            let worst = read_buffer(gpu, &read);
+            for (k, (face, uv)) in located.into_iter().enumerate() {
+                let at = worst[k * 2 + 1] as u32;
+                let cell = DVec2::new(
+                    f64::from(at % TILE_SAMPLES) - 1.0,
+                    f64::from(at / TILE_SAMPLES) - 1.0,
+                );
+                let uv = uv + (cell / 256.0 * 2.0 - 1.0) * half;
+                found.push((worst[k * 2], cube::direction(face, uv)));
+            }
+        }
+        found
     }
 
     fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Buffer {

@@ -57,3 +57,25 @@ fn reduce(@builtin(global_invocation_id) id: vec3<u32>) {
     let slack = (hi - lo) * 0.1 + patches[id.x].spacing * 4.0;
     bounds[id.x] = vec2f(lo - slack, hi + slack);
 }
+
+// The worst step in each tile: how much the ground jumps between two samples beyond what it does on
+// either side of them, metres, and where. Slopes, however steep, count for little; torn ground shows.
+@compute @workgroup_size(1)
+fn walls(@builtin(global_invocation_id) id: vec3<u32>) {
+    var worst = vec2f(0.0);
+    for (var y = 2; y < 256; y++) {
+        for (var x = 2; x < 256; x++) {
+            for (var k = 0; k < 2; k++) {
+                let step = select(vec2(1, 0), vec2(0, 1), k == 1);
+                let c = vec2(x, y);
+                let a = scratch[slot(id.x, c - step)].x;
+                let b = scratch[slot(id.x, c)].x;
+                let d = scratch[slot(id.x, c + step)].x;
+                let e = scratch[slot(id.x, c + step * 2)].x;
+                let jump = abs(d - b) - 1.5 * max(abs(b - a), abs(e - d));
+                if (jump > worst.x) { worst = vec2f(jump, f32(y * 259 + x)); }
+            }
+        }
+    }
+    bounds[id.x] = worst;
+}

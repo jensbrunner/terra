@@ -74,18 +74,33 @@ fn parent_height(face: u32, l: Lookup) -> vec3f {
     return r;
 }
 
-fn climate_at(face: u32, l: Lookup) -> Climate {
-    let b = l.base + GUTTER;
-    return climate_of(mix(
-        mix(textureLoad(land_climate, b, face, 0), textureLoad(land_climate, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(land_climate, b + vec2(0, 1), face, 0), textureLoad(land_climate, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
+struct Nature { climate: Climate, soil: Soil };
+fn nature_at(face: u32, l: Lookup) -> Nature {
+    let wx = cubic(l.f.x); let wy = cubic(l.f.y);
+    var a = vec4f(0.0);
+    var b = vec4f(0.0);
+    for (var k = 0; k < 16; k++) {
+        let c = l.base + vec2(k & 3, k >> 2u) - 1 + GUTTER;
+        let w = wx[k & 3] * wy[k >> 2u];
+        a += textureLoad(land_climate, c, face, 0) * w;
+        b += textureLoad(land_ground, c, face, 0) * w;
+    }
+    return Nature(climate_of(a), soil_of(b));
 }
 
-fn soil_at(face: u32, l: Lookup) -> Soil {
-    let b = l.base + GUTTER;
-    return soil_of(mix(
-        mix(textureLoad(land_ground, b, face, 0), textureLoad(land_ground, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(land_ground, b + vec2(0, 1), face, 0), textureLoad(land_ground, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
+// Thickness of the ice. The maps know it every 10 km; the edge of a glacier wanders by a few of those.
+fn ice_at(face: u32, l: Lookup, stray: vec2f) -> f32 {
+    let q = l.f + clamp(stray, vec2f(-1.0), vec2f(1.0));
+    let whole = floor(q);
+    let f = q - whole;
+    let wx = cubic(f.x); let wy = cubic(f.y);
+    var sum = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let c = l.base + vec2<i32>(whole) + vec2(k & 3, k >> 2u) - 1 + GUTTER;
+        let size = i32(textureDimensions(land_ground).x);
+        sum += textureLoad(land_ground, clamp(c, vec2(0), vec2(size - 1)), face, 0).z * wx[k & 3] * wy[k >> 2u];
+    }
+    return sum;
 }
 
 fn octave(p: u32, o: u32, q: vec3f, scale: f32, seed: i32) -> vec4f {
@@ -212,13 +227,47 @@ struct River {
     blend: f32,                      // 0 on a river, 1 outside its valley
     pull: vec3f,                     // slope of the valley sides
     clear: f32,                      // 0 on a valley floor, 1 where mountains stand free
-    bank: f32,                       // distance outside the nearest channel, metres
-    water: f32,                      // its water level
-    width: f32,
+    own: Bed,                        // the channels, as this level of tiles sees them
+    above: Bed,                      // and the next coarser one
 };
 
-fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shaped: f32) -> River {
-    var r = River(land, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
+// The channels near a point, all of them together: whichever is nearest may change from one step to
+// the next, so nothing may depend on that alone.
+struct Bed {
+    pull: f32,                       // how far the ground gives way to the bank, 0..1
+    water: f32,                      // level of the water, or of the water nearby
+    sum: f32,
+    depth: f32,                      // of the water, negative on land
+};
+
+fn add_channel(bed: ptr<function, Bed>, bank_: f32, width: f32, level: f32, spacing: f32, room: f32) {
+    // Rivers thinner than a sample are widened a little, then fade out.
+    let shown = smoothstep(0.10, 0.28, width / spacing);
+    if (shown <= 0.0) { return; }
+    let half = max(width, 1.4 * spacing * shown) * 0.5;
+    let bank = bank_ + width * 0.5 - half;
+    let reach = min(half * 2.0 + 40.0, room);
+    if (bank > reach) { return; }
+    let pull = 1.0 - smoothstep(0.0, reach, bank);
+    // The closer channel decides, but the other has its say until it is out of reach.
+    let inside = clamp(-bank / half, 0.0, 1.0);
+    let w = shown * pull / ((1.001 - pull) * (1.001 - pull)) * (1.0 + 60.0 * inside);
+    (*bed).water += (level + min(max(bank, 0.0) * 0.10, 2.5)) * w;
+    (*bed).sum += w;
+    (*bed).pull = max((*bed).pull, pull * shown);
+    // Bars of sand and gravel, but only where a sample is small enough to show them.
+    let bar = min(2.0 + width * 0.12, 14.0);
+    var depth = -clamp(max(bank / bar, (spacing - 2.0) / 12.0), 0.001, 1.0);
+    if (bank <= 0.0) { depth = min(0.6 + half * 0.05, 14.0) * (1.0 - (1.0 - inside) * (1.0 - inside)) * shown; }
+    (*bed).depth = max((*bed).depth, depth);
+}
+
+fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shaped: f32, dry: f32) -> River {
+    let none = Bed(0.0, 0.0, 0.0, -1.0);
+    var r = River(land, 1.0, vec3f(0.0), 1.0, none, none);
+    var own = none;
+    var above = none;
+    let spacing = patches[p].spacing;
     let size = i32(patches[p].size);
     let cell = clamp(l.base + vec2<i32>(l.f + 0.5), vec2(0), vec2(size - 1));
     let bin = u32((i32(patches[p].face) * size + cell.y) * size + cell.x);
@@ -229,17 +278,21 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
     // rivers; each river adds loops about a dozen times its own width.
     var at = q;
     var loops: array<vec3f, 7>;
+    var knolls: array<f32, 7>;
     for (var o = 1u; o < 8u; o++) {
         let wave = COARSEST * exp2(-f32(o));
-        let g = octave(p, o, q, 1.0, 501).yzw;
+        let n = octave(p, o, q, 1.0, 501);
+        let g = n.yzw;
+        knolls[o - 1u] = n.x;
         // Along the ground only.
         loops[o - 1u] = (g - up * dot(g, up)) * wave * wave;
         if (o < 4u) { at += loops[o - 1u] * 0.036; }
     }
     // Every term is continuous in position, whichever river happens to be nearest.
-    var cut = 0.0;
-    var open = 1.0;
-    var raise = 0.0;
+    var near = 0.0;                  // how much of the ground belongs to a valley here
+    var goal = 0.0;                  // the levels of the rivers around, the closest counting most
+    var sum = 0.0;
+    var lean = vec3f(0.0);
     for (var i = begin; i < end; i++) {
         let reach = reaches[river_lists[i]];
         let a = (reach.a - patches[p].center.xyz) - patches[p].center_low.xyz;
@@ -255,16 +308,23 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
         let away = bent - run * clamp(dot(bent, run) / max(dot(run, run), 1.0), 0.0, 1.0);
         let distance = length(away);
         let level = mix(reach.level_a, reach.level_b, t);
-        let bank = distance - width * 0.5;
-        if (bank < r.bank) {
-            r.bank = bank;
-            r.water = level;
-            r.width = width;
-        }
+        // Wide water has bays and points of its own size and smaller ones.
+        let bay = clamp(log2(COARSEST / (width * 1.6 + 1.0)), 2.0, 6.0);
+        let size_ = u32(bay);
+        let shore = mix(knolls[size_ - 1u] + 0.5 * knolls[size_], knolls[size_] + 0.5 * knolls[min(size_ + 1u, 6u)], bay - f32(size_));
+        let bank = distance - width * (0.5 + 0.42 * shore * smoothstep(90.0, 400.0, width));
+        // The cells of the maps list a river no further out than its valley and a little more.
+        let room = max(reach.valley + 200.0 - width * 0.92, 150.0);
+        add_channel(&own, bank, width, level, spacing, room);
+        add_channel(&above, bank, width, level, 2.0 * spacing, room);
         // Valley walls keep to about thirty degrees. Where the land lies lower it rises to the river over
         // a wide skirt. The width must not jump between the two, or a line shows where they meet.
         let gap = land - level;
-        let valley = clamp(select(gap * 2.1, -gap * 60.0 + 1e5 * (1.0 - smoothstep(5.0, 40.0, level)), gap < 0.0), reach.valley * 0.22, reach.valley);
+        let narrow = reach.valley * 0.22;
+        let coastal = 1.0 - smoothstep(5.0, 40.0, level);
+        let below = mix(clamp(-gap * 60.0, narrow, reach.valley), reach.valley, coastal);
+        let level_with = mix(narrow, reach.valley, coastal);
+        let valley = min(room, select(mix(level_with, clamp(gap * 2.1, narrow, reach.valley), smoothstep(0.0, 60.0, gap)), below, gap < 0.0));
         let x = max(bank, 0.0) / valley;
         if (x < 1.0) {
             // Ice leaves a broad floor between walls that steepen all the way up.
@@ -275,44 +335,33 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
             let steep_u = 1.0 - pow(1.0 - u, 1.6);
             let s = mix(mix(smooth_u, steep_u, rugged * 0.8), u * u, shaped * rugged);
             r.blend = min(r.blend, s);
-            if (gap > 0.0) {
-                open = min(open, s);
-                if (gap * (1.0 - s) > cut) {
-                    cut = gap * (1.0 - s);
-                    let ds = mix(mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8), 2.0 * u, shaped * rugged);
-                    r.pull = away / max(distance, 1.0) * ds / valley * step(floor_part, x) * gap;
-                }
-            } else {
-                // Ground lower than the river rises to meet it over the whole valley, not as a dike.
-                raise = max(raise, -gap * (1.0 - s));
-            }
+            // Land above the river sinks to it, and lower land rises to meet it over the whole
+            // valley, not as a dike. Out at sea nothing rises: the land ends before that, by itself.
+            let own_ = (1.0 - s) * select(1.0, dry, gap < 0.0);
+            let w = own_ / ((1.001 - own_) * (1.001 - own_));
+            near = max(near, own_);
+            goal += level * w;
+            sum += w;
+            let ds = mix(mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8), 2.0 * u, shaped * rugged);
+            lean += away / max(distance, 1.0) * (ds / valley * step(floor_part, x) * max(gap, 0.0) * w);
         }
-        let floor_width = 150.0 + width * 1.5;
-        r.clear = min(r.clear, smoothstep(floor_width, floor_width + 1500.0 + width * 2.0, bank));
+        let floor_width = min(150.0 + width * 1.5, room * 0.3);
+        r.clear = min(r.clear, smoothstep(floor_width, min(floor_width + 1500.0 + width * 2.0, room), bank));
     }
-    r.height = land - cut + raise * open;
-    r.water = min(r.water, r.height);
+    if (sum > 0.0) {
+        r.height = mix(land, goal / sum, near);
+        r.pull = lean / sum;
+    }
+    own.water = min(own.water / max(own.sum, 1e-9), r.height);
+    above.water = min(above.water / max(above.sum, 1e-9), r.height);
+    r.own = own;
+    r.above = above;
     return r;
 }
 
-// Height with its channel cut at one sample spacing. x: solid or water surface, y: water depth.
-fn channel(h: f32, r: River, spacing: f32) -> vec2f {
-    // Rivers thinner than a sample are widened a little, then fade out.
-    let shown = smoothstep(0.10, 0.28, r.width / spacing);
-    let half = max(r.width, 1.4 * spacing * shown) * 0.5;
-    let bank = r.bank + r.width * 0.5 - half;
-    let reach = half * 2.0 + 40.0;
-    if (bank > reach || shown <= 0.0) { return vec2f(h, -1.0); }
-    if (bank > 0.0) {
-        let shore = r.water + min(bank * 0.10, 2.5);
-        let g = mix(shore, max(h, shore * step(bank, reach * 0.5) + h * step(reach * 0.5, bank)), smoothstep(0.0, reach, bank));
-        // Bars of sand and gravel, but only where a sample is small enough to show them.
-        let bar = min(2.0 + r.width * 0.12, 14.0);
-        return vec2f(g, -clamp(max(bank / bar, (spacing - 2.0) / 12.0), 0.001, 1.0));
-    }
-    let across = clamp(1.0 + bank / half, 0.0, 1.0);
-    let depth = min(0.6 + half * 0.05, 14.0) * (1.0 - across * across) * shown;
-    return vec2f(r.water, depth);
+// Height with its channels cut. x: solid or water surface, y: water depth.
+fn channel(h: f32, bed: Bed) -> vec2f {
+    return vec2f(mix(h, bed.water, bed.pull), bed.depth);
 }
 
 fn surface(index: u32, d: vec2f) -> Surface {
@@ -322,8 +371,9 @@ fn surface(index: u32, d: vec2f) -> Surface {
     let l = lookup(p, d);
     let face = patches[p].face;
     let base = parent_height(face, l);
-    let climate = climate_at(face, l);
-    let soil = soil_at(face, l);
+    let nature = nature_at(face, l);
+    let climate = nature.climate;
+    let soil = nature.soil;
     let relief = climate.relief;
 
     // Baked slope as a tangent vector. Texels are locally square to a few percent.
@@ -340,7 +390,13 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Hills and ranges. Amplitude follows baked relief and fades across the shoreline.
     let dry = smoothstep(-80.0, 160.0, base.x);
-    let thick = select(0.0, soil.ice, base.x > -500.0);
+    var thick = 0.0;
+    if (base.x > -500.0) {
+        var stray = vec3f(0.0);
+        for (var o = 0u; o < 5u; o++) { stray += octave(p, o, q, 1.0, 3301).yzw * (COARSEST * COARSEST * exp2(-f32(o) * 1.8)); }
+        stray *= 0.16 / texel_m;
+        thick = ice_at(face, l, vec2f(dot(stray, tu), dot(stray, tv))) * smoothstep(-500.0, -300.0, base.x);
+    }
     let icy = smoothstep(150.0, 900.0, thick);
     let shaped = clamp(climate.shaped, 0.0, 1.0);
     let rugged = clamp(relief * 1.25 - 0.05, 0.0, 1.0);
@@ -379,9 +435,18 @@ fn surface(index: u32, d: vec2f) -> Surface {
         }
     }
 
-    var river = River(h, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
-    if (base.x > -40.0) {
-        river = river_at(p, q, up, l, h, rugged, shaped);
+    let none = Bed(0.0, 0.0, 0.0, -1.0);
+    var river = River(h, 1.0, vec3f(0.0), 1.0, none, none);
+    let ashore = smoothstep(-60.0, -5.0, base.x);
+    if (ashore > 0.0) {
+        river = river_at(p, q, up, l, h, rugged, shaped, ashore);
+        // Rivers let go of the ground where the sea takes over.
+        river.height = mix(h, river.height, ashore);
+        river.blend = mix(1.0, river.blend, ashore);
+        river.pull *= ashore;
+        river.clear = mix(1.0, river.clear, ashore);
+        river.own.pull *= ashore;
+        river.above.pull *= ashore;
         h = river.height;
         slope = slope * river.blend + river.pull - up * dot(river.pull, up);
         fine *= river.blend;
@@ -406,7 +471,9 @@ fn surface(index: u32, d: vec2f) -> Surface {
     coarse += (relief_m.coarse - relief_m.height) * scale;
     let flow = relief_m.flow;
 
-    // Ice fills the valleys from their floors up; what stands higher stays rock.
+    // Ice fills the valleys from their floors up; what stands higher stays rock. Where a river runs
+    // in the open the ice has ended.
+    thick *= river.clear;
     let ice_top = floor_m + thick;
     let bury = 6.0 + thick * 0.06;
     let iced = smoothstep(-bury, bury, ice_top - h) * smoothstep(8.0, 30.0, thick);
@@ -456,7 +523,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
     }
     // Beyond any crease of the ground: this is ice.
     crease = mix(crease, 3.0, iced);
-    let own = channel(h + fine, river, spacing);
-    let above = channel(h + coarse, river, 2.0 * spacing);
+    let own = channel(h + fine, river.own);
+    let above = channel(h + coarse, river.above);
     return Surface(own.x, above.x, crease, own.y);
 }

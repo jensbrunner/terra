@@ -56,6 +56,59 @@ pub struct Rivers {
     pub lists: Vec<u32>,
 }
 
+impl Rivers {
+    /// Note in every cell of the maps which reaches can influence it. A cell left out is torn off from
+    /// its neighbours, so the points tested lie closer together than cells do.
+    pub(crate) fn file(&mut self, size: usize) {
+        const ACROSS: usize = 5;
+        const POINTS: usize = ACROSS * ACROSS;
+        let cells = Cells(size);
+        let touched: Vec<([u32; POINTS], usize)> = self
+            .reaches
+            .par_iter()
+            .map(|reach| {
+                let (a, b) = (
+                    Vec3::from(reach.a).as_dvec3(),
+                    Vec3::from(reach.b).as_dvec3(),
+                );
+                let center = (a + b) * 0.5;
+                let radius = (a - b).length() * 0.5 + f64::from(reach.valley) + MEANDER_M;
+                let (east, north) = cube::tangent(center.normalize());
+                let mut held = [0; POINTS];
+                let mut count = 0;
+                for k in 0..POINTS {
+                    let [x, y] = [k % ACROSS, k / ACROSS]
+                        .map(|v| v as f64 / (ACROSS - 1) as f64 * 2.0 - 1.0);
+                    let cell = cells.index(center + (east * x + north * y) * radius) as u32;
+                    if !held[..count].contains(&cell) {
+                        held[count] = cell;
+                        count += 1;
+                    }
+                }
+                (held, count)
+            })
+            .collect();
+        let mut bins = vec![0_u32; cells.count() + 1];
+        for (cells, count) in &touched {
+            for &cell in &cells[..*count] {
+                bins[cell as usize + 1] += 1;
+            }
+        }
+        for i in 1..bins.len() {
+            bins[i] += bins[i - 1];
+        }
+        let mut next = bins.clone();
+        let mut lists = vec![0; *bins.last().expect("bins are never empty") as usize];
+        for (i, (cells, count)) in touched.iter().enumerate() {
+            for &cell in &cells[..*count] {
+                lists[next[cell as usize] as usize] = i as u32;
+                next[cell as usize] += 1;
+            }
+        }
+        (self.bins, self.lists) = (bins, lists);
+    }
+}
+
 /// How wide a lake of a given depth is drawn, metres.
 fn lake_m(depth: f32) -> f32 {
     (depth * 34.0).min(3600.0)
@@ -382,50 +435,10 @@ pub(crate) fn trace(
         })
         .collect();
 
-    // Every cell a reach can influence keeps a pointer to it.
-    let touched: Vec<([u32; 9], usize)> = reaches
-        .par_iter()
-        .map(|reach| {
-            let (a, b) = (
-                Vec3::from(reach.a).as_dvec3(),
-                Vec3::from(reach.b).as_dvec3(),
-            );
-            let center = (a + b) * 0.5;
-            let radius = (a - b).length() * 0.5 + f64::from(reach.valley) + MEANDER_M;
-            let (east, north) = cube::tangent(center.normalize());
-            let mut held = [0; 9];
-            let mut count = 0;
-            for k in 0..9 {
-                let [x, y] = [k % 3, k / 3].map(|v| f64::from(v) - 1.0);
-                let cell = cells.index(center + (east * x + north * y) * radius) as u32;
-                if !held[..count].contains(&cell) {
-                    held[count] = cell;
-                    count += 1;
-                }
-            }
-            (held, count)
-        })
-        .collect();
-    let mut bins = vec![0_u32; height.len() + 1];
-    for (cells, count) in &touched {
-        for &cell in &cells[..*count] {
-            bins[cell as usize + 1] += 1;
-        }
-    }
-    for i in 1..bins.len() {
-        bins[i] += bins[i - 1];
-    }
-    let mut next = bins.clone();
-    let mut lists = vec![0; *bins.last().expect("bins are never empty") as usize];
-    for (i, (cells, count)) in touched.iter().enumerate() {
-        for &cell in &cells[..*count] {
-            lists[next[cell as usize] as usize] = i as u32;
-            next[cell as usize] += 1;
-        }
-    }
-    Rivers {
+    let mut rivers = Rivers {
         reaches,
-        bins,
-        lists,
-    }
+        ..Default::default()
+    };
+    rivers.file(size);
+    rivers
 }
