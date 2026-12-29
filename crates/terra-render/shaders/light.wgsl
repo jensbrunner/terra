@@ -275,7 +275,9 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     } else if (solid) {
         color = solid_light(pixel, at, ray, -1.0, dither);
     }
-    var a = air(ray, 0.0, distance * 0.001, 24, dither);
+    // A short way through the air needs few steps; only long ones, and the sky, need all of them.
+    let steps = i32(mix(8.0, 24.0, smoothstep(2.0, 60.0, distance * 0.001)));
+    var a = air(ray, 0.0, distance * 0.001, steps, dither);
     // Thin the haze over the ground from space, as graded photographs do.
     if (distance < 9e8) { a.light *= mix(1.0, 0.38, smoothstep(10.0, 250.0, altitude)); }
     color = color * a.through + a.light;
