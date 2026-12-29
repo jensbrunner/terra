@@ -351,7 +351,7 @@ impl Renderer {
             };
             // Depth first among the trees: the ground is costly to paint, and leaves and hills hide
             // much of it. From higher up hardly any is hidden.
-            let depth_first = !show.globe && view.clearance < 120.0;
+            let depth_first = !show.globe && view.clearance < 400.0;
             if depth_first {
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("ground depth"),

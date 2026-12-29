@@ -43,12 +43,14 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     // Whole turns per period, so that it wraps with the noise.
     let a = p * (6.2831853 / CLOUD_PERIOD);
     let shift = sin(a.yzx + 1.7 * sin(a.zxy)) * 0.7 + sin(a.zxy * 2.0 + a.yzx + 2.1) * 0.3;
-    let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 24000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
+    let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 12000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
     let far = smoothstep(0.30, 0.72, wide);
     let b = smoothstep(0.28, 0.74, clump);
     let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(0.42, 1.62, b), 0.0, 1.0);
     // Heaps pile up where cloud is dense; storms build towers.
-    let heap = mix(450.0, 2300.0, cover * b);
+    // Neighbours differ: mats, humps and turrets stand side by side.
+    let vigour = fract(b * 2.7 + far * 1.9);
+    let heap = mix(400.0, 3600.0, cover * b * mix(0.45, 1.0, vigour));
     let tower = (CLOUD_TOP - CLOUD_BASE) * w.g * w.g * w.r * mix(0.35, 1.0, far * b);
     return Column(cover, clamp(max(heap, tower), 450.0, CLOUD_TOP - CLOUD_BASE), shift);
 }
@@ -61,22 +63,28 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     if (rise <= 0.0 || rise >= 1.0 || c.cover <= 0.0) { return 0.0; }
     // Flat bottoms, rounded tops.
     let profile = smoothstep(0.0, 0.10, rise) * (1.0 - smoothstep(0.25, 1.0, rise) * 0.85);
-    let cover = c.cover * profile;
+    // The tallest reach the lid of the weather and spread out below it into an anvil.
+    let anvil = smoothstep(4800.0, 7000.0, c.tall) * smoothstep(0.62, 0.80, rise);
+    let cover = mix(c.cover * profile, min(c.cover * 0.95, 0.9), anvil);
     let p = frame.drift.xyz + at;
     let lod = log2(max(blur / 64.0, 1.0));
-    let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 10000.0) / 8192.0, lod).r;
+    let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 5000.0) / 8192.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
     var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
-    if (fine && over > -0.22 && blur < 260.0) {
+    if (fine && over > -0.32 && blur < 260.0) {
         // Billows on top, wisps underneath. The rim gains as much as it loses: when it was only
         // bitten, small clouds vanished as one came closer and left their shadows behind.
         let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, log2(max(blur / 8.0, 1.0))).g;
-        var eat = (mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) - 0.5) * 0.42 * (1.0 - smoothstep(60.0, 260.0, blur));
+        var eat = (mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) - 0.5) * 0.66 * (1.0 - smoothstep(60.0, 260.0, blur));
         if (blur < 30.0) {
             let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
-            eat += (0.5 - curl) * 0.17 * (1.0 - smoothstep(8.0, 30.0, blur));
+            eat += (0.5 - curl) * 0.30 * (1.0 - smoothstep(8.0, 30.0, blur));
         }
-        over -= eat * (1.0 - smoothstep(0.0, 0.45, over));
+        if (blur < 9.0) {
+            let froth = textureSampleLevel(cloud_shape, repeat, p.yzx / 71.0, 0.0).g;
+            eat += (0.5 - froth) * 0.14 * (1.0 - smoothstep(2.0, 9.0, blur));
+        }
+        over -= eat * (1.0 - smoothstep(0.05, 0.60, over));
     }
     let d = clamp(over / max(cover, 0.15) * 1.5, 0.0, 1.0);
     let far = smoothstep(1.0, 4.5, lod);

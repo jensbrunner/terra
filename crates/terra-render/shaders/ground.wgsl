@@ -179,7 +179,9 @@ fn fragment(in: Vertex) -> Gbuffer {
     let warp = broad * 160.0 + small * 14.0;
     var bed_noise = 0.0;
     if (rock > 0.02) { bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(rise.x, 0.0), vec2f(rise.y, 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5; }
-    albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
+    // The beds differ in colour too: rust, grey and a dark violet.
+    let bed = mix(vec3f(0.80, 0.77, 0.84), vec3f(1.20, 1.04, 0.88), smoothstep(-0.22, 0.22, bed_noise + broad * 0.3));
+    albedo *= mix(vec3f(1.0), bed * (1.0 + bed_noise * 0.7), rock * (1.0 - snow));
     // Slopes averaged over kilometres are too gentle to see; `globe.wgsl` makes up for them as well.
     let proud = mix(1.0, 3.5, smoothstep(1200.0, 8000.0, t.texel));
     let raised = normalize(up * dot(n, up) + (n - up * dot(n, up)) * proud);

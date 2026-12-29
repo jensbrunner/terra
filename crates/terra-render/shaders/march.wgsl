@@ -69,27 +69,68 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
             var toward = 0.0;
             var reach = 0.0;
             // From afar, shade by the lumps that can be seen from afar.
-            let first = max(90.0, blur * 0.30);
-            for (var k = 0; k < 4; k++) {
-                let stride = first * pow(2.3, f32(k));
+            let first = max(55.0, blur * 0.30);
+            for (var k = 0; k < 5; k++) {
+                let stride = first * pow(2.2, f32(k));
                 let s = reach + stride * 0.5;
                 reach += stride;
                 let q = at + frame.sun * s;
-                toward += column_density(q, h + s * sun_mu, column_at(q, weather_at(up), blur), blur, false) * stride;
+                toward += column_density(q, h + s * sun_mu, column_at(q, weather_at(up), blur), blur, k < 2) * stride;
             }
             let tau = toward * CLOUD_THICK;
             // Three orders of scattering, each softer and reaching deeper.
-            let lit = phase.x * exp(-tau) + phase.y * exp(-tau * 0.30) * 1.2 + phase.z * exp(-tau * 0.07) * 2.6;
-            let sun = SUN_LIGHT * sun_through(h * 0.001, sun_mu) * lit * (1.0 - 0.55 * exp(-d * 9.0));
-            let rise = clamp((h - CLOUD_BASE) / 2500.0, 0.0, 1.0);
-            let blue = SUN_LIGHT * sky_irradiance(h * 0.001, sun_mu) / PI * mix(0.50, 1.0, rise);
+            let lit = phase.x * exp(-tau) + phase.y * exp(-tau * 0.32) * 1.5 + phase.z * (exp(-tau * 0.14) * 2.2 + exp(-tau * 0.03) * 0.45);
+            let sun = SUN_LIGHT * sun_through(h * 0.001, sun_mu) * lit * (1.0 - 0.45 * exp(-d * 9.0));
+            // The sky reaches the tops and the rims; bases and folds stay grey-blue.
+            let rise = clamp((h - CLOUD_BASE) / max(column.tall, 700.0), 0.0, 1.0) * mix(1.0, 0.55, smoothstep(0.1, 0.8, d));
+            let blue = SUN_LIGHT * sky_irradiance(h * 0.001, sun_mu) / PI * mix(0.32, 1.0, rise);
             // Light that has wandered through cloud has lost its colour.
-            let sky = mix(vec3f(dot(blue, vec3f(0.3, 0.45, 0.25))) * vec3f(1.0, 1.02, 1.07), blue, 0.22);
+            let sky = mix(vec3f(dot(blue, vec3f(0.3, 0.45, 0.25))) * vec3f(1.0, 1.02, 1.07), blue, 0.52);
             let step = exp(-d * CLOUD_THICK * pace * 1000.0);
             light += through * (1.0 - step) * (sun + sky);
             place += through * (1.0 - step) * here;
             mass += through * (1.0 - step);
             through *= step;
+        }
+    }
+
+    // Dappled cloud halfway up: a sheet of small rolls, each with a bright and a dark side.
+    let middle = hit_level(altitude, mu, 5.2);
+    let deck = select(middle.y, middle.x, middle.x > 0.0);
+    if (deck > 0.0 && deck < scene && deck < 260.0) {
+        let up = normalize(frame.up * (RADIUS + frame.altitude) + ray * deck * 1000.0);
+        let w = weather_at(up);
+        let p = frame.drift.xyz + ray * deck * 1000.0;
+        let texel = deck * blur_of;
+        let field = textureSampleLevel(cloud_shape, repeat, p.yzx / 74898.3, max(log2(texel / 600.0), 0.0)).r;
+        let share = smoothstep(0.50, 0.66, field + 0.16 * w.b) * smoothstep(260.0, 120.0, deck) * min(frame.show.x, 1.0)
+            * mix(1.0, smoothstep(5.0, 16.0, deck), smoothstep(2.5, 4.5, altitude));
+        if (share > 0.01) {
+            let lod = max(log2(texel / 40.0), 0.0);
+            // Rolls lie across the wind, a few hundred metres apart.
+            let q = p / vec3f(5242.88, 5242.88, 3495.25);
+            let here = textureSampleLevel(cloud_shape, repeat, q, lod);
+            let ahead = textureSampleLevel(cloud_shape, repeat, (p + frame.sun * 170.0) / vec3f(5242.88, 5242.88, 3495.25), lod);
+            let thick = here.g * 0.65 + here.r * 0.35;
+            let before = ahead.g * 0.65 + ahead.r * 0.35;
+            let near = 1.0 - smoothstep(1.0, 4.0, lod);
+            let sum = mix(share * 0.35, smoothstep(0.66 - share * 0.42, 0.95 - share * 0.30, thick), near);
+            let slant = 1.0 / max(abs(dot(up, ray)), 0.16);
+            let veil = exp(-sum * 2.4 * min(slant, 3.0));
+            let sun_mu = dot(up, frame.sun);
+            let shade = clamp(0.80 + (thick - before) * 3.2 * near, 0.35, 1.25) * exp(-sum * 0.7);
+            let glow = SUN_LIGHT * (sun_through(5.2, sun_mu) * (phase.x * 0.6 + phase.z * 2.3) * shade + sky_irradiance(5.2, sun_mu) / PI * 0.62);
+            let part = 1.0 - veil;
+            if (altitude > 5.2) {
+                light = light * veil + glow * part;
+                place = place * veil + deck * part;
+                mass = mass * veil + part;
+            } else {
+                light += glow * part * through;
+                place += deck * part * through;
+                mass += part * through;
+            }
+            through *= veil;
         }
     }
 
@@ -100,7 +141,10 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
         let up = normalize(frame.up * (RADIUS + frame.altitude) + ray * sheet * 1000.0);
         let w = weather_at(up).b;
         if (w > 0.01) {
-            let p = frame.drift.xyz + ray * sheet * 1000.0;
+            var p = frame.drift.xyz + ray * sheet * 1000.0;
+            // Winds aloft bend the fibres.
+            let turn = p * (6.2831853 / CLOUD_PERIOD);
+            p += (sin(turn.yzx * 3.0 + 1.3 * sin(turn.zxy * 2.0)) * 9000.0 + sin(turn.zxy * 9.0 + 2.0 * sin(turn.yzx * 4.0)) * 2600.0);
             let veil_lod = log2(max(sheet * blur_of / 32.0, 1.0));
             let wide = textureSampleLevel(cloud_shape, repeat, p / vec3f(CLOUD_PERIOD, CLOUD_PERIOD, 87381.33), veil_lod - 4.0).r;
             let comb = textureSampleLevel(cloud_shape, repeat, p / vec3f(37449.14, 37449.14, 10922.67), veil_lod - 1.5).r;
@@ -109,7 +153,9 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
             let near = 1.0 - smoothstep(0.0, 4.0, veil_lod);
             let grain = smoothstep(0.30, 0.80, wide * 0.5 + mix(comb, comb * 0.6 + hair * 0.4, near) * 0.5);
             let slant = 1.0 / max(abs(dot(up, ray)), 0.12);
-            let veil = exp(-w * grain * 0.55 * slant);
+            // Combed locks with clear sky between them.
+            let lock = smoothstep(0.36, 0.62, textureSampleLevel(cloud_shape, repeat, p.zxy / 52428.8, veil_lod - 2.0).r);
+            let veil = exp(-w * grain * lock * 0.75 * slant);
             let sun_mu = dot(up, frame.sun);
             let glow = SUN_LIGHT * (sun_through(9.0, sun_mu) * (phase.x * 0.8 + phase.z * 1.6) + sky_irradiance(9.0, sun_mu) / PI * 0.7);
             let part = 1.0 - veil;

@@ -31,6 +31,11 @@ struct Cover {
 // Creases run from -1 to 1; `terrain.wgsl` marks ice with 3.
 fn iced_at(crease: f32) -> f32 { return smoothstep(1.5, 2.5, crease); }
 
+// Whether snow stays: it slides off faces, gathers in gullies and lies on ledges.
+fn clings(s: Place) -> f32 {
+    return 1.0 - smoothstep(0.13, 0.27, s.steep + s.small * 0.22 + s.patches * 0.06 + clamp(s.crease, -1.0, 1.0) * 0.035);
+}
+
 fn cover_at(place: Place) -> Cover {
     var c: Cover;
     var s = place;
@@ -58,7 +63,7 @@ fn cover_at(place: Place) -> Cover {
     c.shore *= free;
     c.bank *= free;
     c.snow = clamp(smoothstep(-2.0, -6.0, c.temperature + s.patches * 5.0 + s.crease * 1.5)
-        * (1.0 - smoothstep(0.20, 0.38, s.steep + s.small * 0.12)), 0.0, 1.0);
+        * clings(s), 0.0, 1.0);
 
     // Colours, linear.
     let warm = smoothstep(0.35, 0.75, s.soil.hardness + s.broad * 0.6);
@@ -70,10 +75,10 @@ fn cover_at(place: Place) -> Cover {
     dust = mix(dust, vec3f(0.330, 0.215, 0.120), smoothstep(0.36, 0.52, province));
     dust = mix(dust, vec3f(0.440, 0.360, 0.235), smoothstep(0.58, 0.82, province));
     c.earth = mix(vec3f(0.115, 0.080, 0.050), dust, c.dry);
-    let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, c.temperature));
+    let lush = mix(vec3f(0.060, 0.096, 0.021), vec3f(0.088, 0.100, 0.034), smoothstep(9.0, 1.0, c.temperature));
     // Green, then olive, then straw as it gets drier.
     let straw = clamp(c.dry + s.patches * 0.5, 0.0, 1.0);
-    c.turf = mix(mix(lush, vec3f(0.112, 0.112, 0.042), min(straw * 2.0, 1.0)), vec3f(0.190, 0.158, 0.070), max(straw * 2.0 - 1.0, 0.0));
+    c.turf = mix(mix(lush, vec3f(0.122, 0.130, 0.035), min(straw * 2.0, 1.0)), vec3f(0.190, 0.158, 0.070), max(straw * 2.0 - 1.0, 0.0));
     c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));
     return c;
 }
@@ -84,7 +89,7 @@ fn cover_now(annual: Cover, s: Place, up: vec3f) -> Cover {
     let y = season_at(up, c.temperature);
     let crease = select(s.crease, 0.0, c.iced > 0.0);
     c.snow = clamp(snow_in(y.air + s.patches * 5.0 + crease * 1.5)
-        * (1.0 - smoothstep(0.20, 0.38, s.steep + s.small * 0.12)), 0.0, 1.0);
+        * clings(s), 0.0, 1.0);
     let mixed = clamp(0.5 + s.patches * 0.9 + s.small * 0.5, 0.0, 1.0);
     c.leaves = leaves_now(c.leaves, y, needles_at(c.temperature + s.patches * 7.0), mixed);
     c.turf = straw_now(c.turf, y, c.temperature);

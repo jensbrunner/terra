@@ -31,6 +31,7 @@ const LEAF_SKINS: u32 = 2u;          // skins below this are cut-out leaves
 const BARK: u32 = 2u;
 const STONE: u32 = 3u;
 const BLADE: u32 = 4u;
+const PETAL: u32 = 5u;               // flower heads of a tuft: u is which half, v runs outward
 
 // A plant at this time of year: its colour, and how much of its size is left to see.
 struct Now { color: vec3f, size: f32 };
@@ -59,9 +60,13 @@ fn varied(color: vec3f, skin: u32, luck: f32) -> vec3f {
     if (skin >= LEAF_SKINS) { return color; }
     return color * mix(vec3f(0.62, 0.74, 0.80), vec3f(1.02, 1.12, 0.72), luck);
 }
+fn petal_of(sort: u32) -> vec3f {
+    let colors = array<vec3f, 8>(vec3f(0.0), vec3f(0.75, 0.42, 0.02), vec3f(0.72, 0.70, 0.62), vec3f(0.80, 0.52, 0.03), vec3f(0.78, 0.20, 0.02), vec3f(0.30, 0.14, 0.52), vec3f(0.70, 0.66, 0.55), vec3f(0.62, 0.16, 0.32));
+    return colors[sort];
+}
 fn bark_of(tone: f32) -> vec3f {
     // Pines are red, the second broadleaf is greyer, the others a warm brown.
-    let tops = array<vec3f, 5>(vec3f(0.130, 0.072, 0.043), vec3f(0.140, 0.092, 0.055), vec3f(0.125, 0.088, 0.056), vec3f(0.135, 0.104, 0.074), vec3f(0.085, 0.060, 0.040));
+    let tops = array<vec3f, 5>(vec3f(0.130, 0.072, 0.043), vec3f(0.132, 0.096, 0.064), vec3f(0.120, 0.090, 0.062), vec3f(0.132, 0.108, 0.082), vec3f(0.085, 0.060, 0.040));
     return mix(vec3f(0.017, 0.010, 0.006), tops[min(draw.kind, 4u)], clamp(tone / 0.65, 0.0, 1.5));
 }
 
@@ -133,12 +138,18 @@ fn mesh(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Bit {
         + 0.5 * sin(frame.time * 4.3 + v.at.y * 1.9 + v.at.z * 2.3);
     var at = foot + axes * (v.at * now.size) + frame.wind * gust * v.sway;
     // Far blades stand for several and never get thinner than a pixel or two.
+    if (u32(v.skin) == PETAL) {
+        // The middle of the head is in the normal: heads fold away on plain grass, and grow with distance.
+        let heart = foot + axes * (v.normal * now.size) + frame.wind * gust * v.sway;
+        at = heart + (at - heart) * select(0.0, 1.0 + 0.03 * length(foot), bloom_of(plant.look) > 0u && frame.year.y > -0.5);
+    }
     if (u32(v.skin) == BLADE) { at += normalize(cross(foot, up)) * (v.u - 0.5) * (1.0 - v.v) * length(foot) * 0.0011; }
     var out: Bit;
     out.position = frame.clip_from_view * vec4f(at, 1.0);
-    out.normal = axes * v.normal;
+    out.normal = select(axes * v.normal, up, u32(v.skin) == PETAL);
     out.uv = vec2f(v.u, v.v);
     out.color = varied(now.color, u32(v.skin), v.luck);
+    if (u32(v.skin) == PETAL) { out.color = petal_of(bloom_of(plant.look)); }
     out.skin = u32(v.skin);
     out.open = v.open;
     out.at = at;
@@ -160,6 +171,7 @@ fn mesh_color(in: Bit) -> Gbuffer {
     if (in.skin < LEAF_SKINS && t.g < 0.42) { discard; }
     var c = vec4f(in.color, 1.0);
     var n = normalize(in.normal);
+    if (in.skin == PETAL) { c = vec4f(mix(vec3f(0.55, 0.32, 0.03), in.color, smoothstep(0.25, 0.40, in.uv.y)), 1.0); }
     if (in.skin == BLADE) { c = vec4f(in.color * mix(0.45, 1.25, in.uv.y), 1.0); }
     if (in.skin <= BARK) {
         let turn = ux.x * uy.y - ux.y * uy.x;
@@ -174,10 +186,17 @@ fn mesh_color(in: Bit) -> Gbuffer {
         n = normalize(n + (along * lean.x - down * lean.y) * size * 0.75);
         c = vec4f(in.color * (0.25 + 1.25 * t.r), 1.0);
     }
-    let green = in.skin < LEAF_SKINS || in.skin == BLADE;
+    let green = in.skin < LEAF_SKINS || in.skin >= BLADE;
     if (in.skin == STONE) {
         // World-space rock texture, one axis per pixel.
-        let s = textureSample(materials, repeat, in.uv, 0u);
+        let p = (in.at + frame.origin) / 2.0;
+        let a = abs(n);
+        let side = select(select(p.xy, p.zx, a.y > a.z), p.yz, a.x > a.y && a.x > a.z);
+        let gx = (px / 2.0);
+        let gy = (py / 2.0);
+        let sx = select(select(gx.xy, gx.zx, a.y > a.z), gx.yz, a.x > a.y && a.x > a.z);
+        let sy = select(select(gy.xy, gy.zx, a.y > a.z), gy.yz, a.x > a.y && a.x > a.z);
+        let s = textureSampleGrad(materials, repeat, side, 0u, sx, sy);
         c = vec4f(c.rgb * (0.55 + 0.9 * s.a), 1.0);
         n = normalize(n + (s.g - 0.5) * vec3f(0.8, 0.0, 0.4) + (s.b - 0.5) * vec3f(0.0, 0.8, 0.4));
     }

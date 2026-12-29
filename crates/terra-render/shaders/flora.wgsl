@@ -43,6 +43,8 @@ fn pack(kind: u32, size: f32, turn: f32, color: vec3f) -> u32 {
 fn kind_of(look: u32) -> u32 { return look & 15u; }
 fn size_of(look: u32) -> f32 { return f32((look >> 4u) & 63u) / 63.0 * 2.0; }
 fn turn_of(look: u32) -> f32 { return f32((look >> 10u) & 63u) / 64.0 * 6.2831853; }
+// Which flower a tuft of grass bears, 0 for none; kept in the low bits of its turn.
+fn bloom_of(look: u32) -> u32 { return (look >> 10u) & 7u; }
 fn color_of(look: u32) -> vec3f {
     let c = vec3f(f32((look >> 16u) & 31u) / 31.0, f32((look >> 21u) & 63u) / 63.0, f32(look >> 27u) / 31.0);
     return c * c;

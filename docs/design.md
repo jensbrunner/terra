@@ -109,26 +109,40 @@ pipelines, images and drawing.
   a constant one gave eight-sided facets with dead-level crests. The
   shader lays turned copies around jittered points and keeps the lowest, so valleys stay
   open and the seams become divides. It only ever adds height to the carved valley floor.
-- **Rivers.** Each reach cuts, or raises, the land around it. The terms are combined with
-  min and max so they are continuous; picking "the nearest river" once made cliffs.
+- **Rivers.** Each reach cuts, or raises, the land around it. Every term is a mean over all reaches
+  nearby, weighted by closeness, so it is continuous; picking "the nearest river" made cliffs, and so did
+  ending a river at a height. `look walls` searches the planet for sudden steps.
   `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
   the distance to the bent line again; without that second step rivers break into pools.
+- **Maps.** `nature_at` reads climate, soil and height with a cubic filter, and noise bends the edge of
+  the ice. Read linearly, the cells of the maps showed as facets on ice sheets.
 - **Lowlands.** Where the land is neither mountain nor ice, folded noise from 8 km to 1 km makes
   rounded hills between narrow hollows, in patches. Hollows stay shallow near the sea.
 - **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
   before, and bare rock gets ledges.
-- **Materials.** `materials.wgsl` paints seven tileable textures at startup. The ground
+- **Materials.** `materials.wgsl` paints nine tileable textures of 2048 texels at startup,
+  among them drawn blades of grass, leaf litter and bark. The ground
   shader mixes them by slope, temperature, rain, ice and drainage, and repeats each at
   4, 32 and 256 m so detail never runs out.
 - **Plants and stones.** Tiles of three fixed levels own groves of 4096 candidate spots.
   `plant.wgsl` fills each once, on the drawn surface, using `cover.wgsl`, the same rules that
   colour the ground, so a wood and its floor always agree. `cull.wgsl` sorts them every
-  frame into indirect draws: meshes to 240 m, then cards showing one of 64 captured views,
-  then `crowns.wgsl` paints the same trees
+  frame into indirect draws: fine meshes to some 40 m, plain ones to 170 m, then cards showing one of 64
+  captured views, then `crowns.wgsl` paints the same trees
   on the ground by running the same planting rule per pixel, and past some 8 km only canopy colour is left.
   Both take what makes a tree from `planting.wgsl`. From 1.5 km on `geometry.wgsl` lifts wooded ground to
   treetop height with the same cover rules, so the trees sink into the wood and no edge shows.
-  The lift is drawn only: walking, planting and shadows use the bare ground. Models are grown in `plants.rs`.
+  The lift is drawn only: walking, planting and shadows use the bare ground. Models are grown in `plants.rs`:
+  limbs carry masses of leaves, and each spray is darkened by how little sky those masses leave it. One
+  detail gives way to the next, and everything to nothing, by a dithered share of pixels, never at once.
+  Bark is a height map followed by the ray (`foliage.wgsl`); its contrast comes from light, not paint.
+  Tufts keep the flower they bear in the low bits of their turn.
+- **Shadows.** Six cascades, each about four times as wide as the last. With four, trees a few hundred
+  metres off were smaller than a texel and cast none. What lies wholly in a finer cascade is left out of
+  the coarser ones. Near trees cast from their mesh, others from a card set behind the crown, or half of
+  every crown would be dark.
+- **Depth first.** Below 400 m the ground's depth is drawn before anything else and its colour last:
+  leaves and hills hide much of it, and it is the costliest thing to paint. Higher up that does not pay.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
   height and its parent's, and slides between them with distance, so there are no seams or pops.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera
@@ -146,6 +160,9 @@ pipelines, images and drawing.
   simulated rain, plus tileable 3D noise. `march.wgsl` marches it, at half
   size for the view and very small for reflections, with long strides through clear air. Where a pixel is wider than the noise, density becomes a veil
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
+  Puffs of three sizes bite into the outline, the first steps toward the sun see them too, and bases
+  and folds get less sky, which is what makes heaps look solid. Two thin sheets lie above: dappled
+  rolls at 5 km and combed ice at 9 km.
   The noise repeats every 8 and 32 km; a slow shift of each copy keeps that from showing as a
   weave. The shift must be slow, or it smears clouds into curls, and computed, or it
   shows the 256 steps of texture filtering as blocks.

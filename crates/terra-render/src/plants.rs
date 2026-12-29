@@ -24,6 +24,7 @@ const NEEDLE: f32 = 1.0;
 const BARK: f32 = 2.0;
 const STONE: f32 = 3.0;
 const BLADE: f32 = 4.0;
+const PETAL: f32 = 5.0;
 
 /// How finely a model is made: seen from a few steps away, or from beyond some forty metres.
 #[derive(Clone, Copy, PartialEq)]
@@ -561,6 +562,28 @@ fn tuft(detail: Detail) -> Model {
         }
         for c in &mut m.corners[first..] {
             c.luck = luck;
+        }
+    }
+    // Flower heads: flat stars. The shader unfolds them on the tufts that bloom.
+    for _ in 0..if detail == Detail::Near { 7 } else { 3 } {
+        let a = dice.roll() * std::f32::consts::TAU;
+        let r = dice.roll().sqrt() * 0.34;
+        let heart = vec3(a.cos() * r, dice.between(0.24, 0.42), a.sin() * r);
+        let size = dice.between(0.017, 0.032) * if detail == Detail::Near { 1.0 } else { 1.5 };
+        let tilt = (Vec3::Y + dice.direction() * 0.45).normalize();
+        let x = tilt.any_orthonormal_vector();
+        let z = tilt.cross(x);
+        let middle = m.corner(heart, heart, Vec2::ZERO, PETAL, 1.0, 0.03);
+        let rim: Vec<u32> = (0..10)
+            .map(|k| {
+                let (s, c) = (k as f32 * std::f32::consts::TAU / 10.0).sin_cos();
+                let long = size * if k % 2 == 0 { 1.0 } else { 0.55 };
+                let at = heart + (x * c + z * s) * long + tilt * size * 0.25;
+                m.corner(at, heart, Vec2::new(0.0, 1.0), PETAL, 1.0, 0.03)
+            })
+            .collect();
+        for k in 0..10 {
+            m.indices.extend([middle, rim[k], rim[(k + 1) % 10]]);
         }
     }
     m.finish(0.46)

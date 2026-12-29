@@ -79,5 +79,10 @@ fn plant(@builtin(global_invocation_id) id: vec3<u32>) {
     let thick = smoothstep(0.06, 0.45, grassy + small * 0.5 + patches * 0.35) * mix(0.45, 1.0, smoothstep(0.1, 0.5, grassy));
     if (h.z > thick) { return; }
     let size = mix(0.55, 1.35, k.y * k.y) * mix(1.0, 0.7, c.cold) * (0.9 + small);
-    pool[slot] = Plant(at - up * 0.03, pack(GRASS, size, h.x, c.turf * mix(vec3f(0.9, 1.0, 0.9), vec3f(1.2, 1.1, 0.95), k.x)));
+    // Flowers stand in drifts of a kind or two.
+    let drift = mask(p, n, 5u, 37.0).r - 0.5;
+    let bloom = smoothstep(-0.05, 0.14, mask(p, n, 2u, 23.0).a - 0.5 + patches * 0.2) * c.growth * (1.0 - 0.8 * c.wooded) * (1.0 - c.dry) * (1.0 - c.shore) * (1.0 - c.shore);
+    let sort = 1u + u32(fract(drift * 3.0 + k.z * 0.35 + 1.0) * 6.99);
+    let look = pack(GRASS, size, h.x, c.turf * mix(vec3f(0.9, 1.0, 0.9), vec3f(1.2, 1.1, 0.95), k.x));
+    pool[slot] = Plant(at - up * 0.03, (look & ~(7u << 10u)) | select(0u, sort, fract(h.x * 57.0 + k.x) < bloom * 0.85) << 10u);
 }
