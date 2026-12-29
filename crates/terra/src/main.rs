@@ -31,11 +31,12 @@ use std::path::PathBuf;
 const HELP: &str = "\
 terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
+                      at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
 terra flight          orbit to ground, with frame times, to build/look/flight
 terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
 terra sound           what the planet sounds like in seven places, to build/look/sound
 terra panel           the interface, to build/look/panel.png
-terra film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
+terra film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat|peak] [--height m] [--pitch down] [--plates] [--still]
 terra map | massif    debug pictures
 terra sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
@@ -131,6 +132,15 @@ fn main() {
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    // Share of the year since the northern spring, and the cold of an ice age.
+    let mut year = [0.0_f32; 3];
+    if let Some(season) = value("--season") {
+        let [summer, autumn] = pace::year(season.parse().expect("--season expects 0 to 1"));
+        (year[0], year[1]) = (summer as f32, autumn as f32);
+    }
+    if let Some(chill) = value("--chill") {
+        year[2] = chill.parse().expect("--chill expects degrees");
+    }
     if command == "film" {
         let ages: Vec<f64> = value("--ages")
             .map_or(
@@ -144,14 +154,22 @@ fn main() {
         let plates = args.iter().any(|a| a == "--plates");
         let out = PathBuf::from(value("--out").map_or("build/look/film", String::as_str));
         let from: Vec<f64> = value("--from")
+            .filter(|f| f.as_str() != "peak")
             .map_or("35,20", String::as_str)
             .split(',')
             .map(|n| n.parse().expect("--from expects longitude,latitude"))
             .collect();
+        let number =
+            |name: &str, default: f64| value(name).map_or(default, |v| v.parse().expect("number"));
         let reel = shots::Reel {
             ages,
+            height: number("--height", 10.5e6),
+            pitch: number("--pitch", 90.0),
+            still: args.iter().any(|a| a == "--still"),
+            peak: value("--from").is_some_and(|f| f == "peak"),
             from: [from[0], from[1]],
             plates,
+            year,
         };
         shots::film(&gpu, &mut renderer, &life, &out, size, &reel);
         return;
@@ -200,6 +218,7 @@ fn main() {
             &wanted,
             scale.unwrap_or(1.0),
             args.iter().any(|a| a == "--clear"),
+            year,
         );
     }
 }

@@ -10,7 +10,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Mat3, Vec3};
 use rayon::prelude::*;
 
-use crate::{grid::Grid, noise, tape::Tape};
+use crate::{cube, grid::Grid, noise, tape::Tape};
 
 /// Felsic crust thicker than this floats and cannot be subducted, km.
 pub const BUOYANT: f32 = 13.0;
@@ -29,6 +29,9 @@ pub struct Crust {
     pub fold: f32,
     /// Lava piled up by a hot spot, km.
     pub lava: f32,
+    /// Which way its folds run: twice the angle from east toward north, as cosine and sine, in the
+    /// frame of its plate. Its length says how sure that is.
+    pub grain: [f32; 2],
     /// How long another plate has lain on top, million years.
     pub under: f32,
     /// Index into [`Plates::terranes`].
@@ -106,8 +109,8 @@ impl From<u8> for Edge {
 struct Written {
     cell: u32,
     terrane: u32,
-    /// Felsic, born, fold, lava, under.
-    values: [f32; 5],
+    /// Felsic, born, fold, lava, under and the two of the grain.
+    values: [f32; 7],
 }
 
 impl Plate {
@@ -147,7 +150,9 @@ impl Plate {
             .map(|(l, c)| Written {
                 cell: l as u32,
                 terrane: u32::from(c.terrane),
-                values: [c.felsic, c.born, c.fold, c.lava, c.under],
+                values: [
+                    c.felsic, c.born, c.fold, c.lava, c.under, c.grain[0], c.grain[1],
+                ],
             })
             .collect();
         tape.list(&mut written)?;
@@ -155,7 +160,7 @@ impl Plate {
             let Some(c) = self.crust.get_mut(w.cell as usize) else {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"));
             };
-            let [felsic, born, fold, lava, under] = w.values;
+            let [felsic, born, fold, lava, under, gx, gy] = w.values;
             *c = Crust {
                 here: true,
                 felsic,
@@ -163,11 +168,47 @@ impl Plate {
                 fold,
                 lava,
                 under,
+                grain: [gx, gy],
                 terrane: w.terrane as u16,
             };
         }
         Ok(())
     }
+}
+
+/// A continent being pulled apart along a line, before the two halves are plates of their own.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Rift {
+    plate: u32,
+    salt: u32,
+    born: f32,
+    /// In the frame of the plate.
+    normal: Vec3,
+}
+
+/// Million years from the first crack to an ocean.
+const TEARING: f32 = 26.0;
+
+impl Rift {
+    /// Signed distance from the ragged line of the rift, about radians.
+    fn side(&self, d: Vec3) -> f32 {
+        d.dot(self.normal) + noise::fbm(d.as_dvec3() * 2.6, 6, self.salt) * 0.42
+    }
+}
+
+/// The same grain seen from a frame turned by `turn`.
+fn turned_grain(grain: [f32; 2], at: Vec3, turn: &Mat3) -> [f32; 2] {
+    let size = grain[0].hypot(grain[1]);
+    if size < 1e-3 {
+        return [0.0; 2];
+    }
+    let (s, c) = (0.5 * grain[1].atan2(grain[0])).sin_cos();
+    let (east, north) = cube::tangent(at.as_dvec3());
+    let axis = *turn * (east.as_vec3() * c + north.as_vec3() * s);
+    let (east, north) = cube::tangent((*turn * at).as_dvec3());
+    let (s, c) = (2.0 * axis.dot(north.as_vec3()).atan2(axis.dot(east.as_vec3()))).sin_cos();
+    [c * size, s * size]
 }
 
 pub struct Plates {
@@ -182,8 +223,10 @@ pub struct Plates {
     pub born: Vec<f32>,
     pub fold: Vec<f32>,
     pub lava: Vec<f32>,
+    pub grain: Vec<[f32; 2]>,
     pub terrane: Vec<u16>,
     swells: Vec<Swell>,
+    rifts: Vec<Rift>,
     plumes: Vec<Vec3>,
     flow: Vec<Vec3>,
     next_id: u32,
@@ -351,8 +394,10 @@ impl Plates {
             born: vec![0.0; cells],
             fold: vec![0.0; cells],
             lava: vec![0.0; cells],
+            grain: vec![[0.0; 2]; cells],
             terrane: vec![0; cells],
             swells: Vec::new(),
+            rifts: Vec::new(),
             plumes,
             flow: vec![Vec3::ZERO; cells],
             next_id: count as u32,
@@ -408,6 +453,8 @@ impl Plates {
         tape.list(&mut edges)?;
         self.edge = edges.into_iter().map(Edge::from).collect();
         tape.list(&mut self.swells)?;
+        tape.list(&mut self.rifts)?;
+        tape.list(&mut self.grain)?;
         tape.list(&mut self.plumes)?;
         tape.list(&mut self.flow)?;
         tape.one(&mut self.next_id)?;
@@ -455,6 +502,7 @@ impl Plates {
         self.now = now;
         self.stir(grid, now);
         self.drive(grid, now, dt);
+        self.stretch(grid, dt);
         for plate in &mut self.plates {
             let turn = DQuat::from_scaled_axis(plate.omega * f64::from(dt));
             plate.rotation = (turn * plate.rotation).normalize();
@@ -463,6 +511,24 @@ impl Plates {
         self.project(grid);
         self.bury(grid, now, dt, growth);
         self.fill(grid, now);
+    }
+
+    /// Thin the crust along every rift: first a valley, then an arm of the sea.
+    fn stretch(&mut self, grid: &Grid, dt: f32) {
+        for rift in &self.rifts {
+            let Some(plate) = self.plates.iter_mut().find(|p| p.id == rift.plate) else {
+                continue;
+            };
+            plate
+                .crust
+                .par_iter_mut()
+                .zip(&grid.out)
+                .filter(|(c, _)| c.here && c.felsic > 8.0)
+                .for_each(|(c, d)| {
+                    let near = 1.0 - smoothstep(0.0, 0.055, rift.side(*d).abs());
+                    c.felsic *= (-0.75 * near * dt / TEARING).exp();
+                });
+        }
     }
 
     /// Slow convection under the plates.
@@ -494,7 +560,7 @@ impl Plates {
                         let c = r.dot(s.at);
                         let away = *r * c - s.at;
                         let age = (now - s.born) / s.life;
-                        let pulse = (age * std::f32::consts::PI).sin();
+                        let pulse = (age.max(0.0) * std::f32::consts::PI).sin();
                         // Strongest about 45 degrees out, gone on the far side.
                         away * (s.strength * pulse * 0.0055 * (-1.4 * (1.0 - c)).exp())
                     })
@@ -675,6 +741,9 @@ impl Plates {
     fn bury(&mut self, grid: &Grid, now: f32, dt: f32, growth: f32) {
         let owner = &self.owner;
         type Rising = Vec<(u32, f32, f32)>;
+        let omegas: Vec<Vec3> = self.plates.iter().map(|p| p.omega.as_vec3()).collect();
+        // Which plates have crust below the one on top, to know how that one is squeezed.
+        let mut squeezed = vec![[0.0_f32; 2]; grid.len()];
         let rising: Vec<Rising> = self
             .plates
             .par_iter_mut()
@@ -718,21 +787,42 @@ impl Plates {
             .collect();
         let mut pile = vec![0.0_f32; grid.len()];
         let mut melt = vec![0.0_f32; grid.len()];
-        for (w, a, b) in rising.into_iter().flatten() {
-            pile[w as usize] += a / grid.area[w as usize];
-            melt[w as usize] += b / grid.area[w as usize];
+        for (p, list) in rising.into_iter().enumerate() {
+            for (w, a, b) in list {
+                let w = w as usize;
+                pile[w] += a / grid.area[w];
+                melt[w] += b / grid.area[w];
+                // Folds run across the way the two plates close.
+                let r = grid.out[w];
+                let push = (omegas[p] - omegas[owner[w] as usize]).cross(r);
+                let (east, north) = cube::tangent(r.as_dvec3());
+                let along = push.dot(east.as_vec3()).atan2(-push.dot(north.as_vec3()));
+                let (s, c) = (2.0 * along).sin_cos();
+                let weight = (a + 0.3 * b) / grid.area[w];
+                squeezed[w][0] += c * weight;
+                squeezed[w][1] += s * weight;
+            }
         }
         // How far a collision reaches inland depends on kilometres, not on the grid.
         let reach = |km: f32| ((km / 6371.0 / grid.step()).powi(2) / 0.4).round().max(1.0) as usize;
         let felsic = &self.felsic;
         grid.spread(&mut pile, reach(210.0), |i| felsic[i] > 9.0);
         grid.spread(&mut melt, reach(80.0), |_| true);
+        let mut grain = [0, 1].map(|k| squeezed.iter().map(|g| g[k]).collect::<Vec<f32>>());
+        for g in &mut grain {
+            grid.spread(g, reach(240.0), |_| true);
+        }
         let mut fold = pile.iter().map(|p| p * 0.16).collect::<Vec<f32>>();
         for (f, m) in fold.iter_mut().zip(&melt) {
             *f += m * 0.10;
         }
         // Lava rises through whatever passes over a plume and leaves a chain of islands.
-        let mut lava = vec![0.0; grid.len()];
+        // So do volcanoes over a sinking slab: an arc of islands along the trench.
+        let mut lava: Vec<f32> = melt
+            .iter()
+            .zip(felsic)
+            .map(|(m, f)| m * (0.75 - 0.60 * smoothstep(4.0, 26.0, *f)))
+            .collect();
         let wide = (1.6 * grid.step()).max(0.02);
         for (k, plume) in self.plumes.iter().enumerate() {
             let pulse = 0.5 + 0.5 * (now / (9.0 + k as f32) + k as f32 * 2.0).sin();
@@ -743,7 +833,7 @@ impl Plates {
                 }
             }
         }
-        self.deposit(grid, dt, &pile, &melt, &fold, &lava);
+        self.deposit(grid, dt, [&pile, &melt, &fold, &lava], &grain);
     }
 
     /// Add world fields to the crust lying on top.
@@ -751,10 +841,8 @@ impl Plates {
         &mut self,
         grid: &Grid,
         dt: f32,
-        pile: &[f32],
-        melt: &[f32],
-        fold: &[f32],
-        lava: &[f32],
+        [pile, melt, fold, lava]: [&[f32]; 4],
+        grain: &[Vec<f32>; 2],
     ) {
         let owner = &self.owner;
         self.plates
@@ -762,13 +850,24 @@ impl Plates {
             .enumerate()
             .for_each(|(p, plate)| {
                 let turn = matrix(plate.rotation);
+                let back = turn.transpose();
                 for (l, c) in plate.crust.iter_mut().enumerate() {
                     if !c.here {
                         continue;
                     }
                     let d = turn * grid.out[l];
-                    if owner[grid.index(d)] as usize != p {
+                    let w = grid.index(d);
+                    if owner[w] as usize != p {
                         continue;
+                    }
+                    let push = [grain[0][w], grain[1][w]];
+                    let size = push[0].hypot(push[1]);
+                    if size > 1e-3 {
+                        let own = turned_grain(push.map(|g| g / size), grid.out[w], &back);
+                        let part = (size * 0.25).min(0.25);
+                        for (g, new) in c.grain.iter_mut().zip(own) {
+                            *g += (new - *g) * part;
+                        }
                     }
                     let mut sum = [0.0; 4];
                     for (i, w) in grid.around(d) {
@@ -871,6 +970,15 @@ impl Plates {
                 (sum.map(|s| s / total), c.terrane)
             })
             .collect();
+        self.grain = (0..grid.len())
+            .into_par_iter()
+            .map(|i| {
+                let p = owner[i] as usize;
+                let l = local[i] as usize;
+                let turn = turns[p].transpose();
+                turned_grain(plates[p].crust[l].grain, grid.out[l], &turn)
+            })
+            .collect();
         self.total_felsic = 0.0;
         for (i, (v, terrane)) in cells.into_iter().enumerate() {
             [self.felsic[i], self.born[i], self.fold[i], self.lava[i]] = v;
@@ -967,7 +1075,8 @@ impl Plates {
                     continue;
                 }
                 let p = owner[w] as usize;
-                let gift = self.plates[p].crust[grid.index(old[p].1 * d)];
+                let from = grid.index(old[p].1 * d);
+                let gift = self.plates[p].crust[from];
                 if !gift.here {
                     continue;
                 }
@@ -976,6 +1085,7 @@ impl Plates {
                 self.plates[q].crust[l] = Crust {
                     terrane,
                     under: 0.0,
+                    grain: turned_grain(gift.grain, grid.out[from], &(old[q].1 * old[p].0)),
                     ..gift
                 };
             }
@@ -1033,6 +1143,15 @@ impl Plates {
             self.merge(grid, p, q);
             return;
         }
+        self.rifts
+            .retain(|r| self.plates.iter().any(|p| p.id == r.plate));
+        if let Some(k) = self.rifts.iter().position(|r| now - r.born > TEARING) {
+            let rift = self.rifts.remove(k);
+            if let Some(p) = self.slot(rift.plate) {
+                self.divide(grid, p, now, |_, d| rift.side(d) > 0.0);
+            }
+            return;
+        }
         for p in 0..count {
             let plate = &self.plates[p];
             let age = now - plate.born;
@@ -1043,7 +1162,8 @@ impl Plates {
             // Heat builds up under a large continent until it tears.
             let land = plate.land / 12.566;
             let tear = (land / 0.10).powi(2) * smoothstep(60.0, 220.0, age) * dt / 90.0 / crowd;
-            if land > 0.035 && self.random.unit() < tear {
+            let tearing = self.rifts.iter().any(|r| r.plate == plate.id);
+            if land > 0.035 && !tearing && self.random.unit() < tear {
                 let axis = self.random.direction();
                 self.split(grid, p, axis, now, true);
                 return;
@@ -1074,10 +1194,12 @@ impl Plates {
             .par_iter_mut()
             .zip(&grid.out)
             .for_each(|(c, d)| {
-                let other = lost.crust[grid.index(turn * *d)];
+                let from = grid.index(turn * *d);
+                let mut other = lost.crust[from];
                 if !other.here {
                     return;
                 }
+                other.grain = turned_grain(other.grain, grid.out[from], &turn.transpose());
                 if c.here && c.felsic >= other.felsic {
                     c.felsic = (c.felsic + other.felsic * 0.7).min(75.0);
                 } else {
@@ -1098,7 +1220,7 @@ impl Plates {
         self.settle(grid);
     }
 
-    /// Cut a plate in two along a ragged great circle through its middle.
+    /// Cut a plate in two along a ragged great circle through its middle. A rift only starts here.
     fn split(&mut self, grid: &Grid, p: usize, hint: Vec3, now: f32, rift: bool) {
         let plate = &self.plates[p];
         let mass = |c: &Crust| {
@@ -1146,25 +1268,25 @@ impl Plates {
         let Some((_, normal, heart)) = best else {
             return;
         };
-        let reach = if rift { 0.42 } else { 0.30 };
-        let line = |d: Vec3| d.dot(normal) + noise::fbm(d.as_dvec3() * 2.6, 6, salt) * reach;
-        let heart = plate.rotation.as_quat() * heart;
-        self.divide(grid, p, now, |c, d| {
-            let s = line(d);
-            if rift && s.abs() < 0.05 {
-                // Stretching thins the edges, which later sink into broad shelves.
-                c.felsic *= 0.55 + 0.45 * smoothstep(0.0, 0.05, s.abs());
-            }
-            s > 0.0
-        });
         if rift {
+            self.rifts.push(Rift {
+                plate: plate.id,
+                salt,
+                born: now,
+                normal,
+            });
+            // Next to no crust crosses the line by then, and the mantle pushes the halves apart.
             self.swells.push(Swell {
-                at: heart,
+                at: plate.rotation.as_quat() * heart,
                 strength: 2.6,
-                born: now - 20.0,
+                born: now + TEARING - 20.0,
                 life: 130.0,
             });
+            return;
         }
+        self.divide(grid, p, now, |_, d| {
+            d.dot(normal) + noise::fbm(d.as_dvec3() * 2.6, 6, salt) * 0.30 > 0.0
+        });
     }
 
     /// Break a plate where its sea floor meets its continent.

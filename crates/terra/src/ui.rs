@@ -76,6 +76,8 @@ pub struct State {
     pub arrows: Vec<Arrow>,
     /// How far the plate overlay has faded in, 0..1.
     pub plates_shown: f32,
+    /// What the time of year and the ice ages do just now, see `Show::year`.
+    pub year: [f32; 3],
     /// Known only where one can land.
     pub place: Option<Place>,
     /// Metres above the ground.
@@ -108,6 +110,7 @@ impl State {
             facts: Facts::default(),
             arrows: Vec::new(),
             plates_shown: 0.0,
+            year: [0.0; 3],
             place: None,
             clearance: 0.0,
             carving: false,
@@ -316,6 +319,10 @@ fn compose(context: &egui::Context, state: &mut State) {
         );
         (String::from(weather_of(f)), line)
     };
+    let title = match season_of(state) {
+        Some(season) => format!("{title}  ·  {season}"),
+        None => title,
+    };
     text(corner, Align2::LEFT_BOTTOM, &line, 13.0, 0.8);
     text(
         corner - vec2(0.0, 20.0),
@@ -407,6 +414,28 @@ fn panel(context: &egui::Context, state: &mut State) {
 const STRIP: f32 = 82.0;
 
 /// What a passer-by would say about the planet now.
+/// The time of year in words, while it shows.
+fn season_of(state: &State) -> Option<&'static str> {
+    let [summer, autumn, chill] = state.year;
+    if chill > 3.0 {
+        return Some("ice age");
+    }
+    // Near the equator there is none.
+    let north = match &state.place {
+        Some(place) if place.latitude.abs() < 20.0 => return None,
+        Some(place) => place.latitude.signum() as f32,
+        None => return None,
+    };
+    let (summer, autumn) = (summer * north, autumn * north);
+    if summer.hypot(autumn) < 0.5 {
+        None
+    } else if summer.abs() > autumn.abs() {
+        Some(if summer > 0.0 { "summer" } else { "winter" })
+    } else {
+        Some(if autumn > 0.0 { "autumn" } else { "spring" })
+    }
+}
+
 fn weather_of(facts: &Facts) -> &'static str {
     match facts {
         f if f.white > 0.17 => "An ice age",

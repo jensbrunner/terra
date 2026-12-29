@@ -28,6 +28,9 @@ pub struct Cell {
     pub edge: u8,
     /// Sea floor: age in million years. Continent: 255.
     pub age: u8,
+    /// Which way folds run: twice the angle from east toward north, cosine and sine, around 128.
+    pub grain: [u8; 2],
+    pub spare: [u8; 2],
 }
 
 impl Cell {
@@ -44,6 +47,7 @@ impl Cell {
         vigour: f32,
         age: f32,
         felsic: f32,
+        grain: [f32; 2],
     ) -> Self {
         let byte = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u8;
         Self {
@@ -62,6 +66,8 @@ impl Cell {
             } else {
                 byte(age.min(250.0))
             },
+            grain: grain.map(|g| byte(128.0 + g * 127.0)),
+            spare: [0; 2],
         }
     }
 

@@ -102,7 +102,7 @@ impl Climate {
                 let fresh = 0.5 + (h / 900.0).min(4.0);
                 let plants = 1.0 + 0.45 * self.trees[i];
                 taken += self.rain[i].min(3.0) * fresh * plants * grid.area[i] / globe
-                    * ((self.warmth[i] - 14.0) / 16.0).exp().min(6.0);
+                    * ((self.warmth[i] - 17.0) / 16.0).exp().min(6.0);
             }
         }
         // Ice sheets are welcome, a frozen planet is not: weathering stops under them.
@@ -112,7 +112,7 @@ impl Climate {
             (self.carbon_ppm * (balance * 0.10 * dt.min(4.0)).exp()).clamp(120.0, 300_000.0);
 
         let greenhouse = 4.2 * (self.carbon_ppm / 280.0).log2();
-        let goal = 14.5 + greenhouse - 42.0 * (self.white - 0.07);
+        let goal = 15.0 + greenhouse - 42.0 * (self.white - 0.07);
         self.mean_c += (goal - self.mean_c) * 0.35;
         // Cold planets have steeper climates; warm ones are mild to the poles.
         let steep = (40.0 + (14.0 - self.mean_c) * 1.1).clamp(16.0, 58.0);
@@ -140,7 +140,13 @@ impl Climate {
             .par_iter()
             .enumerate()
             .map(|(i, &old)| {
-                let cold = -warmth[i];
+                // High ground near the equator has cold nights and a fierce sun: snow, but no sheet.
+                let low = if height[i] > 0.0 {
+                    1.0 - grid.out[i].z.abs()
+                } else {
+                    0.0
+                };
+                let cold = -warmth[i] - 14.0 * low;
                 let goal = if height[i] > 0.0 {
                     ((cold - 5.0) * 190.0).clamp(0.0, 3200.0) * smoothstep(0.0, 0.03, rain[i])
                 } else {
@@ -206,7 +212,9 @@ impl Climate {
         #[allow(clippy::needless_range_loop, reason = "cells index many fields")]
         for i in 0..self.rain.len() {
             let (t, r) = (self.warmth[i], self.rain[i]);
-            if height[i] <= 0.0 || self.ice[i] > 40.0 {
+            // Shallows count as land: hills too fine for these cells stand out of them as coasts and
+            // islands, and need to know what would grow there.
+            if height[i] <= -1500.0 || (height[i] > 0.0 && self.ice[i] > 40.0) {
                 self.trees[i] = 0.0;
                 self.grass[i] = 0.0;
                 continue;

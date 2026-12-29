@@ -72,6 +72,7 @@ fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f,
             var color = c.leaves * vec3f(1.12, 1.08, 1.0) * mix(0.75, 1.3, r.x);
             if (kind == 0u) { color *= vec3f(0.72, 0.80, 0.95); }
             if (kind == 2u) { color = mix(color, vec3f(0.085, 0.088, 0.035), 0.6); }
+            color = leaves_now(color, season_at(up, c.temperature), select(needles_at(c.temperature), 1.0, kind == 0u), h.x);
             best = Crown(true, normalize(ball + up * dot(ball, up) * squeeze), color, 0.5 - 0.5 * dot(ball, up));
         }
     }

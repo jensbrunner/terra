@@ -327,6 +327,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "probe",
     "scene",
     "sea",
+    "season",
     "shadow",
     "shore",
     "sunlight",

@@ -28,7 +28,7 @@ const AHEAD: i64 = 10;
 /// Simulated cells along a cube face edge: about 90 km each.
 const GRID: usize = 112;
 /// Bump whenever the simulation or what is written down changes.
-const VERSION: u32 = 5;
+const VERSION: u32 = 10;
 /// Planets kept on disk.
 const KEPT: usize = 8;
 const FOLDER: &str = "build/worlds";

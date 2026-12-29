@@ -91,7 +91,8 @@ fn fragment(in: Vertex) -> Gbuffer {
     let bank = mix(water, -1.0, smoothstep(8.0, 40.0, t.texel));
 
     let uv = t.uv + in.angle * t.uv_scale;
-    let climate = textureSampleLevel(bake_climate, linear, uv, t.face, 0.0);
+    var climate = textureSampleLevel(bake_climate, linear, uv, t.face, 0.0);
+    climate.x -= chill_at(up);
     let life = textureSampleLevel(bake_ground, linear, uv, t.face, 0.0);
     let base = textureSampleLevel(bake_height, linear, uv, t.face, 0.0).x;
     let steep = 1.0 - dot(n, up);
@@ -105,7 +106,9 @@ fn fragment(in: Vertex) -> Gbuffer {
     let patches = patches_of(sample_at(j, SNOW, 512.0).height - 0.5, broad, wander);
     let small = sample_at(j, SOIL, 64.0).tone - 0.5;
 
-    let c = cover_at(Place(in.height, steep, crease, bank, climate, life, base, broad, patches, small));
+    let here = Place(in.height, steep, crease, bank, climate, life, base, broad, patches, small);
+    let annual = cover_at(here);
+    let c = cover_now(annual, here, up);
     let rock = c.rock;
     let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.
@@ -113,9 +116,9 @@ fn fragment(in: Vertex) -> Gbuffer {
     // Trees are planted, then painted one by one, then too small to tell apart.
     let blend = smoothstep(3.0, 7.5, distance / frame.focal);
     let canopy = c.wooded * blend * smoothstep(1700.0, 3000.0, distance);
-    if (distance > PLANTED * 0.55 && blend < 1.0 && dither >= blend && c.snow < 0.5 && in.height > 0.0) {
+    if (distance > PLANTED * 0.55 && blend < 1.0 && dither >= blend && in.height > 0.0) {
         let sunk = c.wooded * smoothstep(WOOD_NEAR, 2900.0, distance);
-        let crown = crown_at(t, in.angle, q, up, n, normalize(-in.at), distance, c, patches, sunk);
+        let crown = crown_at(t, in.angle, q, up, n, normalize(-in.at), distance, annual, patches, sunk);
         if (crown.found) {
             return Gbuffer(vec4f(crown.color * mix(1.0, 0.45, crown.deep), mix(1.0, 0.4, crown.deep)), vec4f(crown.normal, 2.0));
         }
@@ -130,7 +133,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     var total = 0.0;
     var top = 0.0;
     let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
-    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0, canopy * 2.5);
+    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5);
     // Crowns shade each other, so a wood seen from above is darker than its leaves.
     let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), vec3f(0.80, 0.84, 0.88), c.leaves * CANOPY_SHADE);
     var tint = 0.0;
@@ -163,9 +166,13 @@ fn fragment(in: Vertex) -> Gbuffer {
     let warp = broad * 160.0 + small * 14.0;
     let bed_noise = sample_at(Projection(vec2f(in.height + warp, 0.0), vec2f(rise.x, 0.0), vec2f(rise.y, 0.0), j.u, j.v), ROCK, 256.0).tone - 0.5;
     albedo *= 1.0 + bed_noise * 0.9 * rock * (1.0 - snow);
-    let shaded = normalize(n + bump - n * dot(bump, n));
+    // Slopes averaged over kilometres are too gentle to see; `globe.wgsl` makes up for them as well.
+    let proud = mix(1.0, 3.5, smoothstep(1200.0, 8000.0, t.texel));
+    let raised = normalize(up * dot(n, up) + (n - up * dot(n, up)) * proud);
+    let shaded = normalize(raised + (bump - n * dot(bump, n)) * (1.0 - smoothstep(60e3, 250e3, distance)));
     let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, crease), 0.02, 1.0);
-    // Lit like the trees it stands for.
-    let leafy = select(0.9, 2.0, canopy > dither * 0.98 + 0.01 && snow < 0.5);
+    // Lit like the trees it stands for. From space a forest is one dark, matt surface.
+    let space = smoothstep(60e3, 250e3, distance);
+    let leafy = select(0.9, 2.0, canopy * (1.0 - space) > dither * 0.98 + 0.01);
     return Gbuffer(vec4f(albedo, max(hollow * (1.0 - 0.5 * litter), 0.02)), vec4f(shaded, leafy));
 }

@@ -63,6 +63,7 @@ struct FrameData {
     clearance: f32,
     drift: [f32; 4],
     show: [f32; 4],
+    year: [f32; 4],
 }
 
 /// Height ranges of one generated batch.
@@ -97,6 +98,9 @@ pub struct Show {
     pub plates: f32,
     /// How far the whole sky has turned about the poles, radians.
     pub swirl: f32,
+    /// Northern summer and northern autumn, both -1..1, and the cold of an ice age in degrees.
+    /// All zero is the mean of a mild year.
+    pub year: [f32; 3],
 }
 
 impl Show {
@@ -106,6 +110,7 @@ impl Show {
         cloud: 1.0,
         plates: 0.0,
         swirl: 0.0,
+        year: [0.0; 3],
     };
     /// Time rushing by. Weather is a blur then, so the sky mostly clears.
     pub const FILM: Self = Self {
@@ -113,6 +118,7 @@ impl Show {
         cloud: 0.30,
         plates: 0.0,
         swirl: 0.0,
+        year: [0.0; 3],
     };
 }
 
@@ -1004,6 +1010,7 @@ impl Renderer {
                 .extend(0.0)
                 .to_array(),
             show: [show.cloud, show.plates, show.swirl.sin(), show.swirl.cos()],
+            year: [show.year[0], show.year[1], show.year[2], 0.0],
         };
         self.ocean.update(
             gpu,

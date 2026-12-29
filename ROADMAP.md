@@ -122,11 +122,29 @@ green sea, orange haze, red land, eras, timeline and recordings are gone.
   120 Hz holds at the fastest pace. The planet is saved on closing, 7 MB, and goes on from there.
 - *Landing.* Rivers take 4.3 s to carve in the window instead of 6 to 8, with the same result to the byte.
 
-Next in 6: (3) change that is beautiful to watch: ranges that rise where continents collide, rifts that
-open into seas, arcs of islands, less high ground, no speckled snow. (4) The middle of the slider: snow
-that follows the seasons, ice sheets that grow and shrink over thousands of years. Between a year and
-100,000 years a second nothing on the ground changes yet.
-After that: speed back under budget, lakes.
+**6 · Second part: beautiful change (29 December 2026).**
+- *Ranges run along their belts.* Crust remembers which way it was squeezed, and the painter draws
+  crests out along that line. Arcs of islands grow over sinking sea floor, and a continent tears for
+  26 million years, valley first, then sea, before its halves part.
+- *Saw-tooth coasts are gone.* The painter bent its lookups by up to four cells but only knew the
+  terranes in the nearest four, so coasts followed the grid. This spoiled carved worlds too.
+- *Green shores.* Plants were only worked out where the coarse ground was dry, which left every shore
+  and small island bare.
+- *Clean snow, less high ground.* A middle value of about 3 % above 2 km instead of 4.5 %. Highlands
+  near the equator carry snow but no ice sheet. The climate is about two degrees warmer.
+- *Seasons.* Snow, autumn colours, bare trees and sea ice follow the sun. They are laid over the
+  picture, so nothing is planted anew, and cost nothing measurable.
+- *Ice ages.* Up to about 12,000 years a second the cold comes and goes every 100,000 years. So far it
+  only whitens the land; ice that flows and carves comes next.
+- *Space.* From above 80 km the exposure is that for sunlit land; dark seas no longer turn to milk.
+
+Six planets lived 10,000 million years again: land 23 to 34 %, middle values of 15 to 16 °C and 4 to
+6 % ice, continents still gathering and parting. Window: 120 Hz at a month and at 10,000 years a second.
+4K flight, planet 31: median 8.99 ms · p95 10.51 · p99 11.84 · worst 16.93, over budget, on another
+landscape than before; the graphics card alone stays below 7.7 ms at the sampled frames.
+
+Next: glaciers as a physical process that changes the land, then the lowlands, which are too flat and
+even. After that: speed back under budget.
 
 Still weak in moving time: where plates collide, terrain changes by fading.
 

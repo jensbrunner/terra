@@ -34,6 +34,8 @@ pub enum Site {
     Beach,
     /// Hills with scattered trees.
     Open,
+    /// Woods that lose their leaves.
+    Temperate,
     /// A sizeable river through wooded lowland.
     River,
 }
@@ -119,6 +121,7 @@ impl Shot {
             "river" => Site::River,
             "beach" => Site::Beach,
             "open" => Site::Open,
+            "temperate" => Site::Temperate,
             other => panic!("unknown site {other}"),
         };
         let n: Vec<f64> = numbers
@@ -160,6 +163,11 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                     {
                         // Hills behind the shore, but no wall.
                         high.min(900.0) + rain.min(2.0) * 300.0 + trees * 400.0
+                    }
+                    Site::Temperate
+                        if h > 60.0 && h < 700.0 && (9.0..12.0).contains(&temperature) =>
+                    {
+                        trees * 900.0 + (high - low).min(600.0)
                     }
                     Site::Forest if h > 80.0 && h < 900.0 => {
                         trees * 1500.0 + (high - low).min(700.0) + relief * 300.0
@@ -308,6 +316,16 @@ pub struct Reel {
     /// Longitude and latitude below the camera.
     pub from: [f64; 2],
     pub plates: bool,
+    /// Look at the highest range of the first instant instead.
+    pub peak: bool,
+    /// Metres above the sea.
+    pub height: f64,
+    /// Degrees below the horizon the camera looks, 90 straight down.
+    pub pitch: f64,
+    /// Photograph the carved world of each instant as well, to compare.
+    pub still: bool,
+    /// See `Show::year`.
+    pub year: [f32; 3],
 }
 
 /// The whole globe at a list of ages, always seen from the same place.
@@ -320,16 +338,34 @@ pub fn film(
     reel: &Reel,
 ) {
     let studio = Studio::new(gpu, renderer.output, size);
-    let [lon, lat] = reel.from.map(f64::to_radians);
-    let direction = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let direction = if reel.peak {
+        // A life remembers only a few moments, so it is the first instant that decides.
+        let now = reel.ages[0];
+        life.wait(now);
+        renderer.film.show(gpu, life, now, None);
+        let id = WorldId {
+            seed: life.seed,
+            age_myr: now as u32,
+            ..Default::default()
+        };
+        let bake = world::known(id).unwrap_or_else(|| {
+            let land = renderer.film.expose(gpu);
+            world::carve(gpu, id, land).expect("carve the world")
+        });
+        find(&bake, Site::Peak)
+    } else {
+        let [lon, lat] = reel.from.map(f64::to_radians);
+        DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+    };
     for &now in &reel.ages {
         life.wait(now);
         let started = Instant::now();
         let mut show = Show::FILM;
         show.plates = f32::from(u8::from(reel.plates));
-        let altitude = 10.5e6;
+        show.year = reel.year;
+        let altitude = reel.height;
         let view = View {
-            camera: Camera::looking(direction, altitude, 0.0, -90.0),
+            camera: Camera::looking(direction, altitude, 0.0, -reel.pitch),
             sun: sun_for(direction, 0.0, [34.0, -70.0]),
             time: 100.0,
             wind: 100.0,
@@ -372,6 +408,30 @@ pub fn film(
             )),
         );
         renderer.read_timings(gpu);
+        if reel.still {
+            renderer.film.show(gpu, life, now, None);
+            let id = WorldId {
+                seed: life.seed,
+                age_myr: now as u32,
+                ..Default::default()
+            };
+            let bake = world::known(id).unwrap_or_else(|| {
+                let land = renderer.film.expose(gpu);
+                world::carve(gpu, id, land).expect("carve the world")
+            });
+            renderer.settle_on(gpu, Prepared::new(gpu, bake));
+            renderer.settle(gpu, &view.camera, altitude);
+            let view = View {
+                show: Show {
+                    cloud: Show::FILM.cloud,
+                    year: reel.year,
+                    ..Show::LAND
+                },
+                ..view
+            };
+            let name = format!("{now:06.1}s.png");
+            photograph(gpu, renderer, size, &view, 32, &out.join(name));
+        }
         let facts = facts.expect("the film has this moment");
         report(
             renderer,
@@ -397,6 +457,7 @@ pub fn run(
     shots: &[Shot],
     scale: f32,
     clear: bool,
+    year: [f32; 3],
 ) {
     for shot in shots {
         let site = find(&renderer.planet.bake, shot.site);
@@ -424,6 +485,7 @@ pub fn run(
             scale,
             show: Show {
                 cloud: if clear { 0.0 } else { 1.0 },
+                year,
                 ..Show::LAND
             },
         };
@@ -608,7 +670,11 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
             snap: frame == 0,
             cut: frame == 0,
             scale,
-            show: Show::LAND,
+            show: Show {
+                // Seasons cost a little, so let them be there.
+                year: [-0.6, 0.6, 0.0],
+                ..Show::LAND
+            },
         };
         let started = Instant::now();
         let missing = renderer.stream(gpu, &view.camera, clearance, 10);

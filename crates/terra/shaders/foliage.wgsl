@@ -1,5 +1,6 @@
 // Draws plants: near ones as meshes, far ones as cards showing a captured view.
 //!include flora
+//!include season
 @group(1) @binding(0) var<storage, read> groves: array<Grove>;
 @group(1) @binding(1) var<storage, read> pool: array<Plant>;
 @group(1) @binding(2) var<storage, read> kinds: array<Kind>;
@@ -27,6 +28,27 @@ const BARK: u32 = 2u;
 const STONE: u32 = 3u;
 const BLADE: u32 = 4u;
 
+// A plant at this time of year: its colour, and how much of its size is left to see.
+struct Now { color: vec3f, size: f32 };
+fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
+    let kind = kind_of(look);
+    let size = size_of(look);
+    let color = color_of(look);
+    if (kind == 5u || kind == 6u || all(frame.year == vec4f(0.0))) { return Now(color, size); }
+    let along = dot(foot, frame.up);
+    let aside = foot - frame.up * along;
+    let height = frame.altitude + along + dot(aside, aside) / (2.0 * RADIUS);
+    let at = face_uv(up);
+    let base = textureSampleLevel(bake_height, linear, at.uv, at.face, 0.0).x;
+    let t = textureSampleLevel(bake_climate, linear, at.uv, at.face, 0.0).x - chill_at(up) - 0.0062 * (height - max(base, 0.0));
+    let s = season_at(up, t);
+    // Woods give way to an ice age.
+    let stands = size * mix(1.0, smoothstep(-0.5, 3.0, t), smoothstep(0.0, 1.5, frame.year.z));
+    if (kind == GRASS) { return Now(straw_now(color, s, t), stands * (1.0 - 0.92 * snow_in(s.air))); }
+    let luck = fract(turn_of(look) * 7.31);
+    return Now(leaves_now(color, s, select(needles_at(t), 1.0, kind == 0u), luck), stands);
+}
+
 fn paint(skin: u32, uv: vec2f, color: vec3f) -> vec4f {
     if (skin == BLADE) { return vec4f(color * mix(0.5, 1.2, uv.y), 1.0); }
     if (skin == STONE) { return vec4f(color, 1.0); }
@@ -43,16 +65,17 @@ fn mesh(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Bit {
     let foot = groves[name >> 12u].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
     let axes = stand(up, turn_of(plant.look));
+    let now = now_of(plant.look, foot, up);
     let gust = sin(frame.time * 1.7 + dot(frame.origin + foot, vec3f(0.11, 0.07, 0.13)) + v.at.x * 0.7)
         + 0.5 * sin(frame.time * 4.3 + v.at.y * 1.9 + v.at.z * 2.3);
-    var at = foot + axes * (v.at * size_of(plant.look)) + frame.wind * gust * v.sway;
+    var at = foot + axes * (v.at * now.size) + frame.wind * gust * v.sway;
     // Far blades stand for several and never get thinner than a pixel or two.
     if (u32(v.skin) == BLADE) { at += normalize(cross(foot, up)) * (v.u - 0.5) * (1.0 - v.v) * length(foot) * 0.0011; }
     var out: Bit;
     out.position = frame.clip_from_view * vec4f(at, 1.0);
     out.normal = axes * v.normal;
     out.uv = vec2f(v.u, v.v);
-    out.color = color_of(plant.look);
+    out.color = now.color;
     out.skin = u32(v.skin);
     out.open = v.open;
     return out;
@@ -86,9 +109,10 @@ fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
     let name = visible[draw.list * LIST + n];
     let plant = pool[groves[name >> 12u].slot * PER_GROVE + (name & 4095u)];
     let k = kinds[draw.kind];
-    let size = size_of(plant.look);
     let foot = groves[name >> 12u].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
+    let now = now_of(plant.look, foot, up);
+    let size = now.size;
     let axes = stand(up, turn_of(plant.look));
     let center = foot + up * k.height * size * 0.5;
     let eye = select(-normalize(center), frame.sun, toward_sun);
@@ -102,7 +126,7 @@ fn card_at(i: u32, n: u32, toward_sun: bool) -> Card {
     out.position = frame.clip_from_view * vec4f(at, 1.0);
     if (toward_sun) { out.position = frame.shadow_clip[draw.cascade] * vec4f(at, 1.0); }
     out.uv = (cell + vec2f(q.x, 1.0 - q.y)) / VIEWS;
-    out.color = color_of(plant.look);
+    out.color = now.color;
     out.x = axes[0];
     out.up = up;
     let pixels = select(2.0 * r * frame.focal / length(center), 2.0 * r / frame.shadow_texel[draw.cascade], toward_sun);
@@ -136,6 +160,9 @@ fn mesh_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -
     let plant = pool[groves[name >> 12u].slot * PER_GROVE + (name & 4095u)];
     let foot = groves[name >> 12u].center + plant.at;
     let up = normalize(frame.up * (RADIUS + frame.altitude) + foot);
-    let at = foot + stand(up, turn_of(plant.look)) * (vertices[i].at * size_of(plant.look));
+    // Only an ice age changes what throws a shadow.
+    var size = size_of(plant.look);
+    if (frame.year.z > 0.0) { size = now_of(plant.look, foot, up).size; }
+    let at = foot + stand(up, turn_of(plant.look)) * (vertices[i].at * size);
     return frame.shadow_clip[draw.cascade] * vec4f(at, 1.0);
 }

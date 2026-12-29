@@ -151,6 +151,11 @@ struct App {
     /// Share of the year gone by, and where that has brought the sun, degrees north.
     season: f64,
     tilt: f64,
+    /// What the year does to snow and leaves, see `Show::year`.
+    year: [f64; 2],
+    /// Share of an ice age gone by, and the degrees it takes away.
+    ice_age: f64,
+    chill: f64,
     /// Seconds the wind has blown.
     wind: f64,
     /// How far the sky has turned while time rushed, radians.
@@ -200,6 +205,9 @@ pub fn run(options: Options) {
         hours,
         season: (MILD / 23.4).asin() / std::f64::consts::TAU,
         tilt: MILD,
+        year: [0.0; 2],
+        ice_age: 0.0,
+        chill: 0.0,
         wind: 0.0,
         swirl: 0.0,
         state,
@@ -299,6 +307,7 @@ impl App {
         // Seen from close up, the lines would only hide the land.
         let far = ((self.pilot.altitude() - 0.5e6) / 1.5e6).clamp(0.0, 1.0) as f32;
         show.plates = self.state.plates_shown * far;
+        show.year = self.state.year;
         show
     }
 
@@ -341,7 +350,17 @@ impl App {
         self.season = (self.season + rate * seasons * dt / pace::YEAR).rem_euclid(1.0);
         let tilt = 23.4 * (self.season * std::f64::consts::TAU).sin();
         let goal = MILD + (tilt - MILD) * seasons;
-        self.tilt += (goal - self.tilt) * (1.0 - (-6.0 * dt).exp());
+        let soon = 1.0 - (-6.0 * dt).exp();
+        self.tilt += (goal - self.tilt) * soon;
+        for (now, goal) in self.year.iter_mut().zip(pace::year(self.season)) {
+            *now += (goal * seasons - *now) * soon;
+        }
+        let ages = pace::ice_ages(hand);
+        self.ice_age =
+            (self.ice_age + rate * ages * dt / pace::YEAR / pace::ICE_AGE).rem_euclid(1.0);
+        let soon = 1.0 - (-2.0 * dt).exp();
+        self.chill += (pace::chill(self.ice_age) * ages - self.chill) * soon;
+        self.state.year = [self.year[0], self.year[1], self.chill].map(|v| v as f32);
     }
 
     /// Let millions of years pass, or carve and enter the world at which they slowed down.

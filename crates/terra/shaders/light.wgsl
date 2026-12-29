@@ -3,6 +3,7 @@
 //!include noise
 //!include sunlight
 //!include sea
+//!include season
 //!include dome
 @group(1) @binding(1) var gbuffer_albedo: texture_2d<f32>;
 @group(1) @binding(2) var gbuffer_normal: texture_2d<f32>;
@@ -258,6 +259,17 @@ fn fragment(in: Screen) -> @location(0) vec4f {
             let relief = 0.72 + 0.55 * (a - 0.4);
             let white = vec3f(0.90, 0.92, 0.92) * relief / PI * (l.sun * l.shadow * max(dot(n, frame.sun) * 0.75 + 0.2, 0.05) + l.sky * 0.9);
             color = mix(color, white, cover * 0.93);
+        }
+        // Ice floats on seas cold enough, and grows and shrinks with the year.
+        let zenith = normalize(frame.up * (RADIUS + frame.altitude) + on);
+        let where_ = face_uv(zenith);
+        let chill = season_at(zenith, textureSampleLevel(bake_climate, linear, where_.uv, where_.face, 0.0).x - chill_at(zenith)).air;
+        if (chill < -4.0) {
+            let coarse = textureSampleLevel(materials, repeat, zenith.xy * 60.0, 5, 0.0).x - 0.5;
+            let floes = textureSampleLevel(materials, repeat, zenith.yx * 900.0, 0, clamp(log2(texel * 0.08), 0.0, 9.0)).x - 0.5;
+            let cover = smoothstep(-9.0, -12.0, chill + coarse * 5.0 + floes * 4.0);
+            let white = vec3f(0.66, 0.72, 0.78) * (0.9 + floes * 0.3) / PI * (l.sun * l.shadow * max(dot(l.up, frame.sun), 0.0) + l.sky);
+            color = mix(color, white, cover);
         }
         distance = sea_t;
     } else if (solid) {

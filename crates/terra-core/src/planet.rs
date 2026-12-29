@@ -255,7 +255,11 @@ impl Planet {
                 if km <= 0.0 {
                     return 0.0;
                 }
-                let wear = 0.25 + 0.5 * rain[i].min(2.5) + (ice[i] / 1500.0).min(0.8);
+                let wear = 0.25
+                    + 0.5 * rain[i].min(2.5)
+                    + (ice[i] / 1500.0).min(0.8)
+                    // Steep high country falls apart fastest.
+                    + 0.55 * (km - 1.2).clamp(0.0, 3.0);
                 (0.075 * km * wear * STEP).min(felsic[i] * 0.2)
             })
             .collect();
@@ -329,6 +333,7 @@ impl Planet {
                 p.vigour[i],
                 self.now - p.born[i],
                 p.felsic[i],
+                p.grain[i],
             ));
         }
         Moment {

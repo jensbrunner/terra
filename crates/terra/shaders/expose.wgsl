@@ -21,8 +21,9 @@ fn measure() {
     }
     let mean = exp2(sum / max(weight, 1.0));
     var goal = clamp(0.18 / mean * pow(mean, 0.12), 0.02, 12.0);
-    // The film has little cloud to hold the light down: keep its seas dark and its land deep.
-    if ((frame.flags & 4u) != 0u) { goal = min(goal * 0.62, 0.62); }
+    // From space, expose for sunlit land like a photographer would. Metering a dark sea turns its haze
+    // to milk.
+    goal = mix(goal, min(goal * 0.62, 0.42), smoothstep(80e3, 500e3, frame.altitude));
     let old = exposure[0];
     let rate = select(1.0 - exp(-frame.delta * 2.5), 1.0, old == 0.0 || (frame.flags & 1u) != 0u);
     exposure[0] = exp2(mix(log2(max(old, 1e-3)), log2(goal), rate));

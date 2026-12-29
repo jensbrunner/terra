@@ -1,5 +1,6 @@
 // What grows or lies where. The ground colours itself with this and the planter plants by it.
 //!include noise
+//!include season
 
 struct Place {
     height: f32, steep: f32, crease: f32, water: f32,
@@ -62,5 +63,18 @@ fn cover_at(s: Place) -> Cover {
     let straw = clamp(c.dry + s.patches * 0.5, 0.0, 1.0);
     c.turf = mix(mix(lush, vec3f(0.112, 0.112, 0.042), min(straw * 2.0, 1.0)), vec3f(0.190, 0.158, 0.070), max(straw * 2.0 - 1.0, 0.0));
     c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));
+    return c;
+}
+
+// The same place at this time of year.
+fn cover_now(annual: Cover, s: Place, up: vec3f) -> Cover {
+    var c = annual;
+    let y = season_at(up, c.temperature);
+    let firn = smoothstep(60.0, 300.0, s.life.z);
+    c.snow = clamp(max(snow_in(y.air + s.patches * 5.0 + s.crease * 1.5), firn)
+        * (1.0 - smoothstep(0.20, 0.38, s.steep + s.small * 0.12)), 0.0, 1.0);
+    let mixed = clamp(0.5 + s.patches * 0.9 + s.small * 0.5, 0.0, 1.0);
+    c.leaves = leaves_now(c.leaves, y, needles_at(c.temperature + s.patches * 7.0), mixed);
+    c.turf = straw_now(c.turf, y, c.temperature);
     return c;
 }
