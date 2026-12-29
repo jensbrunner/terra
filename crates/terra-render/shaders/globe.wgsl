@@ -66,7 +66,7 @@ fn fragment(in: Screen) -> Out {
     albedo = mix(albedo, vec3f(0.40, 0.33, 0.22), c.shore * 0.35);
     albedo = mix(albedo, vec3f(0.80, 0.84, 0.88), max(c.snow, c.iced * 0.8) * (1.0 - 0.55 * c.wooded));
     if (h < 0.0) {
-        albedo = mix(vec3f(0.30, 0.26, 0.18), vec3f(0.09, 0.10, 0.09), smoothstep(0.0, -60.0, h));
+        albedo = mix(vec3f(0.30, 0.26, 0.18), vec3f(0.09, 0.10, 0.09), smoothstep(0.0, -240.0, h));
     }
     let shade = clamp(1.0 - max(hollow, 0.0) * 0.0011, 0.35, 1.0);
     var out: Out;

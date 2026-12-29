@@ -116,7 +116,9 @@ fn fragment(in: Vertex) -> Gbuffer {
 
     let here = Place(in.height, steep, crease, bank, climate, soil, base, broad, patches, small);
     let annual = cover_at(here);
-    let c = cover_now(annual, here, up);
+    var c = cover_now(annual, here, up);
+    // Beaches are narrower than the samples of far tiles; whole river valleys would turn to sand.
+    c.shore *= 1.0 - 0.9 * smoothstep(60.0, 400.0, t.texel);
     let rock = c.rock;
     let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.
@@ -173,7 +175,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     albedo *= 1.0 - 0.72 * litter * smoothstep(1700.0, 3000.0, distance);
     bump /= total;
     if (in.height < 0.0) {
-        albedo = mix(vec3f(0.34, 0.29, 0.20), vec3f(0.09, 0.10, 0.09), smoothstep(0.0, -60.0, in.height)) * (0.8 + small);
+        albedo = mix(vec3f(0.34, 0.29, 0.20), vec3f(0.09, 0.10, 0.09), smoothstep(0.0, -60.0 * mix(1.0, 4.0, smoothstep(15e3, 200e3, frame.altitude)), in.height)) * (0.8 + small);
     }
     // Layered rock shows its beds on cliffs.
     let warp = broad * 160.0 + small * 14.0;

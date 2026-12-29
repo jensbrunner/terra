@@ -13,7 +13,7 @@
 @group(1) @binding(10) var mirror: texture_2d<f32>;
 
 // The half-size cloud sheet, taking only texels whose background is as far away as ours.
-struct Cloud { light: vec4f, place: f32 };
+struct Cloud { light: vec4f, place: f32, shafts: f32 };
 fn cloud_over(position: vec2f, scene: f32) -> Cloud {
     let size = vec2<i32>(textureDimensions(cloud_light));
     let q = position * 0.5 - 0.5;
@@ -21,19 +21,21 @@ fn cloud_over(position: vec2f, scene: f32) -> Cloud {
     let f = q - base;
     var sum = vec4f(0.0);
     var place = 0.0;
+    var shafts = 0.0;
     var weight = 0.0;
     for (var k = 0; k < 4; k++) {
         let o = vec2(k & 1, k >> 1u);
         let at = clamp(vec2<i32>(base) + o, vec2(0), size - 1);
-        let p = textureLoad(cloud_place, at, 0).xy;
+        let p = textureLoad(cloud_place, at, 0).xyz;
         let near = abs(p.y - scene) / max(scene, 0.01);
         let g = mix(1.0 - f, f, vec2f(o));
         let w = (g.x * g.y + 0.001) / (1e-3 + near * near);
         sum += textureLoad(cloud_light, at, 0) * w;
         place += p.x * w;
+        shafts += p.z * w;
         weight += w;
     }
-    return Cloud(sum / weight, place / weight);
+    return Cloud(sum / weight, place / weight, shafts / weight);
 }
 
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Screen { return screen_triangle(i); }
@@ -148,6 +150,19 @@ fn reflection(at: vec3f, toward: vec3f, up: vec3f, rough: f32, dither: f32) -> v
     return sky;
 }
 
+// Points a pixel wide, at fixed places of a sky that turns with the sun.
+fn stars(ray: vec3f) -> vec3f {
+    let flat_ = normalize(frame.sun.xy + 1e-5);
+    let d = vec3f(ray.x * flat_.x + ray.y * flat_.y, ray.y * flat_.x - ray.x * flat_.y, ray.z);
+    let p = d * 90.0;
+    let h = hash3(vec3<i32>(floor(p)));
+    let k = hash3(vec3<i32>(floor(p)) + 311);
+    let away = length(cross(normalize(floor(p) + 0.2 + 0.6 * h), d)) * frame.focal;
+    let band = exp(-pow(dot(d, normalize(vec3f(0.4, 0.3, 0.85))) * 3.0, 2.0));
+    let bright = step(k.x, 0.10 + 0.22 * band) * (0.10 + 2.2 * pow(k.y, 9.0));
+    return mix(vec3f(1.0, 0.82, 0.62), vec3f(0.72, 0.84, 1.0), k.z) * bright * (1.0 - smoothstep(0.5, 1.5, away));
+}
+
 struct Look { absorb: vec3f, glow: vec3f };
 
 // `below` is the lit bed, `path` metres of water in front of it, `lost` slope variance finer than a pixel.
@@ -191,7 +206,7 @@ fn river(at: vec3f, ray: vec3f, bed: vec3f, depth_: f32, l: Light, dither: f32) 
     let n = normalize(l.up - sea.east * slope.x - sea.north * slope.y);
     let floor_ = vec3f(0.13, 0.105, 0.07) / PI * (l.sun * l.shadow * max(l.sun_mu, 0.0) + l.sky);
     let path = depth_ * (1.0 + 0.6 / max(dot(l.up, -ray), 0.3));
-    return water(at, ray, n, floor_, path, FRESH, 0.0012 + 0.0025 * smoothstep(0.5, 6.0, lod), 0.0, l, dither);
+    return water(at, ray, n, floor_, path, FRESH, 0.0012 + 0.0025 * smoothstep(0.5, 6.0, lod) + 0.02 * smoothstep(3e3, 3e4, distance), 0.0, l, dither);
 }
 
 @fragment
@@ -224,7 +239,9 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let n = normalize(l.up - sea.east * w.slope.x - sea.north * w.slope.y);
         // The bed shifts with the surface it is seen through.
         var place_ = pixel;
-        var path = select(30000.0, distance - sea_t, solid);
+        // From high up shallows glow turquoise far out, as they do in photographs.
+        let clear_ = mix(1.0, 0.22, smoothstep(15e3, 200e3, frame.altitude));
+        var path = select(30000.0, (distance - sea_t) * clear_, solid);
         let bend = clamp(path * 0.25, 0.0, 1.0) * vec2f(dot(n - l.up, cross(ray, frame.up)), dot(n - l.up, frame.up + ray)) * 0.10;
         let moved = clamp(vec2<i32>((in.uv + bend) * frame.size), vec2(0), vec2<i32>(frame.size) - 1);
         let moved_z = textureLoad(depth, moved, 0);
@@ -233,13 +250,13 @@ fn fragment(in: Screen) -> @location(0) vec4f {
             if (length(other) > sea_t && level_of(other) < w.height) {
                 place_ = moved;
                 at = other;
-                path = length(other) - sea_t;
+                path = (length(other) - sea_t) * clear_;
             }
         }
         var below = vec3f(0.0);
         var sunk = 1000.0;
         if (solid && path < 120.0) {
-            sunk = max(w.height - level_of(at), 0.02);
+            sunk = max((w.height - level_of(at)) * clear_, 0.02);
             below = solid_light(place_, at, ray, sunk, dither);
         }
         path *= mix(1.0, 0.75, smoothstep(0.0, 0.3, 1.0 - abs(mu)));
@@ -279,14 +296,19 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     let steps = i32(mix(8.0, 24.0, smoothstep(2.0, 60.0, distance * 0.001)));
     var a = air(ray, 0.0, distance * 0.001, steps, dither);
     // Thin the haze over the ground from space, as graded photographs do.
-    if (distance < 9e8) { a.light *= mix(1.0, 0.38, smoothstep(10.0, 250.0, altitude)); }
+    if (distance < 9e8) { a.light *= mix(1.0, 0.28, smoothstep(10.0, 250.0, altitude)); }
+    let cloud = cloud_over(in.position.xy, min(distance * 0.001, 6.0e4));
+    // Beams between the shadows of clouds, brightest toward the sun.
+    let ahead = pow(max(dot(ray, frame.sun), 0.0), 3.0);
+    a.light *= mix(1.0, cloud.shafts * (1.0 + 0.7 * ahead), select(0.80, 0.45, distance > 9e8));
     color = color * a.through + a.light;
     if (distance > 9e8) {
         let c = dot(ray, frame.sun);
         let disc = smoothstep(0.999985, 0.99999, c);
         color += disc * SUN_LIGHT * 900.0 * a.through;
+        // Stars, where the air before them is dark.
+        color += stars(ray) * a.through * (1.0 - smoothstep(0.0, 0.25, dot(a.light, vec3f(0.3, 0.6, 0.1))));
     }
-    let cloud = cloud_over(in.position.xy, min(distance * 0.001, 6.0e4));
     color = color * cloud.light.a + cloud.light.rgb;
     // Clouds in front of the sky move with their own distance.
     let place = select(distance * 0.001, min(distance * 0.001, cloud.place), cloud.light.a < 0.6);

@@ -148,7 +148,9 @@ pipelines, images and drawing.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera
   and the exact noise cell of every octave, so detail is the same at any distance from
   the planet's centre.
-- **Sky.** One ray march through a multiple-scattering atmosphere serves every altitude.
+- **Sky.** One ray march through a multiple-scattering atmosphere serves every altitude. Stars show
+  where the air before them is dark. The cloud pass also samples how much of the air in front the sun
+  reaches between clouds, which draws beams.
 - **Sea.** `ocean.rs` keeps three tiling wave maps (`waves.wgsl`) and three charts around the
   camera with depth, distance to the shore and open water nearby (`shore.wgsl`, a jump flood).
   `sea.wgsl` adds breakers whose phase is that distance, and finds the surface by marching a
@@ -163,7 +165,8 @@ pipelines, images and drawing.
   Puffs of three sizes bite into the outline, the first steps toward the sun see them too, and bases
   and folds get less sky, which is what makes heaps look solid. Two thin sheets lie above: dappled
   rolls at 5 km and combed ice at 9 km.
-  The noise repeats every 8 and 32 km; a slow shift of each copy keeps that from showing as a
+  Noise is sampled along turned axes (`askew`): on its own grid it looked woven from orbit.
+  The noise repeats every 9 and 37 km; a slow shift of each copy keeps that from showing as a
   weave. The shift must be slow, or it smears clouds into curls, and computed, or it
   shows the 256 steps of texture filtering as blocks.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at

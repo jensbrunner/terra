@@ -130,7 +130,7 @@ impl Sky {
         let half = size.map(|s| s.div_ceil(2));
         Clouds {
             light: target(gpu, "cloud light", HDR, half),
-            place: target(gpu, "cloud place", TextureFormat::Rg16Float, half),
+            place: target(gpu, "cloud place", HDR, half),
             group: gpu.bind(
                 &self.clouds,
                 &[("depth", BindingResource::TextureView(depth))],
@@ -182,7 +182,7 @@ fn pipelines(gpu: &Gpu, scene: &Layout, clouds: &Layout, nothing: &Layout) -> Pi
             &gpu.module("clouds"),
             &[scene, clouds],
             Raster {
-                targets: &[HDR, TextureFormat::Rg16Float],
+                targets: &[HDR, HDR],
                 ..Default::default()
             },
         ),

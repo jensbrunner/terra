@@ -2,11 +2,43 @@
 //!include cloud
 
 // rgb: light toward the eye with haze in front, a: what still shines through.
-// place: distance of the cloud and of the scene behind it, km.
-struct Sheet { @location(0) light: vec4f, @location(1) place: vec2f };
+// place: distance of the cloud and of the scene behind it, km, and the share of the air in front that
+// the sun reaches between the clouds.
+struct Sheet { @location(0) light: vec4f, @location(1) place: vec4f };
 
 fn forward(c: f32, g: f32) -> f32 {
     return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
+}
+
+// Clouds throw their shadows through the air as well: the share of the haze along a ray that is lit.
+fn shafts_along(ray: vec3f, scene: f32, dither: f32) -> f32 {
+    let altitude = frame.altitude * 0.001;
+    if (altitude > 900.0) { return 1.0; }
+    let mu = dot(ray, frame.up);
+    let lid = hit_level(altitude, mu, 7.0);
+    var start = 0.0;
+    var end = lid.y;
+    if (altitude > 7.0) {
+        if (lid.x <= 0.0) { return 1.0; }
+        start = lid.x;
+    }
+    end = min(min(end, scene), start + 140.0);
+    if (end <= start) { return 1.0; }
+    var lit = 0.0;
+    var all = 1e-4;
+    for (var i = 0; i < 9; i++) {
+        // Closer together near the eye.
+        let s = (f32(i) + dither) / 9.0;
+        let here = start + (end - start) * mix(s * s, s, step(7.0, altitude));
+        let at = ray * here * 1000.0;
+        let along = GROUND_KM + altitude + here * mu;
+        let aside = here * here * (1.0 - mu * mu);
+        let h = max(altitude + here * mu + aside / (along + sqrt(along * along + aside)), 0.0);
+        let w = exp(-h / 2.2) * mix(s + 0.05, 1.0, step(7.0, altitude));
+        lit += w * cloud_shadow(at, h * 1000.0, normalize(frame.up * (RADIUS + frame.altitude) + at));
+        all += w;
+    }
+    return lit / all;
 }
 
 // `scene` is how far the view reaches, km; `blur_of` the metres a pixel spans per km.
@@ -171,8 +203,9 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
             through *= veil;
         }
     }
-    if (mass <= 0.0) { return Sheet(vec4f(0.0, 0.0, 0.0, 1.0), vec2f(6.0e4, scene)); }
+    let shafts = shafts_along(ray, scene, dither);
+    if (mass <= 0.0) { return Sheet(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(6.0e4, scene, shafts, 1.0)); }
     place /= mass;
     let a = air(ray, 0.0, place, 10, dither);
-    return Sheet(vec4f(light * a.through + a.light * (1.0 - through), through), vec2f(min(place, 6.0e4), scene));
+    return Sheet(vec4f(light * a.through + a.light * (1.0 - through), through), vec4f(min(place, 6.0e4), scene, shafts, 1.0));
 }

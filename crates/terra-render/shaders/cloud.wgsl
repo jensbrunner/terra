@@ -30,6 +30,12 @@ fn weather_at(place: vec3f) -> vec3f {
     return clamp(vec3f(w.r * frame.show.x, w.g, w.b * frame.show.x), vec3f(0.0), vec3f(1.0));
 }
 
+// The grid of the noise lies along the axes of the planet and showed from above as a weave. This turns
+// it out of line and makes it 7 times as fine; whole numbers, so that it still wraps.
+fn askew(p: vec3f) -> vec3f {
+    return vec3f(dot(p, vec3f(2.0, 3.0, 6.0)), dot(p, vec3f(3.0, -6.0, 2.0)), dot(p, vec3f(6.0, 2.0, -3.0)));
+}
+
 // What the sky holds above one spot: how much of it is cloud, and how high that reaches, metres.
 // `shift` moves the finer noise about, so that its repeats never line up into a weave.
 struct Column { cover: f32, tall: f32, shift: vec3f };
@@ -43,7 +49,7 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     // Whole turns per period, so that it wraps with the noise.
     let a = p * (6.2831853 / CLOUD_PERIOD);
     let shift = sin(a.yzx + 1.7 * sin(a.zxy)) * 0.7 + sin(a.zxy * 2.0 + a.yzx + 2.1) * 0.3;
-    let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 12000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
+    let clump = textureSampleLevel(cloud_shape, repeat, askew(p.zxy + shift * 12000.0) / 262144.0, log2(max(blur / 292.0, 1.0))).r;
     let far = smoothstep(0.30, 0.72, wide);
     let b = smoothstep(0.28, 0.74, clump);
     let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(0.42, 1.62, b), 0.0, 1.0);
@@ -67,8 +73,8 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     let anvil = smoothstep(4800.0, 7000.0, c.tall) * smoothstep(0.62, 0.80, rise);
     let cover = mix(c.cover * profile, min(c.cover * 0.95, 0.9), anvil);
     let p = frame.drift.xyz + at;
-    let lod = log2(max(blur / 64.0, 1.0));
-    let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 5000.0) / 8192.0, lod).r;
+    let lod = log2(max(blur / 73.0, 1.0));
+    let body = textureSampleLevel(cloud_shape, repeat, askew(p + c.shift * 5000.0) / 65536.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
     var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
     if (fine && over > -0.32 && blur < 260.0) {
