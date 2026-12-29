@@ -125,8 +125,8 @@ pipelines, images and drawing.
   colour the ground, so a wood and its floor always agree. `cull.wgsl` sorts them every
   frame into indirect draws: meshes to 240 m, then cards showing one of 64 captured views,
   then `crowns.wgsl` paints the same trees
-  on the ground by running the planting rule per pixel, and past some 8 km only canopy colour is left.
-  `plant.wgsl` and `crowns.wgsl` hold the same rule and must change together. From 1.5 km on `geometry.wgsl` lifts wooded ground to
+  on the ground by running the same planting rule per pixel, and past some 8 km only canopy colour is left.
+  Both take what makes a tree from `planting.wgsl`. From 1.5 km on `geometry.wgsl` lifts wooded ground to
   treetop height with the same cover rules, so the trees sink into the wood and no edge shows.
   The lift is drawn only: walking, planting and shadows use the bare ground. Models are grown in `plants.rs`.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its

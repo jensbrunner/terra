@@ -180,4 +180,10 @@ Still weak on the ground: small streams still run rather straight between their 
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
 field, so they cannot curl over; tree shapes repeat, only four; no
 ferns, flowers or fallen wood; weather does not develop; plains covered in one
-kind of wood look even from high up; entering a carved world costs one frame of about 30 ms.
+kind of wood look even from high up; arriving in a carved world usually stalls one frame, by up to 140 ms.
+
+**Tidying (29 December 2026).** The code was gone through for things said twice. One set of
+helpers for textures, buffers and compute passes; one rule for what makes a tree, read by
+planted and painted trees alike; one description of the maps file; `look` reads its arguments
+in one place; the window's long frame is split into steering, streaming, showing and
+reporting. Pictures, sound, walking and saved files are as they were.
