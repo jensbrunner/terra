@@ -36,7 +36,7 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
         var careful = false;
         for (var i = 0; i < 170 && through > 0.02; i++) {
             let fine_step = max(clamp(t * blur_of * 0.0005, 0.06, 0.30), (t - start) * 0.012);
-            let pace = fine_step * select(1.5, mix(1.3, 0.6, through), careful);
+            let pace = fine_step * select(1.9, mix(1.5, 0.7, through), careful);
             let here = t + pace * dither;
             if (here > end) { break; }
             let at = ray * here * 1000.0;
