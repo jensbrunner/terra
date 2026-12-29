@@ -50,12 +50,17 @@ fn cover_at(s: Place) -> Cover {
     // Colours, linear.
     let warm = smoothstep(0.35, 0.75, s.life.w + s.broad * 0.6);
     c.stone = mix(vec3f(0.17, 0.165, 0.16), vec3f(0.29, 0.225, 0.165), warm);
-    c.dry = 1.0 - smoothstep(0.25, 1.1, wet + s.patches * 0.4);
-    c.earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.33, 0.215, 0.125), vec3f(0.42, 0.335, 0.215), warm), c.dry);
+    c.dry = 1.0 - smoothstep(0.12, 0.95, wet + s.patches * 0.3);
+    // Provinces: dark lava plains, red sandstone, ochre, pale sand and salt.
+    let province = s.life.w + s.broad * 0.25;
+    var dust = mix(vec3f(0.120, 0.088, 0.070), vec3f(0.300, 0.140, 0.072), smoothstep(0.16, 0.34, province));
+    dust = mix(dust, vec3f(0.330, 0.215, 0.120), smoothstep(0.36, 0.52, province));
+    dust = mix(dust, vec3f(0.440, 0.360, 0.235), smoothstep(0.58, 0.82, province));
+    c.earth = mix(vec3f(0.115, 0.080, 0.050), dust, c.dry);
     let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, c.temperature));
     // Green, then olive, then straw as it gets drier.
     let straw = clamp(c.dry + s.patches * 0.5, 0.0, 1.0);
-    c.turf = mix(mix(lush, vec3f(0.128, 0.122, 0.046), min(straw * 2.0, 1.0)), vec3f(0.235, 0.185, 0.085), max(straw * 2.0 - 1.0, 0.0));
+    c.turf = mix(mix(lush, vec3f(0.112, 0.112, 0.042), min(straw * 2.0, 1.0)), vec3f(0.190, 0.158, 0.070), max(straw * 2.0 - 1.0, 0.0));
     c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));
     return c;
 }

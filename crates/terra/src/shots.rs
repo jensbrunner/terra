@@ -383,6 +383,7 @@ pub fn film(
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "one call, from the command line")]
 pub fn run(
     gpu: &Gpu,
     renderer: &mut Renderer,

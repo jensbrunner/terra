@@ -1,6 +1,6 @@
 //! One planet, from molten rock to forests, a million years at a time.
 
-use glam::Quat;
+use glam::{DVec3, Quat};
 use rayon::prelude::*;
 
 use crate::{
@@ -27,6 +27,17 @@ pub struct Planet {
     pub height: Vec<f32>,
     sea_km: f32,
     steps: u32,
+    seed: u32,
+}
+
+/// Broad shape of a continent's interior, km: swells, basins and rifts that failed to open but left
+/// a trough, which the sea enters as a gulf or fills as an inland sea.
+fn country(home: DVec3, seed: u32) -> f32 {
+    let bent = home + noise::warp(home * 3.1, 3, seed) * 0.35;
+    let swell = 2.7 * noise::fbm(bent * 2.7, 3, seed ^ 0x51) + 1.7 * noise::fbm(home * 6.5, 4, 91);
+    let trough = 1.0 - smoothstep(0.02, 0.13, noise::noise(bent * 2.9, seed ^ 0x52).abs());
+    let torn = smoothstep(-0.05, 0.22, noise::noise(bent * 2.1, seed ^ 0x53));
+    swell - 2.1 * trough * torn
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -58,6 +69,7 @@ impl Planet {
             height,
             sea_km: -6.0,
             steps: 0,
+            seed: seed as u32,
         };
         planet.level();
         planet
@@ -93,7 +105,7 @@ impl Planet {
     /// Float the crust, then pour in the water that is not locked up in ice.
     fn level(&mut self) {
         let p = &self.plates;
-        let now = self.now;
+        let (now, seed) = (self.now, self.seed);
         let turns: Vec<Quat> = (0..p.terranes.len())
             .map(|t| p.turn_of(t as u16).conjugate().as_quat())
             .collect();
@@ -109,7 +121,7 @@ impl Planet {
                 let solid = smoothstep(14.0, 30.0, p.felsic[i]);
                 if solid > 0.0 {
                     let home = turns[p.terrane[i] as usize] * self.grid.out[i];
-                    h += 1.5 * solid * noise::fbm(home.as_dvec3() * 5.5, 4, 91);
+                    h += solid * country(home.as_dvec3(), seed);
                 }
                 // Folding lifts young ranges beyond what their roots carry.
                 h + 1.1 * p.fold[i] * smoothstep(14.0, 32.0, p.felsic[i])
@@ -166,7 +178,7 @@ impl Planet {
                     return 0.0;
                 }
                 let wear = 0.25 + 0.5 * rain[i].min(2.5) + (ice[i] / 1500.0).min(0.8);
-                (0.055 * km * wear * STEP).min(felsic[i] * 0.2)
+                (0.075 * km * wear * STEP).min(felsic[i] * 0.2)
             })
             .collect();
         let mut change: Vec<f32> = load.iter().map(|l| -l).collect();

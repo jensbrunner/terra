@@ -136,8 +136,11 @@ fn land_of(r: Rock, shape: vec4f, ground: vec4f) -> Land {
     // Less than the true lapse: what is finer than a range would only speckle the snow.
     let warmth = r.warmth * k - 0.0030 * (max(h, 0.0) - max(bed, 0.0));
     let ice = wet.w * wet.w;
-    return Land(h, vec4f(warmth, wet.x + epoch.steam * 3.0, 0.0, relief),
-        vec4f(wet.y, wet.z, ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0)), r.edge * k);
+    // Woods end in groves and clearings, not at a line.
+    let grove = clamp(wet.y + (ground.y * 0.9 + ground.x * 0.7) * 4.0 * wet.y * (1.0 - wet.y), 0.0, 1.0);
+    let moist = wet.x * (1.0 + 0.5 * clamp(ground.y + ground.x * 0.5, -0.8, 0.8));
+    return Land(h, vec4f(warmth, moist + epoch.steam * 3.0, 0.0, relief),
+        vec4f(grove, clamp(wet.z + (wet.y - grove) * 0.6, 0.0, 1.0), ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0)), r.edge * k);
 }
 
 @compute @workgroup_size(8, 8)

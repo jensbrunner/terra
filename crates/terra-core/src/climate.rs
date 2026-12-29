@@ -95,7 +95,7 @@ impl Climate {
                     * ((self.warmth[i] - 14.0) / 16.0).exp().min(6.0);
             }
         }
-        let balance = (fire * 0.50 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
+        let balance = (fire * 0.44 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
         self.carbon_ppm =
             (self.carbon_ppm * (balance * 0.10 * dt.min(4.0)).exp()).clamp(120.0, 300_000.0);
 
@@ -175,11 +175,11 @@ impl Climate {
                     air += (wet - air) * 0.35;
                 } else {
                     // Rain that falls on forest rises again, so wet belts reach further inland.
-                    let reach = 2600.0 + 5000.0 * tropic + 1800.0 * middle + 2500.0 * trees[i];
+                    let reach = 3600.0 + 5500.0 * tropic + 3000.0 * middle + 3000.0 * trees[i];
                     air *= (1.0 - km / reach) * (1.0 - 0.16 * climb.max(0.0));
                 }
                 let warm = ((warmth[i] - 15.0) * 0.035).exp().clamp(0.25, 1.9);
-                let belt = 0.52 + 2.1 * tropic + 1.35 * middle;
+                let belt = 0.50 + 2.4 * tropic + 1.75 * middle;
                 let fall = belt * warm * air.max(0.0).powf(1.4) * (1.0 + 1.1 * climb);
                 (air, fall)
             })

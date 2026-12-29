@@ -64,8 +64,11 @@ fn paint(@builtin(global_invocation_id) id: vec3<u32>) {
     let bend = vector(d * 9.0, 7, 7);
     let ranges = ridged(d * 34.0 + vector(d * 14.0, 3, 91) * 1.6, 6, 11);
     let hills = fbm(d * 60.0, 6, 131);
-    let coast = fbm(d * 24.0, 8, 151);
-    let hard = fbm(d * 75.0, 5, 171);
+    // Some shores are ragged with bays and islands, others run smooth for a thousand kilometres.
+    let ragged = smoothstep(-0.25, 0.30, noise(d * 6.0, 201));
+    let coast = fbm(d * 17.0 + bend * 0.5, 9, 151) * mix(0.55, 2.1, ragged);
+    // Provinces of one kind of rock, with bands and patches inside them.
+    let hard = fbm(d * 9.0 + bend * 1.2, 4, 211) * 1.15 + fbm(d * 75.0, 5, 171) * 0.45;
     let swell = noise(d * 11.0, 191);
     textureStore(shape_out, id.xy, id.z, vec4f(bend, ranges));
     textureStore(ground_out, id.xy, id.z, vec4f(hills, coast, hard, swell));

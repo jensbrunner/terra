@@ -87,7 +87,7 @@ fn fragment(in: Screen) -> Out {
     var stone = mix(c.stone, raw * vec3f(0.85, 0.9, 1.0), bare * 0.6);
     // Scattered trees darken grassland long before it becomes a wood.
     let park = mix(c.turf, c.leaves * 0.9, clamp(life.x * 1.1 + patches * 0.3, 0.0, 0.8) * (1.0 - c.wooded));
-    var albedo = mix(earth, park, clamp(c.growth * 1.1, 0.0, 0.95));
+    var albedo = mix(earth, park, clamp(c.growth * 1.35, 0.0, 0.95));
     albedo = mix(albedo, stone, max(c.rock, c.scree * 0.7));
     albedo = mix(albedo, c.leaves * 0.62, c.wooded * (1.0 - c.rock));
     albedo = mix(albedo, vec3f(0.40, 0.33, 0.22), c.shore * 0.35);

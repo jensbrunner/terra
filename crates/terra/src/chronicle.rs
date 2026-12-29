@@ -25,7 +25,7 @@ pub const EVERY: f32 = 4.0;
 /// Simulated cells along a cube face edge: about 90 km each.
 const GRID: usize = 112;
 /// Bump whenever the simulation or the record changes.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Films kept on disk.
 const KEPT: usize = 4;
 
