@@ -101,8 +101,8 @@ fn main() {
     if let Some(age) = value("--age") {
         id.age_myr = age.parse().expect("--age expects millions of years");
     }
-    if let Some(size) = value("--maps") {
-        id.size = size.parse().expect("--maps expects texels per face");
+    if let Some(size) = value("--bake") {
+        id.size = size.parse().expect("--bake expects texels per face");
     }
     let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
     let command = args.first().map_or("", String::as_str);

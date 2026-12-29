@@ -110,7 +110,7 @@ fn prune(directory: &Path) -> io::Result<()> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(&current) {
             kept.push((entry.metadata()?.modified()?, entry.path()));
-        } else if [".maps", ".maps", ".land"]
+        } else if [".bake", ".maps", ".land"]
             .iter()
             .any(|e| name.ends_with(e))
         {
