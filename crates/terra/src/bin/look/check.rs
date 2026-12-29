@@ -1,4 +1,4 @@
-//! The net under refactoring: a life, the land carved from it and the fixed views, compared with
+//! The net under changes that must change nothing: a life, the land carved from it and the fixed views, compared with
 //! what an earlier state of the code made of them.
 //!
 //! `terra check --keep` writes down what there is now; `terra check` compares with it.

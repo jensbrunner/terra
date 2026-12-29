@@ -11,7 +11,7 @@ Three paths were compared after running it on Windows (RTX 5070, 4K).
 | Landscape and renderer | improve | replace | replace |
 | Main problem | CPU tiles took 5–30 s to settle a view; every feature fought the engine's scene model | must rebuild streaming, sky and controls | throws away the best part |
 
-**Chosen: rebuild everything above `terra-core`.** (The core was replaced later the same day, see below.) The simulation was fast (2.4 million
+**Chosen: rebuild everything above the simulation.** (The core was replaced later the same day, see below.) The simulation was fast (2.4 million
 years a second), tested, and already produced plates, climate and drainage worth
 looking at. The renderer was the opposite: flat colour from orbit, blurred hills and
 low-poly trees close up, after a long wait.
@@ -29,16 +29,38 @@ minutes for 200 million years and slowly lost its continents. It was replaced by
 ten times faster that can live for ever. Its bit-exact parity with an older version went too:
 nobody looking at the planet could tell.
 
+## Shape
+
+    planet ──moments──▶ globe ──height, climate──▶ land ──maps──▶ tiles ──▶ frame
+    deep time           any instant                rivers, ice    ground    passes
+
+State lives on the left. Everything to the right is worked out from it and can be thrown away.
+
+| Crate | Holds | Knows nothing of |
+| --- | --- | --- |
+| `terra-world` | the sphere, the laws both scales obey, the planet, the land, their files | graphics, windows |
+| `terra-render` | the card, the shaders, the globe, tiles, plants, sea, sky, the frame | windows, sound, who watches |
+| `terra` | clock, journey, pilot, ear, sound, panel, window; and `look`, for pictures and measurements | |
+
+- **The land has a state of its own** (`Land`: bed, ice, rubble, wear, warmth, rain, rock, cover).
+  Carving and ice change it; `Land::maps()` draws it up for the card. The file on disk is the land,
+  so what ice did while one watched is still there on the next visit, and lakes, which are found last,
+  never turn into ground.
+- **One sphere.** `sphere.rs` and `sphere.wgsl` alone know how cells lie on the cube.
+- **One place for shared numbers.** Constants that shaders and Rust both need are written into the
+  shaders from Rust. Maps have named fields on both sides, bindings are matched by name, and tests
+  compare the layout of every shared struct.
+
 ## Pipeline
 
 ```
-terra-core          a planet's life: plates, crust, climate, ice, plants (simulation.md)
+terra-world/planet  a planet's life: plates, crust, climate, ice, plants (simulation.md)
    │ moments, one every 4 million years
 life.rs             lives a little ahead of the watcher, and saves the planet on closing
    │ two neighbouring moments
-epoch.wgsl          any instant between them as 6 × 1024² maps (10 km), about 1 ms (film.rs)
+epoch.wgsl          any instant between them as 6 × 1024² maps (10 km), about 1 ms (painter.rs)
    │        └────── globe.wgsl: the planet while time moves; plates.wgsl: plates laid over it
-bake.rs             when time stops: rain-fed rivers cut the same land. About 7 s with the ice, cached.
+carve.rs            when time stops: rain-fed rivers cut the same land. About 7 s with the ice, kept.
 ice.rs              glaciers over that land: the last ice age, and those that pass while one watches
 rivers.rs           the drainage network as smooth curves, binned per map cell
 massif.rs           one 49 km mountain landscape, eroded once and tileable
@@ -46,11 +68,15 @@ massif.rs           one 49 km mountain landscape, eroded once and tileable
 terrain.wgsl        everything below 10 km: river valleys, massif, gullies, roughness
    │
 tile.wgsl           256² samples per tile into texture arrays, plus height ranges
-   │                for the CPU quadtree (planet.rs)
+   │                for the quadtree (tree.rs)
 geometry.wgsl       tile grid that morphs continuously between levels
    │
-cull → shadow → ground → clouds → waves → mirror → light → expose → taa → post      (render.rs)
+cull → shadow → ground → clouds → waves → mirror → light → expose → taa → post
 ```
+
+The renderer's `lib.rs` is the frame: it binds the parts to one another and lists the passes. Each
+part (`tiles`, `shadows`, `sky`, `light`, `post`, `globe`, and `flora` and `ocean`) owns its layouts,
+pipelines, images and drawing.
 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
 - **Moving time.** Fading between two moments makes continents dissolve and reappear. Instead each
@@ -61,9 +87,9 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   the ground, so light, sea and air are shared. Making the tiles again every frame would cost far
   more and show nothing extra from that high. Clouds are thinned to a veil: weather has no meaning
   at twenty million years a second, and it hid the continents.
-- **One definition of the land.** The bake reads its uplift target back from the maps on screen, so
+- **One definition of the land.** Carving reads its uplift target back from the maps on screen, so
   the carved world is the one that was being watched.
-- **Bake.** Land is pulled toward that target while an implicit stream-power solver cuts it toward
+- **Carving.** Land is pulled toward that target while an implicit stream-power solver cuts it toward
   each river's outlet, from coarse to fine. Rivers are weighted by simulated rainfall.
 - **Ice.** Glaciers use the grid and the downhill routing of the rivers. In each step snow falls and
   melts by `climate::snow_left`, the rule the simulated ice sheets follow too; the thickness at which
@@ -74,15 +100,15 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   the snouts. Below 10 km `terrain.wgsl` widens valleys by how much ice has worn them, and fills them
   with today's ice from the floor up, so peaks stand out of it. Worn crust rises again over 700,000
   years, so old marks fade and ice never grinds a land flat.
-- **Living land.** At a pace of ice ages the landed world grows older on threads of its own (`Ages` in
-  `app.rs`). Each new state brings new maps; tiles and plants are made again a few each frame.
+- **Living land.** At a pace of ice ages the landed world grows older on a thread of its own (`Ages` in
+  `journey.rs`). Each new state brings new maps; tiles and plants are made again a few each frame.
 - **Seasons** (`season.wgsl`) are laid over the picture: snow, autumn, bare trees, sea ice. Planting
   goes by the yearly mean alone.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
   channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
   a constant one gave eight-sided facets with dead-level crests. The
   shader lays turned copies around jittered points and keeps the lowest, so valleys stay
-  open and the seams become divides. It only ever adds height to the baked valley floor.
+  open and the seams become divides. It only ever adds height to the carved valley floor.
 - **Rivers.** Each reach cuts, or raises, the land around it. The terms are combined with
   min and max so they are continuous; picking "the nearest river" once made cliffs.
   `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
@@ -123,15 +149,18 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   shows the 256 steps of texture filtering as blocks.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
-- **Stopping and landing.** `app.rs` has three stages: the film; the film while tiles of the
-  carved world arrive behind it; the carved world. Rivers are carved on most of the processor in some 4 s; only the first pass floods hollows, because
-  after it the land has none and sorting by height gives the same answer on all threads. One
-  renderer lives all along and only its maps are exchanged, so nothing fades to black. Below
-  280 km the film is too coarse, so descent waits there until the ground is ready.
+- **Stopping and landing.** A `Journey` (`journey.rs`) is in one of five states: watching the globe;
+  carving the moment on it; arriving, the globe still up while tiles of the land come in behind it;
+  landed; or lost, if the moment could not be carved. Rivers are carved on most of the processor in
+  some 4 s; only the first pass floods hollows, because after it the land has none and sorting by
+  height gives the same answer on all threads. One renderer lives all along and only its maps are
+  exchanged, so nothing fades to black. Below 280 km the globe is too coarse, so descent waits there
+  until the ground is ready. A `Clock` (`clock.rs`) turns the slider into hours, season, ice age and
+  million years, and both it and the journey are tested without a window.
 - **The pace of time.** `pace.rs` maps one slider to seconds per second, from 1 to 20 million years, on
   an uneven logarithmic scale. Sun and clouds follow it to a few hours a second. Beyond that days would
   flicker, so the sun settles on a clear morning wherever one looks; the seasons swing its height until
-  years would flicker. Above 5,000 years a second the globe is drawn from the film and the camera is
+  years would flicker. Above 5,000 years a second the globe is drawn as a globe and the camera is
   lifted to orbit; below, the carved world stays, because land moves less than one can see.
 - **No way back.** Time only moves forward, so nothing is recorded: ten moments ahead of the watcher are
   held in memory. The save file is those moments and the planet at their end, about 7 MB. The first

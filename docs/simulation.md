@@ -1,4 +1,4 @@
-# The planet (`terra-core`)
+# The planet (`terra-world`)
 
 One Earth-like planet that keeps changing, in steps of a million years. No drawing, no GPU.
 `planet::Planet` steps; `planet::Planet::moment` returns a `record::Moment`, and that is all the rest
@@ -64,7 +64,7 @@ A step is a million years, so there is no weather, only what the planet settles 
 - **Rain** comes from air carried in from the sea by three belts of wind. It dries with distance
   and at each range; forest gives some of it back.
 - **Ice** lies where more snow falls in a year than melts (`snow_left`). The same rule moves the
-  glaciers of a landed world (`crates/terra/src/ice.rs`), where ice ages of 100,000 years pass.
+  glaciers of a landed world (`crates/terra-world/src/ice.rs`), where ice ages of 100,000 years pass.
 - **Plants** grow where it is warm and wet enough: forest, grassland, bare ground.
 
 ## Moments and saving (`record.rs`, `tape.rs`)
@@ -76,7 +76,7 @@ as it would have, which a test checks.
 ## Judging it
 
 ```sh
-cargo run --release -p terra-core --example life -- 7 48 10000 1250 build/look/life
+cargo run --release -p terra-world --example life -- 7 48 10000 1250 build/look/life
 ```
 
 lives planet 7 for 10,000 million years on a coarse grid, prints the lowest, middle and highest value of
