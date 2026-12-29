@@ -159,8 +159,11 @@ Weak: new maps take 4 s, so at fast paces the land changes in visible steps; dra
 river is most of that. Large lakes are drawn as wide rivers. Moraines are only broad mounds. Snow
 edges show a faint grid from orbit. Crust does not sink under ice. Fjords have not been looked at closely.
 
-Next: the lowlands, which are too flat and even.
-After that: speed back under budget.
+Wrong: lakes made by the last ice age vanish once ice ages run on a landed world, and what ice changed
+there is forgotten on leaving. Both come from storing the picture of the land instead of the land.
+
+Next: a fundamental refactoring (docs/refactoring.md), which mends that as well. After that: the
+lowlands, which are too flat and even, and speed back under budget.
 
 Still weak in moving time: where plates collide, terrain changes by fading.
 
