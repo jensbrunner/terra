@@ -1,4 +1,4 @@
-// What the channels of the planet's maps hold; `bake.rs` has the same names.
+// What the channels of the planet's maps hold; `carve.rs` has the same names.
 
 struct Climate {
     warmth: f32,                     // yearly mean, °C

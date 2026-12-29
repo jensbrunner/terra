@@ -13,7 +13,7 @@ struct Out {
 
 fn height_of(d: vec3f) -> f32 {
     let at = face_uv(d);
-    return textureSampleLevel(bake_height, linear, at.uv, at.face, 0.0).x;
+    return textureSampleLevel(land_height, linear, at.uv, at.face, 0.0).x;
 }
 
 fn soft(p: vec3f, seed: i32) -> f32 {
@@ -34,10 +34,10 @@ fn fragment(in: Screen) -> Out {
     if (level <= 0.0) { discard; }
     d = normalize(frame.up * (GROUND_KM + altitude) + ray * level);
     let at = face_uv(d);
-    let h = textureSampleLevel(bake_height, linear, at.uv, at.face, 0.0).x;
-    var climate = climate_of(textureSampleLevel(bake_climate, linear, at.uv, at.face, 0.0));
+    let h = textureSampleLevel(land_height, linear, at.uv, at.face, 0.0).x;
+    var climate = climate_of(textureSampleLevel(land_climate, linear, at.uv, at.face, 0.0));
     climate.warmth -= chill_at(d);
-    let soil = soil_of(textureSampleLevel(bake_ground, linear, at.uv, at.face, 0.0));
+    let soil = soil_of(textureSampleLevel(land_ground, linear, at.uv, at.face, 0.0));
 
     let e = max(10000.0, level * 1000.0 / frame.focal) / RADIUS;
     let x = normalize(select(cross(vec3f(0.0, 0.0, 1.0), d), vec3f(0.0, 1.0, 0.0), abs(d.z) > 0.9999));

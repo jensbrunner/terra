@@ -12,7 +12,7 @@ use super::{
 use crate::{
     flora::Flora,
     gpu::{Gpu, Layout, Raster, Slot},
-    planet::Leaf,
+    tree::Leaf,
 };
 
 pub const CASCADES: usize = 4;

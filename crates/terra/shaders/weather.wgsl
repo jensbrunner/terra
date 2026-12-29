@@ -3,7 +3,7 @@
 //!include sphere
 //!include maps
 
-@group(0) @binding(0) var bake_climate: texture_2d_array<f32>;
+@group(0) @binding(0) var land_climate: texture_2d_array<f32>;
 @group(0) @binding(1) var linear: sampler;
 @group(0) @binding(2) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
 @group(2) @binding(0) var shape_out: texture_storage_3d<rgba8unorm, write>;
@@ -35,9 +35,9 @@ fn weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = f32(textureDimensions(weather_out).x);
     let uv = (vec2f(id.xy) + 0.5) / size;
     let d = face_direction(id.z, uv * 2.0 - 1.0);
-    let bake = f32(textureDimensions(bake_climate).x);
-    let at = (uv * (bake - 2.0 * f32(GUTTER)) + f32(GUTTER)) / bake;
-    let rain = climate_of(textureSampleLevel(bake_climate, linear, at, id.z, 0.0)).rain;
+    let map = f32(textureDimensions(land_climate).x);
+    let at = (uv * (map - 2.0 * f32(GUTTER)) + f32(GUTTER)) / map;
+    let rain = climate_of(textureSampleLevel(land_climate, linear, at, id.z, 0.0)).rain;
 
     // Storms wind the pattern around their centres, opposite ways in each hemisphere.
     var q = d;

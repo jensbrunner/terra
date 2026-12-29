@@ -5,20 +5,20 @@ use terra_core::sphere::Padded;
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
-    bake::Bake,
+    carve::Maps,
     gpu::{Gpu, Layout, Slot},
     materials,
 };
 
 /// Everything the renderer needs of one baked world. Made on any thread.
-pub struct Prepared {
-    pub(super) bake: Bake,
-    pub(super) maps: [TextureView; 3],
+pub struct Uploaded {
+    pub(super) maps: Maps,
+    pub(super) textures: [TextureView; 3],
     pub(super) rivers: [Buffer; 3],
 }
 
-impl Prepared {
-    pub fn new(gpu: &Gpu, bake: Bake) -> Self {
+impl Uploaded {
+    pub fn new(gpu: &Gpu, maps: Maps) -> Self {
         let store = |label, bytes: &[u8]| {
             gpu.device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some(label),
@@ -28,19 +28,19 @@ impl Prepared {
             })
         };
         Self {
-            maps: upload_maps(gpu, &bake),
+            textures: upload_maps(gpu, &maps),
             rivers: [
-                store("reaches", bytemuck::cast_slice(&bake.rivers.reaches)),
-                store("river bins", bytemuck::cast_slice(&bake.rivers.bins)),
-                store("river lists", bytemuck::cast_slice(&bake.rivers.lists)),
+                store("reaches", bytemuck::cast_slice(&maps.rivers.reaches)),
+                store("river bins", bytemuck::cast_slice(&maps.rivers.bins)),
+                store("river lists", bytemuck::cast_slice(&maps.rivers.lists)),
             ],
-            bake,
+            maps,
         }
     }
 }
 
-fn upload_maps(gpu: &Gpu, bake: &Bake) -> [TextureView; 3] {
-    let stride = Padded(bake.size).stride() as u32;
+fn upload_maps(gpu: &Gpu, maps: &Maps) -> [TextureView; 3] {
+    let stride = Padded(maps.size).stride() as u32;
     let make = |label, format, bytes: &[u8]| {
         gpu.device
             .create_texture_with_data(
@@ -72,19 +72,19 @@ fn upload_maps(gpu: &Gpu, bake: &Bake) -> [TextureView; 3] {
     };
     [
         make(
-            "bake height",
+            "maps height",
             TextureFormat::R32Float,
-            bytemuck::cast_slice(&bake.height),
+            bytemuck::cast_slice(&maps.height),
         ),
         make(
-            "bake climate",
+            "maps climate",
             TextureFormat::Rgba16Float,
-            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&bake.climate))),
+            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&maps.climate))),
         ),
         make(
-            "bake ground",
+            "maps ground",
             TextureFormat::Rgba16Float,
-            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&bake.ground))),
+            bytemuck::cast_slice(&halves(bytemuck::cast_slice(&maps.ground))),
         ),
     ]
 }
@@ -129,9 +129,9 @@ impl Shared {
             ("tiles", Slot::Read),
             ("heights", Slot::DataArray),
             ("normals", Slot::FloatArray),
-            ("bake_height", Slot::FloatArray),
-            ("bake_climate", Slot::FloatArray),
-            ("bake_ground", Slot::FloatArray),
+            ("land_height", Slot::FloatArray),
+            ("land_climate", Slot::FloatArray),
+            ("land_ground", Slot::FloatArray),
             ("transmittance", Slot::Float),
             ("multi", Slot::Float),
             ("irradiance", Slot::Float),
@@ -160,9 +160,9 @@ impl Shared {
                 ("tiles", bound.tiles.as_entire_binding()),
                 ("heights", view(bound.heights)),
                 ("normals", view(bound.normals)),
-                ("bake_height", view(&maps[0])),
-                ("bake_climate", view(&maps[1])),
-                ("bake_ground", view(&maps[2])),
+                ("land_height", view(&maps[0])),
+                ("land_climate", view(&maps[1])),
+                ("land_ground", view(&maps[2])),
                 ("transmittance", view(&self.luts[0])),
                 ("multi", view(&self.luts[1])),
                 ("irradiance", view(&self.luts[2])),

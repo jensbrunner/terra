@@ -8,7 +8,7 @@ use wgpu::{util::DeviceExt, *};
 
 use crate::{
     gpu::{Gpu, Layout, Slot},
-    planet::Patch,
+    tree::Patch,
 };
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -326,7 +326,7 @@ impl Ocean {
         gpu: &Gpu,
         patches: &Buffer,
         ground: &BindGroup,
-        bake: usize,
+        maps: usize,
         up: DVec3,
         all: bool,
     ) {
@@ -355,7 +355,7 @@ impl Ocean {
                 axes: [b.cross(n) / scale, n.cross(a) / scale],
             });
             let place = self.places[k].as_ref().expect("just set");
-            let patch = Patch::new(place.face, place.uv, half, REACH[k] / 128.0, 0, bake);
+            let patch = Patch::new(place.face, place.uv, half, REACH[k] / 128.0, 0, maps);
             gpu.queue
                 .write_buffer(patches, 0, bytemuck::bytes_of(&patch));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -386,7 +386,7 @@ impl Ocean {
         gpu: &Gpu,
         patches: &Buffer,
         ground: &BindGroup,
-        bake: usize,
+        maps: usize,
         camera: DVec3,
         clearance: f64,
         time: f64,
@@ -401,7 +401,7 @@ impl Ocean {
         let north = up.cross(self.east);
         self.at += DVec2::new(moved.dot(self.east), moved.dot(north));
         if clearance < CEILING {
-            self.chart(gpu, patches, ground, bake, up, jumped);
+            self.chart(gpu, patches, ground, maps, up, jumped);
         }
         let sea = Sea {
             east: self.east.as_vec3(),

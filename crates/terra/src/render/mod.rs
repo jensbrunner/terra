@@ -16,7 +16,7 @@ use glam::{DVec3, Mat4, Vec3};
 use terra_core::cube;
 use wgpu::*;
 
-pub use scene::Prepared;
+pub use scene::Uploaded;
 pub use tiles::{SPOTS, Tiles};
 pub use view::{Show, View};
 
@@ -32,16 +32,16 @@ use timer::Timer;
 use view::FrameData;
 
 use crate::{
-    bake::Bake,
     camera::Camera,
+    carve::Maps,
     clouds,
     ear::Sounding,
-    film::Film,
     flora::Flora,
     gpu::{Gpu, Layout},
     ocean::Ocean,
+    painter::Painter,
     pilot::{Ground, Solid},
-    planet::frustum,
+    tree::frustum,
 };
 
 /// Size-dependent images.
@@ -58,7 +58,7 @@ pub struct Renderer {
     pub tiles: Tiles,
     pub stats: Stats,
     pub output: TextureFormat,
-    pub film: Film,
+    pub painter: Painter,
     scene_layout: Layout,
     shared: Shared,
     frame: Buffer,
@@ -87,10 +87,10 @@ pub struct Stats {
 impl Renderer {
     /// Starts with nothing but sea; see [`Self::settle_on`].
     pub fn new(gpu: &Gpu, output: TextureFormat) -> Self {
-        let world = Prepared::new(gpu, Bake::blank());
+        let world = Uploaded::new(gpu, Maps::blank());
         let linear = scene::sampler(gpu, AddressMode::ClampToEdge, None);
         let luts = sky::luts(gpu, &linear);
-        let film = Film::new(gpu, &linear);
+        let painter = Painter::new(gpu, &linear);
         let scene_layout = Shared::layout(gpu);
         let shared = Shared::new(gpu, luts, linear, clouds::shape(gpu));
         let frame = gpu.buffer(
@@ -98,9 +98,9 @@ impl Renderer {
             size_of::<FrameData>() as u64,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
-        let weather = clouds::weather(gpu, &world.maps[1], &shared.linear);
-        // Weather painted for one instant would flicker as time runs: the film keeps this one.
-        let film_maps = film.maps.clone();
+        let weather = clouds::weather(gpu, &world.textures[1], &shared.linear);
+        // Weather painted for one instant would flicker as time runs: the globe keeps this one.
+        let painter_textures = painter.textures.clone();
         let tiles = Tiles::new(gpu, &scene_layout, world);
         let bound = Bound {
             frame: &frame,
@@ -108,11 +108,11 @@ impl Renderer {
             heights: &tiles.heights,
             normals: &tiles.normals,
         };
-        let film_scene = shared.bind(gpu, &scene_layout, &bound, &film_maps, &weather);
+        let painter_scene = shared.bind(gpu, &scene_layout, &bound, &painter_textures, &weather);
         let scene = shared.bind(gpu, &scene_layout, &bound, &tiles.blank, &weather);
         let flora = Flora::new(gpu, &scene_layout, &scene, &[ALBEDO, HDR]);
         let ocean = Ocean::new(gpu, tiles.terrain());
-        let globe = Globe::new(gpu, &scene_layout, film_scene, &film.strata, output);
+        let globe = Globe::new(gpu, &scene_layout, painter_scene, &painter.strata, output);
         Self {
             shadows: Shadows::new(gpu, &scene_layout),
             sky: Sky::new(gpu, &scene_layout),
@@ -120,7 +120,7 @@ impl Renderer {
             post: Post::new(gpu, &scene_layout, output),
             stats: Stats::default(),
             output,
-            film,
+            painter,
             scene_layout,
             shared,
             frame,
@@ -145,25 +145,25 @@ impl Renderer {
         self.post.reload(gpu, scene);
         self.globe.reload(gpu, scene);
         self.flora.reload(gpu, scene, &[ALBEDO, HDR]);
-        self.film.reload(gpu);
+        self.painter.reload(gpu);
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
     /// Another land.
-    pub fn settle_on(&mut self, gpu: &Gpu, world: Prepared) {
+    pub fn settle_on(&mut self, gpu: &Gpu, world: Uploaded) {
         self.bind_world(gpu, &world);
-        self.tiles.settle_on(world.bake);
+        self.tiles.settle_on(world.maps);
         self.flora.uproot();
     }
 
     /// The same land, some time later.
-    pub fn renew(&mut self, gpu: &Gpu, world: Prepared) {
+    pub fn renew(&mut self, gpu: &Gpu, world: Uploaded) {
         self.bind_world(gpu, &world);
-        self.tiles.planet.renew(world.bake);
+        self.tiles.tree.renew(world.maps);
     }
 
-    fn bind_world(&mut self, gpu: &Gpu, world: &Prepared) {
-        let weather = clouds::weather(gpu, &world.maps[1], &self.shared.linear);
+    fn bind_world(&mut self, gpu: &Gpu, world: &Uploaded) {
+        let weather = clouds::weather(gpu, &world.textures[1], &self.shared.linear);
         let bound = Bound {
             frame: &self.frame,
             tiles: &self.tiles.instances,
@@ -172,7 +172,7 @@ impl Renderer {
         };
         self.scene = self
             .shared
-            .bind(gpu, &self.scene_layout, &bound, &world.maps, &weather);
+            .bind(gpu, &self.scene_layout, &bound, &world.textures, &weather);
         self.tiles.bind_land(gpu, world);
     }
 
@@ -222,14 +222,14 @@ impl Renderer {
     /// Trunks and boulders within some 24 m of the camera, a few frames old.
     pub fn solids(&mut self, gpu: &Gpu, camera: DVec3) -> Option<Vec<Solid>> {
         self.flora
-            .solids(gpu, &self.scene, &self.tiles.planet, camera)
+            .solids(gpu, &self.scene, &self.tiles.tree, camera)
     }
 
     /// Generate up to `budget` missing tiles for a camera. Returns how many are outstanding.
     pub fn stream(&mut self, gpu: &Gpu, camera: &Camera, clearance: f64, budget: usize) -> usize {
         let _ = gpu.device.poll(PollType::Poll);
         self.tiles.collect(|key| self.flora.replant(key));
-        let planet = &mut self.tiles.planet;
+        let planet = &mut self.tiles.tree;
         planet.select(camera.position, clearance);
         // Trees before grass, near before far, so a fast flight still has its forests.
         planet.stands.sort_by(|a, b| {
@@ -242,7 +242,7 @@ impl Renderer {
         let waiting = self.flora.grow(
             gpu,
             &self.scene,
-            &self.tiles.planet,
+            &self.tiles.tree,
             camera.position,
             budget * 3,
         );
@@ -288,7 +288,7 @@ impl Renderer {
         let up = camera.position.normalize();
         let fit = Fit::new(view);
         let show = view.show;
-        let shadowed = fit.applies && view.sun.dot(up) > -0.1 && !show.film;
+        let shadowed = fit.applies && view.sun.dot(up) > -0.1 && !show.globe;
         let data = FrameData {
             clip_from_view: Mat4::from_translation(offset) * clip,
             view_from_clip: clip.inverse(),
@@ -317,7 +317,7 @@ impl Renderer {
             exposure: 1.0,
             focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
             delta: view.delta,
-            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.film) << 2,
+            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.globe) << 2,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
             drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.wind)
@@ -333,7 +333,7 @@ impl Renderer {
             gpu,
             patches,
             group,
-            self.tiles.planet.bake.size,
+            self.tiles.tree.maps.size,
             camera.position,
             view.clearance,
             view.time,
@@ -344,7 +344,7 @@ impl Renderer {
         self.count += 1;
 
         // Every leaf is uploaded; each pass draws the runs it can see.
-        let planet = &self.tiles.planet;
+        let planet = &self.tiles.tree;
         let leaves = drawable(planet);
         let tiles: Vec<_> = leaves
             .iter()
@@ -362,13 +362,13 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("targets exist after resize");
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.timer.begin();
-        let scene = if show.film {
+        let scene = if show.globe {
             &self.globe.scene
         } else {
             &self.scene
         };
         // Which plants are in sight.
-        if !show.film {
+        if !show.globe {
             self.flora.cull(
                 gpu,
                 &self.scene,
@@ -406,7 +406,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, scene, &[]);
-            if show.film {
+            if show.globe {
                 self.globe.draw(&mut pass);
             } else {
                 self.tiles.draw(&mut pass, &seen);

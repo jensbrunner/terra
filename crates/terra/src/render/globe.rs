@@ -1,4 +1,4 @@
-//! The planet as the film paints it, and the plates drawn over it.
+//! The planet as the globe paints it, and the plates drawn over it.
 
 use wgpu::*;
 
@@ -14,7 +14,7 @@ struct Pipelines {
 }
 
 pub struct Globe {
-    /// The scene as bound to the film's maps.
+    /// The scene as bound to the globe's maps.
     pub scene: BindGroup,
     strata: Layout,
     strata_group: BindGroup,

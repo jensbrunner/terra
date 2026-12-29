@@ -39,8 +39,8 @@ fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
     let aside = foot - frame.up * along;
     let height = frame.altitude + along + dot(aside, aside) / (2.0 * RADIUS);
     let at = face_uv(up);
-    let base = textureSampleLevel(bake_height, linear, at.uv, at.face, 0.0).x;
-    let t = climate_of(textureSampleLevel(bake_climate, linear, at.uv, at.face, 0.0)).warmth - chill_at(up) - LAPSE * (height - max(base, 0.0));
+    let base = textureSampleLevel(land_height, linear, at.uv, at.face, 0.0).x;
+    let t = climate_of(textureSampleLevel(land_climate, linear, at.uv, at.face, 0.0)).warmth - chill_at(up) - LAPSE * (height - max(base, 0.0));
     let s = season_at(up, t);
     // Woods give way to an ice age.
     let stands = size * mix(1.0, smoothstep(-0.5, 3.0, t), smoothstep(0.0, 1.5, frame.year.z));

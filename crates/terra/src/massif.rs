@@ -1,6 +1,6 @@
 //! One eroded mountain landscape that tiles in both directions.
 //!
-//! The bake stops at 10 km; noise below that never looks like drained land. This
+//! The maps stops at 10 km; noise below that never looks like drained land. This
 //! grows a real river network with stream-power slopes and talus limits, and
 //! `terrain.wgsl` lays turned copies of it over the planet, scaled by local relief.
 

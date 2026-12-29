@@ -7,7 +7,7 @@ use std::{fs, io, path::Path};
 
 use terra_core::planet::Planet;
 
-use crate::{gpu::Gpu, image, render::Renderer, shots, world::WorldId};
+use crate::{gpu::Gpu, image, render::Renderer, shots, store::LandId};
 
 const KEPT: &str = "build/check/kept";
 const NOW: &str = "build/check/now";
@@ -38,8 +38,8 @@ pub fn run(gpu: &Gpu, renderer: &mut Renderer, keep: bool) -> io::Result<bool> {
     let folder = Path::new(if keep { KEPT } else { NOW });
     fs::create_dir_all(folder)?;
     let mut facts = vec![("life", digest(&life()?))];
-    shots::land(gpu, renderer, WorldId::default(), true);
-    facts.extend(renderer.tiles.planet.bake.digests(digest));
+    shots::land(gpu, renderer, LandId::default(), true);
+    facts.extend(renderer.tiles.tree.maps.digests(digest));
     shots::run(
         gpu,
         renderer,

@@ -263,7 +263,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         // Ice floats on seas cold enough, and grows and shrinks with the year.
         let zenith = normalize(frame.up * (RADIUS + frame.altitude) + on);
         let where_ = face_uv(zenith);
-        let chill = season_at(zenith, climate_of(textureSampleLevel(bake_climate, linear, where_.uv, where_.face, 0.0)).warmth - chill_at(zenith)).air;
+        let chill = season_at(zenith, climate_of(textureSampleLevel(land_climate, linear, where_.uv, where_.face, 0.0)).warmth - chill_at(zenith)).air;
         if (chill < -4.0) {
             let coarse = textureSampleLevel(materials, repeat, zenith.xy * 60.0, 5, 0.0).x - 0.5;
             let floes = textureSampleLevel(materials, repeat, zenith.yx * 900.0, 0, clamp(log2(texel * 0.08), 0.0, 9.0)).x - 0.5;

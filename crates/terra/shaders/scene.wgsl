@@ -35,9 +35,9 @@ struct Tile {
 @group(0) @binding(1) var<storage, read> tiles: array<Tile>;
 @group(0) @binding(2) var heights: texture_2d_array<f32>;
 @group(0) @binding(3) var normals: texture_2d_array<f32>;
-@group(0) @binding(4) var bake_height: texture_2d_array<f32>;
-@group(0) @binding(5) var bake_climate: texture_2d_array<f32>;
-@group(0) @binding(6) var bake_ground: texture_2d_array<f32>;
+@group(0) @binding(4) var land_height: texture_2d_array<f32>;
+@group(0) @binding(5) var land_climate: texture_2d_array<f32>;
+@group(0) @binding(6) var land_ground: texture_2d_array<f32>;
 @group(0) @binding(7) var transmittance: texture_2d<f32>;
 @group(0) @binding(8) var multi: texture_2d<f32>;
 @group(0) @binding(9) var irradiance: texture_2d<f32>;
@@ -55,9 +55,9 @@ fn sphere_offset(t: Tile, d: vec2f) -> vec3f {
 struct FaceUv { uv: vec2f, face: u32 };
 fn face_uv(d: vec3f) -> FaceUv {
     let at = locate(d);
-    let bake = f32(textureDimensions(bake_height).x);
-    let uv = (at.uv * 0.5 + 0.5) * (bake - 2.0 * f32(GUTTER)) + f32(GUTTER);
-    return FaceUv(uv / bake, at.face);
+    let size = f32(textureDimensions(land_height).x);
+    let uv = (at.uv * 0.5 + 0.5) * (size - 2.0 * f32(GUTTER)) + f32(GUTTER);
+    return FaceUv(uv / size, at.face);
 }
 
 fn sun_through(altitude_km: f32, mu: f32) -> vec3f {

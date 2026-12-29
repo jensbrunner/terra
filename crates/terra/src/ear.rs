@@ -4,8 +4,8 @@ use glam::DVec3;
 use terra_core::PLANET_RADIUS_M;
 
 use crate::{
-    bake::{Bake, Climate, Soil},
     camera::Camera,
+    carve::{Climate, Maps, Soil},
     render::SPOTS,
     sound::{Scene, Tread},
 };
@@ -29,7 +29,7 @@ pub struct Around<'a> {
     /// Towards the sun.
     pub sun: DVec3,
     /// The carved world, when there is one to stand on.
-    pub land: Option<&'a Bake>,
+    pub land: Option<&'a Maps>,
     pub volume: f32,
 }
 
@@ -87,20 +87,20 @@ impl Ear {
             steps: self.steps,
             ..Default::default()
         };
-        let Some(bake) = a.land else {
+        let Some(maps) = a.land else {
             return scene;
         };
         let (face, uv) = terra_core::cube::locate(up);
-        let i = bake.index(face, uv);
+        let i = maps.index(face, uv);
         let Climate {
             warmth: temperature,
             rain,
             relief,
             ..
-        } = bake.climate[i];
+        } = maps.climate[i];
         let Soil {
             trees, grass, ice, ..
-        } = bake.ground[i];
+        } = maps.ground[i];
         let low = (-a.clearance / 70.0).exp() as f32;
 
         // The nearest water of each kind, and its side.

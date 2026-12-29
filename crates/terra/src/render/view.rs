@@ -55,8 +55,8 @@ pub struct View {
 /// Which picture of the planet is drawn, and what lies over it.
 #[derive(Clone, Copy, Debug)]
 pub struct Show {
-    /// Show the film instead of the ground one can land on.
-    pub film: bool,
+    /// Show the globe instead of the ground one can land on.
+    pub globe: bool,
     /// Amount of cloud; 1 is an ordinary day.
     pub cloud: f32,
     /// How clearly plates and their edges show, 0..1.
@@ -71,15 +71,15 @@ pub struct Show {
 impl Show {
     /// The world one can land on.
     pub const LAND: Self = Self {
-        film: false,
+        globe: false,
         cloud: 1.0,
         plates: 0.0,
         swirl: 0.0,
         year: [0.0; 3],
     };
     /// Time rushing by. Weather is a blur then, so the sky mostly clears.
-    pub const FILM: Self = Self {
-        film: true,
+    pub const GLOBE: Self = Self {
+        globe: true,
         cloud: 0.30,
         plates: 0.0,
         swirl: 0.0,

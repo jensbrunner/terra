@@ -1,4 +1,4 @@
-// The one definition of the planet's solid surface below the bake resolution.
+// The one definition of the planet's solid surface below the resolution of the maps.
 //!include noise
 //!include sphere
 //!include maps
@@ -9,7 +9,7 @@ struct Patch {
     u: vec3f, au: f32,               // face u axis; centre angle
     v: vec3f, av: f32,
     texel: vec2<i32>, layer: u32, face: u32,
-    fraction: vec2f, spacing: f32, bake: f32,
+    fraction: vec2f, spacing: f32, size: f32,
     cells: array<vec4<i32>, OCTAVES>,
     fractions: array<vec4f, OCTAVES>,
     center: vec4f, center_low: vec4f,
@@ -21,9 +21,9 @@ struct Reach {
     width: vec2f, valley: f32, spare: f32,
 };
 
-@group(0) @binding(0) var bake_height: texture_2d_array<f32>;
-@group(0) @binding(1) var bake_climate: texture_2d_array<f32>;
-@group(0) @binding(2) var bake_ground: texture_2d_array<f32>;
+@group(0) @binding(0) var land_height: texture_2d_array<f32>;
+@group(0) @binding(1) var land_climate: texture_2d_array<f32>;
+@group(0) @binding(2) var land_ground: texture_2d_array<f32>;
 @group(0) @binding(3) var<storage, read> patches: array<Patch>;
 @group(0) @binding(4) var<storage, read> reaches: array<Reach>;
 @group(0) @binding(5) var<storage, read> river_bins: array<u32>;
@@ -60,7 +60,7 @@ fn cubic_derivative(t: f32) -> vec4f {
 struct Lookup { base: vec2<i32>, f: vec2f };
 
 fn lookup(p: u32, d: vec2f) -> Lookup {
-    let q = patches[p].fraction + d / QUARTER_PI * 0.5 * patches[p].bake;
+    let q = patches[p].fraction + d / QUARTER_PI * 0.5 * patches[p].size;
     let whole = floor(q);
     return Lookup(patches[p].texel + vec2<i32>(whole), q - whole);
 }
@@ -73,7 +73,7 @@ fn parent_height(face: u32, l: Lookup) -> vec3f {
     for (var j = 0; j < 4; j++) {
         var row = vec4f(0.0);
         for (var i = 0; i < 4; i++) {
-            row[i] = textureLoad(bake_height, l.base + vec2(i - 1, j - 1) + GUTTER, face, 0).x;
+            row[i] = textureLoad(land_height, l.base + vec2(i - 1, j - 1) + GUTTER, face, 0).x;
         }
         r += vec3f(dot(row, wx) * wy[j], dot(row, dx) * wy[j], dot(row, wx) * dy[j]);
     }
@@ -83,15 +83,15 @@ fn parent_height(face: u32, l: Lookup) -> vec3f {
 fn climate_at(face: u32, l: Lookup) -> Climate {
     let b = l.base + GUTTER;
     return climate_of(mix(
-        mix(textureLoad(bake_climate, b, face, 0), textureLoad(bake_climate, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(bake_climate, b + vec2(0, 1), face, 0), textureLoad(bake_climate, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
+        mix(textureLoad(land_climate, b, face, 0), textureLoad(land_climate, b + vec2(1, 0), face, 0), l.f.x),
+        mix(textureLoad(land_climate, b + vec2(0, 1), face, 0), textureLoad(land_climate, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
 }
 
 fn soil_at(face: u32, l: Lookup) -> Soil {
     let b = l.base + GUTTER;
     return soil_of(mix(
-        mix(textureLoad(bake_ground, b, face, 0), textureLoad(bake_ground, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(bake_ground, b + vec2(0, 1), face, 0), textureLoad(bake_ground, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
+        mix(textureLoad(land_ground, b, face, 0), textureLoad(land_ground, b + vec2(1, 0), face, 0), l.f.x),
+        mix(textureLoad(land_ground, b + vec2(0, 1), face, 0), textureLoad(land_ground, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
 }
 
 fn octave(p: u32, o: u32, q: vec3f, scale: f32, seed: i32) -> vec4f {
@@ -225,7 +225,7 @@ struct River {
 
 fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shaped: f32) -> River {
     var r = River(land, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
-    let size = i32(patches[p].bake);
+    let size = i32(patches[p].size);
     let cell = clamp(l.base + vec2<i32>(l.f + 0.5), vec2(0), vec2(size - 1));
     let bin = u32((i32(patches[p].face) * size + cell.y) * size + cell.x);
     let begin = river_bins[bin];
@@ -332,7 +332,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
     let relief = climate.relief;
 
     // Baked slope as a tangent vector. Texels are locally square to a few percent.
-    let texel_m = RADIUS * 2.0 * QUARTER_PI / patches[p].bake;
+    let texel_m = RADIUS * 2.0 * QUARTER_PI / patches[p].size;
     let tu = normalize(patches[p].u - up * dot(patches[p].u, up));
     let tv = normalize(patches[p].v - up * dot(patches[p].v, up));
     var slope = (tu * base.y + tv * base.z) / texel_m;

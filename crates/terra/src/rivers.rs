@@ -1,4 +1,4 @@
-//! The river network as smooth curves, binned on the bake grid for the terrain shader.
+//! The river network as smooth curves, binned on the maps grid for the terrain shader.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
@@ -8,11 +8,11 @@ use terra_core::{
     sphere::{Cells, Padded},
 };
 
-use crate::bake::Flow;
+use crate::carve::Flow;
 
 /// Rain-weighted km² (roughly a million m³ of rain a year) needed for a drawn stream.
 const SPRING: f32 = 160.0;
-/// Most cells of the bake that may hold a river; the graphics card stores them all.
+/// Most cells of the maps that may hold a river; the graphics card stores them all.
 const STREAMS: usize = 1_100_000;
 /// Fewest and most straight pieces per curve.
 const PIECES: [usize; 2] = [6, 56];
@@ -51,7 +51,7 @@ impl Reach {
 #[derive(Default)]
 pub struct Rivers {
     pub reaches: Vec<Reach>,
-    /// Start of each bake cell's list in `lists`; one extra entry closes the last.
+    /// Start of each maps cell's list in `lists`; one extra entry closes the last.
     pub bins: Vec<u32>,
     pub lists: Vec<u32>,
 }

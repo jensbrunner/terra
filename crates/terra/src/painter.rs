@@ -12,7 +12,7 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
-    bake::{Climate, Soil},
+    carve::{Climate, Soil},
     gpu::{Gpu, Layout, Slot},
     life::{EVERY, Life},
 };
@@ -63,7 +63,7 @@ pub struct Facts {
     pub shells: Vec<Shell>,
 }
 
-pub struct Film {
+pub struct Painter {
     paint: ComputePipeline,
     layout: Layout,
     group: Option<BindGroup>,
@@ -73,9 +73,9 @@ pub struct Film {
     names: Buffer,
     home: [TextureView; 2],
     linear: Sampler,
-    textures: [Texture; 3],
-    /// Height, climate and ground, laid out like the maps of a [`crate::bake::Bake`].
-    pub maps: [TextureView; 3],
+    images: [Texture; 3],
+    /// Height, climate and ground, laid out like the maps of a [`crate::carve::Maps`].
+    pub textures: [TextureView; 3],
     /// Plates and their edges, ready to lay over a picture.
     pub strata: TextureView,
     /// Which moment sits in each half of the cell buffer. Even ones go first.
@@ -86,7 +86,7 @@ pub struct Film {
 }
 
 /// Maps on their way back from the GPU.
-pub struct Exposure {
+pub struct Readback {
     buffers: [Buffer; 3],
 }
 
@@ -110,7 +110,7 @@ fn color_of(id: u32) -> [f32; 4] {
     [channel(0.0), channel(4.0), channel(2.0), id as f32]
 }
 
-impl Film {
+impl Painter {
     pub fn new(gpu: &Gpu, linear: &Sampler) -> Self {
         let layout = gpu.layout(&[
             ("epoch", Slot::Uniform),
@@ -141,12 +141,12 @@ impl Film {
                 ..Default::default()
             })
         };
-        let textures = [
-            map("film height", STRIDE, TextureFormat::R32Float),
-            map("film climate", STRIDE, HALF),
-            map("film ground", STRIDE, HALF),
+        let images = [
+            map("globe height", STRIDE, TextureFormat::R32Float),
+            map("globe climate", STRIDE, HALF),
+            map("globe ground", STRIDE, HALF),
         ];
-        let strata = map("film strata", STRIDE, TextureFormat::Rgba8Unorm);
+        let strata = map("globe strata", STRIDE, TextureFormat::Rgba8Unorm);
         let home = [
             map("rock shape", HOME + 4, HALF),
             map("rock ground", HOME + 4, HALF),
@@ -168,8 +168,8 @@ impl Film {
             names: gpu.buffer("terrane names", (2 * SLOTS * 4) as u64, storage),
             home,
             linear: linear.clone(),
-            maps: [view(&textures[0]), view(&textures[1]), view(&textures[2])],
-            textures,
+            textures: [view(&images[0]), view(&images[1]), view(&images[2])],
+            images,
             strata: view(&strata),
             loaded: [None, None],
             drifts: Vec::new(),
@@ -271,9 +271,9 @@ impl Film {
                     ("home_shape", view(&self.home[0])),
                     ("home_ground", view(&self.home[1])),
                     ("linear", BindingResource::Sampler(&self.linear)),
-                    ("height_out", view(&self.maps[0])),
-                    ("climate_out", view(&self.maps[1])),
-                    ("ground_out", view(&self.maps[2])),
+                    ("height_out", view(&self.textures[0])),
+                    ("climate_out", view(&self.textures[1])),
+                    ("ground_out", view(&self.textures[2])),
                     ("strata_out", view(&self.strata)),
                 ],
             ));
@@ -373,17 +373,17 @@ impl Film {
     }
 
     /// Ask for the maps on screen, to carve rivers into them elsewhere.
-    pub fn expose(&self, gpu: &Gpu) -> Exposure {
+    pub fn read_back(&self, gpu: &Gpu) -> Readback {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let buffers = [(0, 4), (1, 8), (2, 8)].map(|(k, texel): (usize, u32)| {
             let row = (STRIDE * texel).next_multiple_of(256);
             let buffer = gpu.buffer(
-                "film readback",
+                "globe readback",
                 u64::from(row * STRIDE) * 6,
                 BufferUsages::MAP_READ | BufferUsages::COPY_DST,
             );
             encoder.copy_texture_to_buffer(
-                self.textures[k].as_image_copy(),
+                self.images[k].as_image_copy(),
                 TexelCopyBufferInfo {
                     buffer: &buffer,
                     layout: TexelCopyBufferLayout {
@@ -392,20 +392,20 @@ impl Film {
                         rows_per_image: Some(STRIDE),
                     },
                 },
-                self.textures[k].size(),
+                self.images[k].size(),
             );
             buffer
         });
         gpu.queue.submit([encoder.finish()]);
-        Exposure { buffers }
+        Readback { buffers }
     }
 }
 
-impl Exposure {
+impl Readback {
     /// Wait for the maps. Blocks; not for the thread that draws.
-    pub fn develop(self, gpu: &Gpu) -> Fields {
+    pub fn read(self, gpu: &Gpu) -> Fields {
         for buffer in &self.buffers {
-            buffer.map_async(MapMode::Read, .., |r| r.expect("map film readback"));
+            buffer.map_async(MapMode::Read, .., |r| r.expect("map globe readback"));
         }
         gpu.device
             .poll(PollType::wait_indefinitely())

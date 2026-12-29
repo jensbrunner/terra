@@ -3,7 +3,7 @@
 //!
 //! It runs on the grid the rivers are carved on, by the same downhill routing. Snow and melt follow
 //! `terra_core::climate::snow_left`, the rule the planet's own ice sheets obey. What the ice leaves
-//! behind is ground like any other: the rivers, lakes, coasts and woods of `bake.rs` follow from it.
+//! behind is ground like any other: the rivers, lakes, coasts and woods of `maps.rs` follow from it.
 
 use rayon::prelude::*;
 use terra_core::{climate, sphere::Cells};

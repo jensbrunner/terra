@@ -1,14 +1,13 @@
 //! Terra: simulate a planet, then explore it from orbit to the ground.
 
 mod app;
-mod bake;
 mod camera;
+mod carve;
 mod check;
 mod clock;
 mod clouds;
 mod constants;
 mod ear;
-mod film;
 mod flora;
 mod gpu;
 mod ice;
@@ -20,8 +19,8 @@ mod massif;
 mod materials;
 mod ocean;
 mod pace;
+mod painter;
 mod pilot;
-mod planet;
 mod plants;
 mod render;
 mod rivers;
@@ -29,9 +28,10 @@ mod rivers;
 mod shader_check;
 mod shots;
 mod sound;
+mod store;
+mod tree;
 mod ui;
 mod worker;
-mod world;
 
 use std::path::PathBuf;
 
@@ -90,7 +90,7 @@ fn main() {
         massif::picture(std::path::Path::new("build/look/massif.png"));
         return;
     }
-    let mut id = world::WorldId::default();
+    let mut id = store::LandId::default();
     if let Some(seed) = value("--seed") {
         id.seed = seed.parse().expect("--seed expects an integer");
     } else if args.is_empty()
@@ -101,8 +101,8 @@ fn main() {
     if let Some(age) = value("--age") {
         id.age_myr = age.parse().expect("--age expects millions of years");
     }
-    if let Some(size) = value("--bake") {
-        id.size = size.parse().expect("--bake expects texels per face");
+    if let Some(size) = value("--maps") {
+        id.size = size.parse().expect("--maps expects texels per face");
     }
     let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
     let command = args.first().map_or("", String::as_str);
@@ -170,7 +170,7 @@ fn main() {
             .collect();
         let number =
             |name: &str, default: f64| value(name).map_or(default, |v| v.parse().expect("number"));
-        let reel = shots::Reel {
+        let held = shots::Held {
             ages,
             height: number("--height", 10.5e6),
             pitch: number("--pitch", 90.0),
@@ -180,7 +180,7 @@ fn main() {
             plates,
             year,
         };
-        shots::film(&gpu, &mut renderer, &life, &out, size, &reel);
+        shots::film(&gpu, &mut renderer, &life, &out, size, &held);
         return;
     }
     if command == "check" {
@@ -195,7 +195,7 @@ fn main() {
         args.iter().any(|a| a == "--rebake"),
     );
     if command == "map" {
-        let bake = &renderer.tiles.planet.bake;
+        let maps = &renderer.tiles.tree.maps;
         let numbers: Vec<f64> = value("--window")
             .map_or("0,0,360", String::as_str)
             .split(',')
@@ -203,7 +203,7 @@ fn main() {
             .collect();
         let out = PathBuf::from(value("--out").map_or("build/look/map.png", String::as_str));
         image::debug_map(
-            bake,
+            maps,
             &out,
             glam::DVec2::new(numbers[0], numbers[1]),
             numbers[2],

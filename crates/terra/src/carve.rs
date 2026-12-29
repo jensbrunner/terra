@@ -1,6 +1,6 @@
-//! Turns one instant of the film into the world one can land on.
+//! Turns one instant of the globe into the world one can land on.
 //!
-//! The film resolves about 10 km and knows nothing of rivers. The bake starts from the same land and
+//! The globe resolves about 10 km and knows nothing of rivers. It starts from the same land and
 //! lets rainfall-weighted rivers cut it with an implicit stream-power solver, coarse to fine. Then
 //! an ice age passes over it (`ice.rs`), and water finds its way over what that leaves.
 //! Everything the GPU later adds below 10 km hangs off these drainage networks.
@@ -15,9 +15,9 @@ use terra_core::{
 };
 
 use crate::{
-    film::Fields,
     land::{Land, Start},
     pace,
+    painter::Fields,
     rivers::Rivers,
 };
 
@@ -49,7 +49,7 @@ pub struct Soil {
     pub hardness: f32,
 }
 
-pub struct Bake {
+pub struct Maps {
     /// Interior texels per face edge.
     pub size: usize,
     /// Eroded bed height in metres above sea level, with gutter. Lakes are filled to the brim.
@@ -61,7 +61,7 @@ pub struct Bake {
     pub rivers: Rivers,
 }
 
-impl Bake {
+impl Maps {
     /// A world of nothing but sea, to stand in until the first real one.
     pub fn blank() -> Self {
         let size = 16;

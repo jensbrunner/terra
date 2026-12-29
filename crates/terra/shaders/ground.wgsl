@@ -91,10 +91,10 @@ fn fragment(in: Vertex) -> Gbuffer {
     let bank = mix(water, -1.0, smoothstep(8.0, 40.0, t.texel));
 
     let uv = t.uv + in.angle * t.uv_scale;
-    var climate = climate_of(textureSampleLevel(bake_climate, linear, uv, t.face, 0.0));
+    var climate = climate_of(textureSampleLevel(land_climate, linear, uv, t.face, 0.0));
     climate.warmth -= chill_at(up);
-    let soil = soil_of(textureSampleLevel(bake_ground, linear, uv, t.face, 0.0));
-    let base = textureSampleLevel(bake_height, linear, uv, t.face, 0.0).x;
+    let soil = soil_of(textureSampleLevel(land_ground, linear, uv, t.face, 0.0));
+    let base = textureSampleLevel(land_height, linear, uv, t.face, 0.0).x;
     let steep = 1.0 - dot(n, up);
 
     let p = t.origin + q + up * in.height;

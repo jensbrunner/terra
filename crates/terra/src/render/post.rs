@@ -94,7 +94,7 @@ impl Post {
         }
     }
 
-    /// Onto `screen_view`. `frame` alternates which history image is written. Exposure is measured
+    /// Onto `screen_view`. `frame` alternates which history image is written. Readback is measured
     /// against `measured`, the scene of the land; the rest sees `scene`.
     pub fn draw(
         &self,

@@ -36,7 +36,7 @@ const KEPT: usize = 8;
 const FOLDER: &str = "build/worlds";
 
 #[derive(Default)]
-struct Reel {
+struct Held {
     /// Number of the first moment still held; moment `k` lies `k * EVERY` million years in.
     first: i64,
     moments: VecDeque<Arc<Moment>>,
@@ -47,7 +47,7 @@ struct Reel {
     stop: bool,
 }
 
-impl Reel {
+impl Held {
     fn next(&self) -> i64 {
         self.first + self.moments.len() as i64
     }
@@ -55,14 +55,14 @@ impl Reel {
 
 #[derive(Default)]
 struct Shared {
-    reel: Mutex<Reel>,
-    /// Rung whenever anything in the reel changes.
+    held: Mutex<Held>,
+    /// Rung whenever anything in the held changes.
     bell: Condvar,
 }
 
 impl Shared {
-    fn reel(&self) -> MutexGuard<'_, Reel> {
-        self.reel.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -107,36 +107,36 @@ impl Life {
 
     /// Where the watcher left off, once there is something to see.
     pub fn begun(&self) -> Option<f64> {
-        let reel = self.shared.reel();
-        (!reel.moments.is_empty()).then_some(reel.watched)
+        let held = self.shared.held();
+        (!held.moments.is_empty()).then_some(held.watched)
     }
 
     /// Share of its youth lived, 0..1.
     pub fn grown(&self) -> f32 {
-        self.shared.reel().grown
+        self.shared.held().grown
     }
 
     /// The latest time there is anything to see of, million years.
     pub fn latest(&self) -> f64 {
-        (self.shared.reel().next() - 1) as f64 * EVERY
+        (self.shared.held().next() - 1) as f64 * EVERY
     }
 
     pub fn moment(&self, index: i64) -> Option<Arc<Moment>> {
-        let reel = self.shared.reel();
-        let k = usize::try_from(index - reel.first).ok()?;
-        reel.moments.get(k).cloned()
+        let held = self.shared.held();
+        let k = usize::try_from(index - held.first).ok()?;
+        held.moments.get(k).cloned()
     }
 
     /// Say where the watcher is: the planet lives on up to a little beyond it.
     pub fn watch(&self, now: f64) {
-        let mut reel = self.shared.reel();
-        if reel.moments.is_empty() || now == reel.watched {
+        let mut held = self.shared.held();
+        if held.moments.is_empty() || now == held.watched {
             return;
         }
-        reel.watched = now;
-        while reel.moments.len() > 2 && ((reel.first + 1) as f64) * EVERY < now {
-            reel.moments.pop_front();
-            reel.first += 1;
+        held.watched = now;
+        while held.moments.len() > 2 && ((held.first + 1) as f64) * EVERY < now {
+            held.moments.pop_front();
+            held.first += 1;
         }
         self.shared.bell.notify_all();
     }
@@ -151,11 +151,11 @@ impl Life {
                     return;
                 }
             }
-            let reel = self.shared.reel();
+            let held = self.shared.held();
             drop(
                 self.shared
                     .bell
-                    .wait_timeout(reel, Duration::from_millis(50)),
+                    .wait_timeout(held, Duration::from_millis(50)),
             );
         }
     }
@@ -177,7 +177,7 @@ pub fn land_side(moment: &Moment) -> DVec3 {
 
 impl Drop for Life {
     fn drop(&mut self) {
-        self.shared.reel().stop = true;
+        self.shared.held().stop = true;
         self.shared.bell.notify_all();
         // A step takes some 20 ms, writing the planet down half a second.
         if let Some(maker) = self.maker.take() {
@@ -206,13 +206,13 @@ fn live(seed: i32, keep: bool, shared: &Shared) {
             let mut planet = Planet::young(seed, GRID);
             while planet.now < 0.0 {
                 planet.step();
-                let mut reel = shared.reel();
-                reel.grown = 1.0 + planet.now / YOUTH;
-                if reel.stop {
+                let mut held = shared.held();
+                held.grown = 1.0 + planet.now / YOUTH;
+                if held.stop {
                     return planet;
                 }
             }
-            shared.reel().moments.push_back(Arc::new(planet.moment()));
+            shared.held().moments.push_back(Arc::new(planet.moment()));
             shared.bell.notify_all();
             planet
         })
@@ -229,31 +229,31 @@ fn live(seed: i32, keep: bool, shared: &Shared) {
     pool(cores / 2).install(|| {
         let mut saved = false;
         loop {
-            let mut reel = shared.reel();
-            while !reel.stop && reel.next() > (reel.watched / EVERY) as i64 + AHEAD {
+            let mut held = shared.held();
+            while !held.stop && held.next() > (held.watched / EVERY) as i64 + AHEAD {
                 let (woken, waited) = shared
                     .bell
-                    .wait_timeout(reel, Duration::from_secs(4))
+                    .wait_timeout(held, Duration::from_secs(4))
                     .unwrap_or_else(PoisonError::into_inner);
-                reel = woken;
+                held = woken;
                 // Time stands still: a good moment to write.
-                if waited.timed_out() && !saved && !reel.stop {
-                    drop(reel);
+                if waited.timed_out() && !saved && !held.stop {
+                    drop(held);
                     save(&mut planet);
                     saved = true;
-                    reel = shared.reel();
+                    held = shared.held();
                 }
             }
-            if reel.stop {
+            if held.stop {
                 break;
             }
-            drop(reel);
+            drop(held);
             for _ in 0..(EVERY / f64::from(STEP)) as usize {
                 planet.step();
             }
             saved = false;
             let moment = Arc::new(planet.moment());
-            shared.reel().moments.push_back(moment);
+            shared.held().moments.push_back(moment);
             shared.bell.notify_all();
         }
         save(&mut planet);
@@ -263,8 +263,8 @@ fn live(seed: i32, keep: bool, shared: &Shared) {
 /// The file holds what the watcher has yet to see, and then the planet at the end of that.
 fn write_down(seed: i32, planet: &mut Planet, shared: &Shared) -> io::Result<()> {
     let (first, watched, moments) = {
-        let reel = shared.reel();
-        (reel.first, reel.watched, reel.moments.clone())
+        let held = shared.held();
+        (held.first, held.watched, held.moments.clone())
     };
     fs::create_dir_all(FOLDER)?;
     let path = file_of(seed);
@@ -297,18 +297,18 @@ fn recall(seed: i32, shared: &Shared) -> io::Result<Planet> {
         .map(|_| Moment::read(&mut file).map(Arc::new))
         .collect::<io::Result<VecDeque<_>>>()?;
     let planet = Planet::recall(&mut file)?;
-    let mut reel = shared.reel();
-    (reel.first, reel.watched, reel.moments) = (first, watched, moments);
-    let whole = !reel.moments.is_empty()
-        && (reel.next() - 1) as f64 * EVERY == f64::from(planet.now)
+    let mut held = shared.held();
+    (held.first, held.watched, held.moments) = (first, watched, moments);
+    let whole = !held.moments.is_empty()
+        && (held.next() - 1) as f64 * EVERY == f64::from(planet.now)
         && watched >= first as f64 * EVERY
         && watched <= f64::from(planet.now);
     if !whole {
-        reel.moments.clear();
-        (reel.first, reel.watched) = (0, 0.0);
+        held.moments.clear();
+        (held.first, held.watched) = (0, 0.0);
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"));
     }
-    drop(reel);
+    drop(held);
     shared.bell.notify_all();
     Ok(planet)
 }

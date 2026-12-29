@@ -16,21 +16,20 @@ use winit::{
 use crate::{
     clock::Clock,
     ear::{Around, Ear},
-    film,
     gpu::Gpu,
     journey::{Journey, Travel},
     life::{self, Life},
-    pace,
+    pace, painter,
     pilot::{Ground, Input, Pilot, Solid},
     render::{Renderer, Show, View},
     shots,
     sound::Speaker,
+    store::LandId,
     ui::{self, Overlay, State},
-    world::WorldId,
 };
 
 pub struct Options {
-    pub world: WorldId,
+    pub world: LandId,
     /// Quit after this many frames; used to smoke-test the window.
     pub frames: Option<u32>,
     pub scale: Option<f32>,
@@ -57,11 +56,11 @@ struct Session {
     solids: Vec<Solid>,
 }
 
-/// Below this the film is too coarse to look at, metres.
-const FILM_FLOOR: f64 = 280_000.0;
+/// Below this the globe is too coarse to look at, metres.
+const WATCH_FLOOR: f64 = 280_000.0;
 /// Height at which time starts to run, and below which it stops.
-const FILM_START: f64 = 2_500_000.0;
-const FILM_STOP: f64 = 1_600_000.0;
+const WATCH_START: f64 = 2_500_000.0;
+const WATCH_STOP: f64 = 1_600_000.0;
 /// Where watching begins.
 const VANTAGE: f64 = 11_000_000.0;
 
@@ -208,14 +207,14 @@ impl App {
     fn show(&self) -> Show {
         let mut show = Show {
             swirl: self.clock.swirl as f32,
-            ..Show::FILM
+            ..Show::GLOBE
         };
         if let Journey::Landed { since, .. } = self.travel.at {
             // Clouds gather again once time has slowed down.
             let calm = (since / 2.5).min(1.0) as f32;
             show = Show::LAND;
-            show.cloud = Show::FILM.cloud
-                + (show.cloud - Show::FILM.cloud) * calm * calm * (3.0 - 2.0 * calm);
+            show.cloud = Show::GLOBE.cloud
+                + (show.cloud - Show::GLOBE.cloud) * calm * calm * (3.0 - 2.0 * calm);
         }
         // Seen from close up, the lines would only hide the land.
         let far = ((self.pilot.altitude() - 0.5e6) / 1.5e6).clamp(0.0, 1.0) as f32;
@@ -231,14 +230,14 @@ impl App {
         self.clock.now = 0.0;
         self.scene = 0.0;
         self.travel.watch();
-        self.rising = self.pilot.altitude() < FILM_START;
+        self.rising = self.pilot.altitude() < WATCH_START;
         self.state.seed = seed;
         self.state.draft = seed;
         if !pace::moves_land(self.state.pace.hand) {
             self.state.pace.toggle();
         }
         if let Some(session) = &mut self.session {
-            session.renderer.film.rewind();
+            session.renderer.painter.rewind();
         }
     }
 
@@ -257,7 +256,7 @@ impl App {
                 return;
             };
             self.begun = true;
-            if self.pilot.altitude() > FILM_START
+            if self.pilot.altitude() > WATCH_START
                 && let Some(moment) = self.life.moment((at / life::EVERY) as i64)
             {
                 let side = life::land_side(&moment);
@@ -270,7 +269,7 @@ impl App {
         }
         let altitude = self.pilot.altitude();
         let deep = pace::moves_land(self.state.pace.hand);
-        if deep && !self.rising && altitude < FILM_STOP {
+        if deep && !self.rising && altitude < WATCH_STOP {
             if matches!(self.travel.at, Journey::Watching | Journey::Carving(_)) {
                 // Flying down is asking for this moment.
                 self.state.pace.toggle();
@@ -279,8 +278,8 @@ impl App {
             }
         }
         if self.rising {
-            self.pilot.rise(FILM_START * 2.2, dt);
-            if self.pilot.altitude() > FILM_START * 1.6 {
+            self.pilot.rise(WATCH_START * 2.2, dt);
+            if self.pilot.altitude() > WATCH_START * 1.6 {
                 self.rising = false;
             }
         }
@@ -289,7 +288,7 @@ impl App {
             self.clock
                 .drift(self.state.pace.hand, self.life.latest(), dt);
         }
-        if deep && (!self.rising || self.pilot.altitude() > FILM_FLOOR * 1.5) {
+        if deep && (!self.rising || self.pilot.altitude() > WATCH_FLOOR * 1.5) {
             self.scene = self.clock.now;
             self.still = 0.0;
             self.travel.watch();
@@ -305,13 +304,13 @@ impl App {
             self.scene = self.scene.round().min(self.life.latest());
             if session
                 .renderer
-                .film
+                .painter
                 .show(&session.gpu, &self.life, self.scene, None)
                 .is_some()
             {
                 self.travel.carve(
                     &session.gpu,
-                    &session.renderer.film,
+                    &session.renderer.painter,
                     self.life.seed,
                     self.scene,
                 );
@@ -397,7 +396,7 @@ impl App {
         self.pilot
             .update(input, session.ground, &session.solids, dt);
         if !self.travel.landed() {
-            self.pilot.keep_above(FILM_FLOOR);
+            self.pilot.keep_above(WATCH_FLOOR);
         }
         if self.frame == 120
             && let Some(seed) = self.options.change
@@ -424,7 +423,7 @@ impl App {
                 let left = session
                     .renderer
                     .stream(&session.gpu, &view.camera, view.clearance, 24);
-                if left == 0 && !session.renderer.tiles.planet.leaves.is_empty() {
+                if left == 0 && !session.renderer.tiles.tree.leaves.is_empty() {
                     self.travel.arrive();
                     println!(
                         "arrived in year {:.0} million in frame {}",
@@ -434,7 +433,7 @@ impl App {
             }
             Journey::Watching | Journey::Carving(_) | Journey::Lost => {}
         }
-        // The film also feeds the plate overlay and the facts of a world one stands on.
+        // The globe also feeds the plate overlay and the facts of a world one stands on.
         {
             // Once it holds still, the far side is painted as well and then left alone.
             let turning = self.still < 0.35;
@@ -442,7 +441,7 @@ impl App {
             if let Some(facts) =
                 session
                     .renderer
-                    .film
+                    .painter
                     .show(&session.gpu, &self.life, self.scene, eye)
             {
                 self.state.facts = facts;
@@ -462,7 +461,7 @@ impl App {
         self.state.place = self
             .travel
             .landed()
-            .then(|| ui::place(&session.renderer.tiles.planet.bake, up));
+            .then(|| ui::place(&session.renderer.tiles.tree.maps, up));
         self.state.elapsed = self.clock.now;
         let points = session.input.egui_ctx().pixels_per_point();
         self.state.arrows = arrows(
@@ -480,7 +479,7 @@ impl App {
             land: self
                 .travel
                 .landed()
-                .then_some(&session.renderer.tiles.planet.bake),
+                .then_some(&session.renderer.tiles.tree.maps),
             volume: if self.state.muted {
                 0.0
             } else {
@@ -538,7 +537,7 @@ impl App {
 }
 
 /// Arrows on screen for where plates head, in interface points.
-fn arrows(view: &View, facts: &film::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
+fn arrows(view: &View, facts: &painter::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
     if view.show.plates < 0.05 {
         return Vec::new();
     }
@@ -567,7 +566,7 @@ fn arrows(view: &View, facts: &film::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
         .iter()
         .filter(|s| s.area > 0.012)
         .filter_map(|shell| {
-            let (from, to, speed) = film::arrow(shell);
+            let (from, to, speed) = painter::arrow(shell);
             Some(ui::Arrow {
                 from: place(from)?,
                 to: place(to)?,

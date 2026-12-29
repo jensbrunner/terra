@@ -1,6 +1,6 @@
 //! The land one can stand on, as it is: rock, rubble and ice, and what the sky does to them.
 //!
-//! Processes change it (`ice.rs`, and the rivers that first carve it in `bake.rs`). Its maps
+//! Processes change it (`ice.rs`, and the rivers that first carve it in `maps.rs`). Its maps
 //! ([`Land::maps`]) are drawn from it for the graphics card and can be thrown away; the file on
 //! disk is the land itself, so a changed land is still changed when one comes back to it.
 
@@ -14,7 +14,7 @@ use terra_core::{
 };
 
 use crate::{
-    bake::{self, Bake, Climate, Soil},
+    carve::{self, Climate, Maps, Soil},
     ice::SHAPED,
     rivers,
 };
@@ -122,7 +122,7 @@ impl Land {
 
     /// The maps of it as it is now: water runs over what the ice has left, hollows fill to lakes,
     /// and the rivers find their courses.
-    pub fn maps(&self) -> Bake {
+    pub fn maps(&self) -> Maps {
         let size = self.size;
         let count = self.bed.len();
         // Water runs over the ice as over the ground.
@@ -130,7 +130,7 @@ impl Land {
             .into_par_iter()
             .map(|i| self.bed[i] + self.ice[i] - self.sea)
             .collect();
-        let flow = bake::route(Cells(size), &top, &self.rain, false);
+        let flow = carve::route(Cells(size), &top, &self.rain, false);
         let lakes: Vec<f32> = (0..count)
             .into_par_iter()
             .map(|i| {
@@ -169,7 +169,7 @@ impl Land {
             [&warmth, &self.rain, &shaped, &self.relief].map(|p| padded.pad(p));
         let [trees, grass, ice, hardness] =
             [&self.trees, &self.grass, &self.ice, &self.hardness].map(|p| padded.pad(p));
-        Bake {
+        Maps {
             size,
             climate: (0..padded.count())
                 .into_par_iter()

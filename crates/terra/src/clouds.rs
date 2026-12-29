@@ -47,7 +47,7 @@ pub fn weather(gpu: &Gpu, climate: &TextureView, linear: &Sampler) -> TextureVie
         ..Default::default()
     });
     let layout = gpu.layout(&[
-        ("bake_climate", Slot::FloatArray),
+        ("land_climate", Slot::FloatArray),
         ("linear", Slot::Sampler),
         ("weather_out", Slot::StoreArray(FORMAT)),
     ]);
@@ -55,7 +55,7 @@ pub fn weather(gpu: &Gpu, climate: &TextureView, linear: &Sampler) -> TextureVie
     let group = gpu.bind(
         &layout,
         &[
-            ("bake_climate", view(climate)),
+            ("land_climate", view(climate)),
             ("linear", BindingResource::Sampler(linear)),
             ("weather_out", view(&weather)),
         ],

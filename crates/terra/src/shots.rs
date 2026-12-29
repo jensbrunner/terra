@@ -10,8 +10,8 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
-    bake::{Bake, Climate, Soil},
     camera::Camera,
+    carve::{Climate, Maps, Soil},
     ear::{Around, Ear},
     gpu::Gpu,
     image,
@@ -19,10 +19,10 @@ use crate::{
     life::Life,
     pace,
     pilot::{EYE_M, Ground, Input, Pilot, Solid},
-    render::{Prepared, Renderer, Show, View, read_buffer},
+    render::{Renderer, Show, Uploaded, View, read_buffer},
     sound::Scene,
+    store::{self, LandId},
     ui::{self, Overlay, State},
-    world::{self, WorldId},
 };
 
 #[derive(Clone, Copy)]
@@ -149,8 +149,8 @@ impl Shot {
     }
 }
 
-fn find(bake: &Bake, site: Site) -> DVec3 {
-    let n = bake.size;
+fn find(maps: &Maps, site: Site) -> DVec3 {
+    let n = maps.size;
     let padded = Padded(n);
     let mut best = (f32::NEG_INFINITY, DVec3::X);
     for face in 0..6 {
@@ -158,17 +158,17 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
             for x in (3..n - 3).step_by(2) {
                 let at = |dx: isize, dy: isize| padded.at(face, x as isize + dx, y as isize + dy);
                 let i = at(0, 0);
-                let h = bake.height[i];
+                let h = maps.height[i];
                 let Climate {
                     warmth: temperature,
                     rain,
                     shaped,
                     relief,
-                } = bake.climate[i];
-                let drained = bake.drained[i];
-                let Soil { trees, ice, .. } = bake.ground[i];
+                } = maps.climate[i];
+                let drained = maps.drained[i];
+                let Soil { trees, ice, .. } = maps.ground[i];
                 let ring =
-                    [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| bake.height[at(dx, dy)]);
+                    [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| maps.height[at(dx, dy)]);
                 let high = ring.into_iter().fold(f32::MIN, f32::max);
                 let low = ring.into_iter().fold(f32::MAX, f32::min);
                 let dry = ring.iter().filter(|h| **h > 0.0).count();
@@ -219,8 +219,8 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
 }
 
 /// Where a new session starts: wooded land that shows green, relief and sea.
-pub fn opening(bake: &Bake) -> DVec3 {
-    find(bake, Site::Coast)
+pub fn opening(maps: &Maps) -> DVec3 {
+    find(maps, Site::Coast)
 }
 
 /// Settle and save one view.
@@ -321,18 +321,18 @@ fn sun_for(direction: DVec3, heading: f64, sun: [f64; 2]) -> DVec3 {
 }
 
 /// Make the ground of one instant, or read it back if it was carved before.
-pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, again: bool) -> Land {
-    let known = if again { None } else { world::known(id) };
-    let (land, bake) = known.unwrap_or_else(|| {
+pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: LandId, again: bool) -> Land {
+    let known = if again { None } else { store::known(id) };
+    let (land, maps) = known.unwrap_or_else(|| {
         println!("living up to year {} million", id.age_myr);
         let life = Life::open(id.seed, false);
         let now = f64::from(id.age_myr);
         life.wait(now);
-        renderer.film.show(gpu, &life, now, None);
-        let exposure = renderer.film.expose(gpu);
-        world::carve(gpu, id, exposure).expect("carve the world")
+        renderer.painter.show(gpu, &life, now, None);
+        let readback = renderer.painter.read_back(gpu);
+        store::carve(gpu, id, readback).expect("carve the world")
     });
-    renderer.settle_on(gpu, Prepared::new(gpu, bake));
+    renderer.settle_on(gpu, Uploaded::new(gpu, maps));
     land
 }
 
@@ -346,7 +346,7 @@ pub fn ages(
     shot: &Shot,
     years: &[f64],
 ) {
-    let site = find(&renderer.tiles.planet.bake, shot.site);
+    let site = find(&renderer.tiles.tree.maps, shot.site);
     let (east, north) = cube::tangent(site);
     let offset = east * shot.offset[0] + north * shot.offset[1];
     let direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
@@ -363,7 +363,7 @@ pub fn ages(
             now += span;
         }
         let lived = started.elapsed();
-        renderer.renew(gpu, Prepared::new(gpu, land.maps()));
+        renderer.renew(gpu, Uploaded::new(gpu, land.maps()));
         println!(
             "{now:7.0} years: ice {:.1} s, maps {:.1} s, sea {:.0} m",
             lived.as_secs_f64(),
@@ -413,7 +413,7 @@ pub fn ages(
 }
 
 /// Which instants of a life to photograph, and from where.
-pub struct Reel {
+pub struct Held {
     pub ages: Vec<f64>,
     /// Longitude and latitude below the camera.
     pub from: [f64; 2],
@@ -437,40 +437,40 @@ pub fn film(
     life: &Life,
     out: &Path,
     size: [u32; 2],
-    reel: &Reel,
+    held: &Held,
 ) {
     let studio = Studio::new(gpu, renderer.output, size);
-    let direction = if reel.peak {
+    let direction = if held.peak {
         // A life remembers only a few moments, so it is the first instant that decides.
-        let now = reel.ages[0];
+        let now = held.ages[0];
         life.wait(now);
-        renderer.film.show(gpu, life, now, None);
-        let id = WorldId {
+        renderer.painter.show(gpu, life, now, None);
+        let id = LandId {
             seed: life.seed,
             age_myr: now as u32,
             ..Default::default()
         };
-        let bake = world::known(id).map_or_else(
+        let maps = store::known(id).map_or_else(
             || {
-                let exposure = renderer.film.expose(gpu);
-                world::carve(gpu, id, exposure).expect("carve the world").1
+                let readback = renderer.painter.read_back(gpu);
+                store::carve(gpu, id, readback).expect("carve the world").1
             },
             |known| known.1,
         );
-        find(&bake, Site::Peak)
+        find(&maps, Site::Peak)
     } else {
-        let [lon, lat] = reel.from.map(f64::to_radians);
+        let [lon, lat] = held.from.map(f64::to_radians);
         DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
     };
-    for &now in &reel.ages {
+    for &now in &held.ages {
         life.wait(now);
         let started = Instant::now();
-        let mut show = Show::FILM;
-        show.plates = f32::from(u8::from(reel.plates));
-        show.year = reel.year;
-        let altitude = reel.height;
+        let mut show = Show::GLOBE;
+        show.plates = f32::from(u8::from(held.plates));
+        show.year = held.year;
+        let altitude = held.height;
         let view = View {
-            camera: Camera::looking(direction, altitude, 0.0, -reel.pitch),
+            camera: Camera::looking(direction, altitude, 0.0, -held.pitch),
             sun: sun_for(direction, 0.0, [34.0, -70.0]),
             time: 100.0,
             wind: 100.0,
@@ -482,16 +482,16 @@ pub fn film(
             show,
         };
         let facts = renderer
-            .film
+            .painter
             .show(gpu, life, now, Some((direction, altitude)));
         let loaded = started.elapsed();
         // Time the painting alone, both moments being in place.
         gpu.device
             .poll(PollType::wait_indefinitely())
-            .expect("wait for the film");
+            .expect("wait for the globe");
         let started = Instant::now();
         for k in 0..10 {
-            renderer.film.show(
+            renderer.painter.show(
                 gpu,
                 life,
                 now + 0.001 * f64::from(k),
@@ -500,7 +500,7 @@ pub fn film(
         }
         gpu.device
             .poll(PollType::wait_indefinitely())
-            .expect("wait for the film");
+            .expect("wait for the globe");
         let painted = started.elapsed() / 10;
         for _ in 0..24 {
             renderer.render(gpu, &studio.view, size, &view);
@@ -509,30 +509,30 @@ pub fn film(
             gpu,
             &out.join(format!(
                 "{now:06.1}{}.png",
-                if reel.plates { "p" } else { "" }
+                if held.plates { "p" } else { "" }
             )),
         );
         renderer.read_timings(gpu);
-        if reel.still {
-            renderer.film.show(gpu, life, now, None);
-            let id = WorldId {
+        if held.still {
+            renderer.painter.show(gpu, life, now, None);
+            let id = LandId {
                 seed: life.seed,
                 age_myr: now as u32,
                 ..Default::default()
             };
-            let bake = world::known(id).map_or_else(
+            let maps = store::known(id).map_or_else(
                 || {
-                    let exposure = renderer.film.expose(gpu);
-                    world::carve(gpu, id, exposure).expect("carve the world").1
+                    let readback = renderer.painter.read_back(gpu);
+                    store::carve(gpu, id, readback).expect("carve the world").1
                 },
                 |known| known.1,
             );
-            renderer.settle_on(gpu, Prepared::new(gpu, bake));
+            renderer.settle_on(gpu, Uploaded::new(gpu, maps));
             renderer.settle(gpu, &view.camera, altitude);
             let view = View {
                 show: Show {
-                    cloud: Show::FILM.cloud,
-                    year: reel.year,
+                    cloud: Show::GLOBE.cloud,
+                    year: held.year,
                     ..Show::LAND
                 },
                 ..view
@@ -540,7 +540,7 @@ pub fn film(
             let name = format!("{now:06.1}s.png");
             photograph(gpu, renderer, size, &view, 32, &out.join(name));
         }
-        let facts = facts.expect("the film has this moment");
+        let facts = facts.expect("the globe has this moment");
         report(
             renderer,
             &format!(
@@ -568,7 +568,7 @@ pub fn run(
     year: [f32; 3],
 ) {
     for shot in shots {
-        let site = find(&renderer.tiles.planet.bake, shot.site);
+        let site = find(&renderer.tiles.tree.maps, shot.site);
         let (east, north) = cube::tangent(site);
         let offset = east * shot.offset[0] + north * shot.offset[1];
         let mut direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
@@ -641,7 +641,7 @@ fn hear(gpu: &Gpu, renderer: &Renderer, view: &View) -> String {
             camera: &view.camera,
             clearance: view.clearance,
             sun: view.sun,
-            land: Some(&renderer.tiles.planet.bake),
+            land: Some(&renderer.tiles.tree.maps),
             volume: 1.0,
         };
         scene = ear.listen(&around, 1.0 / 60.0);
@@ -751,7 +751,7 @@ fn report(renderer: &Renderer, label: &str) {
 pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], scale: f32) {
     const FRAMES: u32 = 1200;
     let studio = Studio::new(gpu, renderer.output, size);
-    let site = find(&renderer.tiles.planet.bake, Site::Coast);
+    let site = find(&renderer.tiles.tree.maps, Site::Coast);
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
     let (east, north) = cube::tangent(site);
     let mut cpu = Vec::new();
@@ -823,7 +823,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
     let site = foothold(
         gpu,
         renderer,
-        find(&renderer.tiles.planet.bake, Site::Forest),
+        find(&renderer.tiles.tree.maps, Site::Forest),
         false,
     );
     let height = renderer.probe(gpu, &[site])[0].max(0.0);
@@ -917,8 +917,8 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
 }
 
 /// The interface with its panel open, over the opening site.
-pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], out: &Path) {
-    let site = opening(&renderer.tiles.planet.bake);
+pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: LandId, size: [u32; 2], out: &Path) {
+    let site = opening(&renderer.tiles.tree.maps);
     let clearance = 900.0;
     let ground = renderer.probe(gpu, &[site])[0].max(0.0);
     let view = View {
@@ -941,7 +941,7 @@ pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], ou
     let mut overlay = Overlay::new(gpu, renderer.output);
     let mut state = State {
         open: true,
-        place: Some(ui::place(&renderer.tiles.planet.bake, site)),
+        place: Some(ui::place(&renderer.tiles.tree.maps, site)),
         clearance,
         ..State::new(id.seed)
     };

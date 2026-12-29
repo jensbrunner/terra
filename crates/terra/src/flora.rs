@@ -16,8 +16,8 @@ use wgpu::{util::DeviceExt, *};
 use crate::{
     gpu::{Gpu, Layout, Raster, Slot},
     pilot::Solid,
-    planet::{Planet, Tile, TileKey},
     plants,
+    tree::{Tile, TileKey, TileTree},
 };
 
 /// Tile level and reach in metres of trees, of bushes and stones, and of grass.
@@ -342,7 +342,7 @@ impl Flora {
         &mut self,
         gpu: &Gpu,
         scene: &BindGroup,
-        planet: &Planet,
+        tree: &TileTree,
         camera: DVec3,
     ) -> Option<Vec<Solid>> {
         let answer = self.near.answers.1.try_iter().last();
@@ -352,7 +352,7 @@ impl Flora {
         if self.near.asked {
             return answer;
         }
-        let groves: Vec<Grove> = planet
+        let groves: Vec<Grove> = tree
             .stands
             .iter()
             .filter(|stand| stand.kind < 2 && stand.gap < 30.0)
@@ -420,7 +420,7 @@ impl Flora {
         &mut self,
         gpu: &Gpu,
         scene: &BindGroup,
-        planet: &Planet,
+        tree: &TileTree,
         camera: DVec3,
         budget: usize,
     ) -> usize {
@@ -428,7 +428,7 @@ impl Flora {
         let mut jobs = Vec::new();
         let mut waiting = 0;
         let mut later = HashSet::new();
-        for stand in planet.stands.iter().take(MAX_GROVES) {
+        for stand in tree.stands.iter().take(MAX_GROVES) {
             if let Some(slot) = self.slots.get_mut(&(stand.key, stand.part)) {
                 slot.1 = self.clock;
                 if self.changed.contains(&stand.key) {
@@ -438,7 +438,7 @@ impl Flora {
                         continue;
                     }
                     jobs.push(Job {
-                        tile: planet.tile(stand.key, stand.layer, camera),
+                        tile: tree.tile(stand.key, stand.layer, camera),
                         slot: slot.0 as u32,
                         layer: stand.kind | stand.part << 4,
                         x: stand.key.x,
@@ -457,7 +457,7 @@ impl Flora {
             self.slots
                 .insert((stand.key, stand.part), (slot, self.clock));
             jobs.push(Job {
-                tile: planet.tile(stand.key, stand.layer, camera),
+                tile: tree.tile(stand.key, stand.layer, camera),
                 slot: slot as u32,
                 layer: stand.kind | stand.part << 4,
                 x: stand.key.x,
@@ -503,12 +503,12 @@ impl Flora {
         &mut self,
         gpu: &Gpu,
         scene: &BindGroup,
-        planet: &Planet,
+        tree: &TileTree,
         camera: DVec3,
         encoder: &mut CommandEncoder,
         timing: Option<ComputePassTimestampWrites>,
     ) {
-        let groves: Vec<Grove> = planet
+        let groves: Vec<Grove> = tree
             .stands
             .iter()
             .filter_map(|stand| {

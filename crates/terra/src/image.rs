@@ -1,11 +1,11 @@
-//! PNG output and CPU debug maps of a bake.
+//! PNG output and CPU debug maps of a maps.
 
 use std::{fs, io, path::Path};
 
 use glam::{DVec2, DVec3};
 use terra_core::cube;
 
-use crate::bake::Bake;
+use crate::carve::Maps;
 
 pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -25,13 +25,13 @@ pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> io::Result<()> {
         .map_err(io::Error::other)
 }
 
-fn texel(bake: &Bake, d: DVec3) -> usize {
+fn texel(maps: &Maps, d: DVec3) -> usize {
     let (face, uv) = cube::locate(d);
-    bake.index(face, uv)
+    maps.index(face, uv)
 }
 
 /// Hillshaded equirectangular map, or a window of it in degrees.
-pub fn debug_map(bake: &Bake, path: &Path, center: DVec2, span: f64, width: u32) -> io::Result<()> {
+pub fn debug_map(maps: &Maps, path: &Path, center: DVec2, span: f64, width: u32) -> io::Result<()> {
     let height = width / 2;
     let step = span / f64::from(width);
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
@@ -43,17 +43,17 @@ pub fn debug_map(bake: &Bake, path: &Path, center: DVec2, span: f64, width: u32)
                 .to_radians();
             let at = |lon: f64, lat: f64| {
                 texel(
-                    bake,
+                    maps,
                     DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()),
                 )
             };
             let i = at(lon, lat);
-            let h = bake.height[i];
+            let h = maps.height[i];
             let e = 0.0016;
-            let dx = bake.height[at(lon + e / lat.cos(), lat)] - h;
-            let dy = bake.height[at(lon, lat + e)] - h;
+            let dx = maps.height[at(lon + e / lat.cos(), lat)] - h;
+            let dy = maps.height[at(lon, lat + e)] - h;
             let shade = (0.75 + (-dx + dy) / 2500.0).clamp(0.15, 1.3);
-            let river = bake.drained[i];
+            let river = maps.drained[i];
             let mut c = if h <= 0.0 {
                 let t = (-h / 5000.0).clamp(0.0, 1.0);
                 [70.0 - 50.0 * t, 130.0 - 70.0 * t, 170.0 - 60.0 * t]

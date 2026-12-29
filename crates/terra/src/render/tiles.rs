@@ -10,15 +10,15 @@ use wgpu::{util::DeviceExt, *};
 use super::{
     common::{ALBEDO, HDR},
     read_buffer,
-    scene::Prepared,
+    scene::Uploaded,
 };
 use crate::{
-    bake::Bake,
+    carve::Maps,
     ear::Sounding,
     gpu::{Gpu, Layout, Raster, Slot},
     massif,
     pilot::Ground,
-    planet::{Leaf, Patch, Planet, TileKey},
+    tree::{Leaf, Patch, TileKey, TileTree},
 };
 
 const TILE_SAMPLES: u32 = 259;
@@ -66,7 +66,7 @@ impl Pipelines {
 }
 
 pub struct Tiles {
-    pub planet: Planet,
+    pub tree: TileTree,
     /// One tile of each leaf in view, as the vertex shader reads it.
     pub(super) instances: Buffer,
     pub(super) heights: TextureView,
@@ -92,7 +92,7 @@ pub struct Tiles {
 }
 
 impl Tiles {
-    pub fn new(gpu: &Gpu, scene: &Layout, world: Prepared) -> Self {
+    pub fn new(gpu: &Gpu, scene: &Layout, world: Uploaded) -> Self {
         let store = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING;
         let map = |label, format| {
             gpu.texture(
@@ -107,9 +107,9 @@ impl Tiles {
         let normals = map("tile normals", HDR);
         let groups = [
             gpu.layout(&[
-                ("bake_height", Slot::DataArray),
-                ("bake_climate", Slot::DataArray),
-                ("bake_ground", Slot::DataArray),
+                ("land_height", Slot::DataArray),
+                ("land_climate", Slot::DataArray),
+                ("land_ground", Slot::DataArray),
                 ("patches", Slot::Read),
                 ("reaches", Slot::Read),
                 ("river_bins", Slot::Read),
@@ -128,7 +128,7 @@ impl Tiles {
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let instances = gpu.buffer(
             "tiles",
-            MAX_TILES * size_of::<crate::planet::Tile>() as u64,
+            MAX_TILES * size_of::<crate::tree::Tile>() as u64,
             storage,
         );
         let patches = gpu.buffer("patches", (BATCH * size_of::<Patch>()) as u64, storage);
@@ -190,8 +190,8 @@ impl Tiles {
         let probe_group = gpu.bind(&groups[2], &[("result", probe_out.as_entire_binding())]);
         let patch_group = patch_group(gpu, &groups[0], &world, &patches, &massif);
         Self {
-            planet: Planet::new(world.bake, TILE_LAYERS),
-            blank: world.maps,
+            tree: TileTree::new(world.maps, TILE_LAYERS),
+            blank: world.textures,
             instances,
             heights,
             normals,
@@ -228,13 +228,13 @@ impl Tiles {
     }
 
     /// Bind another state of the land.
-    pub fn bind_land(&mut self, gpu: &Gpu, world: &Prepared) {
+    pub fn bind_land(&mut self, gpu: &Gpu, world: &Uploaded) {
         self.patch_group = patch_group(gpu, &self.groups[0], world, &self.patches, &self.massif);
     }
 
     /// Start over on other land.
-    pub fn settle_on(&mut self, bake: Bake) {
-        self.planet = Planet::new(bake, TILE_LAYERS);
+    pub fn settle_on(&mut self, maps: Maps) {
+        self.tree = TileTree::new(maps, TILE_LAYERS);
         // Tiles of the old world still on their way must not land in the new one.
         self.finished = mpsc::channel();
         self.probed = mpsc::channel();
@@ -246,7 +246,7 @@ impl Tiles {
         while let Ok(batch) = self.finished.1.try_recv() {
             self.in_flight -= batch.len();
             for (key, range) in batch {
-                if self.planet.finish(key, range) {
+                if self.tree.finish(key, range) {
                     arrived(key);
                 }
             }
@@ -256,7 +256,7 @@ impl Tiles {
     /// Ask for up to `budget` missing tiles. Returns how many were asked for and how many are
     /// still on their way.
     pub fn generate(&mut self, gpu: &Gpu, budget: usize) -> (usize, usize) {
-        let jobs = self.planet.generate(budget);
+        let jobs = self.tree.generate(budget);
         self.in_flight += jobs.len();
         for batch in jobs.chunks(BATCH) {
             let (keys, patches): (Vec<_>, Vec<_>) = batch.iter().copied().unzip();
@@ -319,7 +319,7 @@ impl Tiles {
     fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Buffer {
         let patches: Vec<_> = directions
             .iter()
-            .map(|d| Patch::at(*d, self.planet.bake.size))
+            .map(|d| Patch::at(*d, self.tree.maps.size))
             .collect();
         gpu.queue
             .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
@@ -398,7 +398,7 @@ impl Tiles {
 fn patch_group(
     gpu: &Gpu,
     layout: &Layout,
-    world: &Prepared,
+    world: &Uploaded,
     patches: &Buffer,
     massif: &TextureView,
 ) -> BindGroup {
@@ -406,9 +406,9 @@ fn patch_group(
     gpu.bind(
         layout,
         &[
-            ("bake_height", view(&world.maps[0])),
-            ("bake_climate", view(&world.maps[1])),
-            ("bake_ground", view(&world.maps[2])),
+            ("land_height", view(&world.textures[0])),
+            ("land_climate", view(&world.textures[1])),
+            ("land_ground", view(&world.textures[2])),
             ("patches", patches.as_entire_binding()),
             ("reaches", world.rivers[0].as_entire_binding()),
             ("river_bins", world.rivers[1].as_entire_binding()),
@@ -447,6 +447,6 @@ pub fn runs(leaves: &[Leaf], visible: impl Fn(Vec3, f32) -> bool) -> Vec<std::op
     }
     runs
 }
-pub fn drawable(planet: &Planet) -> &[Leaf] {
-    &planet.leaves[..planet.leaves.len().min(MAX_TILES as usize)]
+pub fn drawable(tree: &TileTree) -> &[Leaf] {
+    &tree.leaves[..tree.leaves.len().min(MAX_TILES as usize)]
 }

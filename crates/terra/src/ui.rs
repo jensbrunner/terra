@@ -9,10 +9,10 @@ use terra_core::cube;
 use wgpu::*;
 
 use crate::{
-    bake::{Bake, Climate, Soil},
-    film::Facts,
+    carve::{Climate, Maps, Soil},
     gpu::Gpu,
     pace,
+    painter::Facts,
 };
 
 /// The slider that sets how fast time runs.
@@ -137,19 +137,19 @@ pub struct Place {
 }
 
 /// The simulated climate under a direction from the planet's centre.
-pub fn place(bake: &Bake, direction: DVec3) -> Place {
+pub fn place(maps: &Maps, direction: DVec3) -> Place {
     let (face, uv) = cube::locate(direction);
-    let i = bake.index(face, uv);
+    let i = maps.index(face, uv);
     let Climate {
         warmth: temperature,
         rain,
         relief,
         ..
-    } = bake.climate[i];
+    } = maps.climate[i];
     let Soil {
         trees, grass, ice, ..
-    } = bake.ground[i];
-    let land = bake.height[i] > 0.0;
+    } = maps.ground[i];
+    let land = maps.height[i] > 0.0;
     let name = match () {
         () if ice > 50.0 => "Ice sheet",
         () if !land => "Open sea",

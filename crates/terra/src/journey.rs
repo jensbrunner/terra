@@ -4,12 +4,12 @@
 use std::{sync::mpsc, thread::JoinHandle};
 
 use crate::{
-    film,
     gpu::Gpu,
     land::Land,
-    render::Prepared,
+    painter,
+    render::Uploaded,
+    store::{self, LandId},
     worker::{Worker, cores},
-    world::{self, WorldId},
 };
 
 /// Threads that are still writing down a land that was left.
@@ -17,18 +17,18 @@ type Leaving = Vec<JoinHandle<()>>;
 
 /// Rivers being carved, so the world on screen can be landed on.
 pub struct Carving {
-    id: WorldId,
-    worker: Worker<(), std::io::Result<(Prepared, Land)>>,
+    id: LandId,
+    worker: Worker<(), std::io::Result<(Uploaded, Land)>>,
 }
 
 impl Carving {
-    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f64, leaving: Leaving) -> Self {
-        let id = WorldId {
+    fn start(gpu: &Gpu, painter: &painter::Painter, seed: i32, age: f64, leaving: Leaving) -> Self {
+        let id = LandId {
             seed,
             age_myr: age as u32,
-            size: film::SIZE,
+            size: painter::SIZE,
         };
-        let exposure = film.expose(gpu);
+        let readback = painter.read_back(gpu);
         let gpu = gpu.clone();
         // Somebody waits for this, but the picture must stay smooth.
         let worker = Worker::start(Some(cores() - cores() / 6), move |_, answer| {
@@ -36,12 +36,12 @@ impl Carving {
             for thread in leaving {
                 let _ = thread.join();
             }
-            let made = match world::known(id) {
+            let made = match store::known(id) {
                 Some(known) => Ok(known),
-                None => world::carve(&gpu, id, exposure),
+                None => store::carve(&gpu, id, readback),
             };
             // Nobody listens once the window has closed.
-            let _ = answer.send(made.map(|(land, bake)| (Prepared::new(&gpu, bake), land)));
+            let _ = answer.send(made.map(|(land, maps)| (Uploaded::new(&gpu, maps), land)));
         });
         Self { id, worker }
     }
@@ -52,7 +52,7 @@ const DUE: f64 = 400.0;
 
 /// The land one stands on, growing older on a thread of its own.
 pub struct Ages {
-    worker: Worker<Vec<[f64; 2]>, Prepared>,
+    worker: Worker<Vec<[f64; 2]>, Uploaded>,
     busy: bool,
     /// Degrees of cold and years, not yet lived through.
     owed: Vec<[f64; 2]>,
@@ -60,7 +60,7 @@ pub struct Ages {
 
 impl Ages {
     /// With `keep`, a land that has changed is written down when it is left.
-    fn start(gpu: &Gpu, mut land: Land, id: WorldId, keep: bool) -> Self {
+    fn start(gpu: &Gpu, mut land: Land, id: LandId, keep: bool) -> Self {
         let gpu = gpu.clone();
         let worker = Worker::start(Some(cores() / 2), move |asked, answer| {
             let mut changed = false;
@@ -71,13 +71,13 @@ impl Ages {
                     land.live(chill as f32, years as f32);
                 }
                 changed = true;
-                if answer.send(Prepared::new(&gpu, land.maps())).is_err() {
+                if answer.send(Uploaded::new(&gpu, land.maps())).is_err() {
                     break;
                 }
             }
             if changed
                 && keep
-                && let Err(error) = world::keep(id, &mut land)
+                && let Err(error) = store::keep(id, &mut land)
             {
                 eprintln!("the changed land was not saved: {error}");
             }
@@ -90,7 +90,7 @@ impl Ages {
     }
 
     /// Note that time has passed, and return the land as it has become, if that is known.
-    fn pass(&mut self, chill: f64, years: f64) -> Option<Prepared> {
+    fn pass(&mut self, chill: f64, years: f64) -> Option<Uploaded> {
         owe(&mut self.owed, chill, years);
         let world = self.worker.ready.try_recv().ok();
         if world.is_some() {
@@ -118,22 +118,22 @@ fn owe(owed: &mut Vec<[f64; 2]>, chill: f64, years: f64) {
 /// Where the watcher is between the planet seen whole and the ground.
 #[derive(Default)]
 pub enum Journey {
-    /// The film, moving or still.
+    /// The globe, moving or still.
     #[default]
     Watching,
-    /// The film, while the moment it shows is carved.
+    /// The globe, while the moment it shows is carved.
     Carving(Carving),
-    /// The film, while tiles of the carved world come in.
+    /// The globe, while tiles of the carved world come in.
     Arriving(Ages),
     /// On the carved world, for so many seconds.
     Landed { ages: Ages, since: f64 },
-    /// The film, because this moment could not be carved.
+    /// The globe, because this moment could not be carved.
     Lost,
 }
 
 /// A carved world that has come to hand.
 pub struct Found {
-    pub world: Prepared,
+    pub world: Uploaded,
     /// Years of ice ages its land has been through.
     pub years: f64,
 }
@@ -165,10 +165,10 @@ impl Travel {
     }
 
     /// Carve the moment on screen, if one is watching.
-    pub fn carve(&mut self, gpu: &Gpu, film: &film::Film, seed: i32, age: f64) {
+    pub fn carve(&mut self, gpu: &Gpu, painter: &painter::Painter, seed: i32, age: f64) {
         if matches!(self.at, Journey::Watching) {
             let leaving = std::mem::take(&mut self.leaving);
-            self.at = Journey::Carving(Carving::start(gpu, film, seed, age, leaving));
+            self.at = Journey::Carving(Carving::start(gpu, painter, seed, age, leaving));
         }
     }
 
@@ -207,7 +207,7 @@ impl Travel {
     }
 
     /// Let `dt` seconds pass, in which the land under way grows `years` older.
-    pub fn pass(&mut self, dt: f64, chill: f64, years: f64) -> Option<Prepared> {
+    pub fn pass(&mut self, dt: f64, chill: f64, years: f64) -> Option<Uploaded> {
         match &mut self.at {
             Journey::Arriving(ages) => ages.pass(chill, years),
             Journey::Landed { ages, since } => {

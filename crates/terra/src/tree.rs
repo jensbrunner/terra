@@ -10,7 +10,7 @@ use terra_core::{
     sphere::{GUTTER, Padded},
 };
 
-use crate::{bake::Bake, flora::LAYERS};
+use crate::{carve::Maps, flora::LAYERS};
 
 pub const OCTAVES: usize = 18;
 /// Wavelength of detail octave 0, metres. Matches `terrain.wgsl`.
@@ -75,7 +75,7 @@ pub struct Patch {
     face: u32,
     fraction: [f32; 2],
     spacing: f32,
-    bake: f32,
+    maps: f32,
     cells: [[i32; 4]; OCTAVES],
     fractions: [[f32; 4]; OCTAVES],
     /// Centre on the sphere in metres, split so differences from river points stay exact.
@@ -84,10 +84,10 @@ pub struct Patch {
 }
 
 impl Patch {
-    pub fn new(face: usize, uv: DVec2, half: f64, spacing: f64, layer: u32, bake: usize) -> Self {
+    pub fn new(face: usize, uv: DVec2, half: f64, spacing: f64, layer: u32, maps: usize) -> Self {
         let [n, u, v] = cube::FACES[face];
         let point = cube::direction(face, uv) * PLANET_RADIUS_M;
-        let texel = (uv * 0.5 + 0.5) * bake as f64 - 0.5;
+        let texel = (uv * 0.5 + 0.5) * maps as f64 - 0.5;
         let base = texel.floor();
         let mut cells = [[0; 4]; OCTAVES];
         let mut fractions = [[0.0; 4]; OCTAVES];
@@ -109,7 +109,7 @@ impl Patch {
             face: face as u32,
             fraction: (texel - base).as_vec2().to_array(),
             spacing: spacing as f32,
-            bake: bake as f32,
+            maps: maps as f32,
             cells,
             fractions,
             center: point.as_vec3().extend(0.0).to_array(),
@@ -120,9 +120,9 @@ impl Patch {
         }
     }
 
-    pub fn at(direction: DVec3, bake: usize) -> Self {
+    pub fn at(direction: DVec3, maps: usize) -> Self {
         let (face, uv) = cube::locate(direction);
-        Self::new(face, uv, 0.0, 0.1, 0, bake)
+        Self::new(face, uv, 0.0, 0.1, 0, maps)
     }
 }
 
@@ -176,8 +176,8 @@ pub struct Stand {
     pub part: u32,
 }
 
-pub struct Planet {
-    pub bake: Bake,
+pub struct TileTree {
+    pub maps: Maps,
     slots: HashMap<TileKey, Slot>,
     free: Vec<u32>,
     clock: u64,
@@ -187,10 +187,10 @@ pub struct Planet {
     wanted: Vec<(f64, TileKey)>,
 }
 
-impl Planet {
-    pub fn new(bake: Bake, layers: u32) -> Self {
+impl TileTree {
+    pub fn new(maps: Maps, layers: u32) -> Self {
         Self {
-            bake,
+            maps,
             slots: HashMap::new(),
             free: (0..layers).rev().collect(),
             clock: 0,
@@ -202,8 +202,8 @@ impl Planet {
     }
 
     /// The same land, some time later. Tiles stay until their turn comes to be made again.
-    pub fn renew(&mut self, bake: Bake) {
-        self.bake = bake;
+    pub fn renew(&mut self, maps: Maps) {
+        self.maps = maps;
         self.edition += 1;
     }
 
@@ -365,7 +365,7 @@ impl Planet {
             key.half(),
             key.edge_m() / 256.0,
             layer,
-            self.bake.size,
+            self.maps.size,
         )
     }
 
@@ -389,8 +389,8 @@ impl Planet {
         } else {
             SPLIT * edge * 2.0
         };
-        let stride = Padded(self.bake.size).stride() as f64;
-        let texel = (uv * 0.5 + 0.5) * self.bake.size as f64 + GUTTER as f64;
+        let stride = Padded(self.maps.size).stride() as f64;
+        let texel = (uv * 0.5 + 0.5) * self.maps.size as f64 + GUTTER as f64;
         Tile {
             center: (point - camera).as_vec3().to_array(),
             layer,
@@ -406,7 +406,7 @@ impl Planet {
             size: edge as f32,
             texel: (edge / 256.0) as f32,
             uv: (texel / stride).as_vec2().to_array(),
-            uv_scale: (self.bake.size as f64 / stride / (2.0 * FRAC_PI_4)) as f32,
+            uv_scale: (self.maps.size as f64 / stride / (2.0 * FRAC_PI_4)) as f32,
             level: f32::from(key.level),
         }
     }
