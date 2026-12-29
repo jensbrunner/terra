@@ -21,6 +21,8 @@ use terra_core::{
     sphere::Cells,
 };
 
+use crate::worker::Worker;
+
 /// Million years between two moments.
 pub const EVERY: f64 = 4.0;
 /// Moments simulated ahead of the watcher: two seconds at the fastest pace.
@@ -67,7 +69,7 @@ impl Shared {
 pub struct Life {
     pub seed: i32,
     shared: Arc<Shared>,
-    maker: Option<std::thread::JoinHandle<()>>,
+    maker: Option<Worker<(), ()>>,
 }
 
 fn file_of(seed: i32) -> PathBuf {
@@ -95,7 +97,7 @@ impl Life {
     pub fn open(seed: i32, keep: bool) -> Self {
         let shared = Arc::new(Shared::default());
         let work = Arc::clone(&shared);
-        let maker = std::thread::spawn(move || live(seed, keep, &work));
+        let maker = Worker::start(None, move |_, _| live(seed, keep, &work));
         Self {
             seed,
             shared,
@@ -179,7 +181,7 @@ impl Drop for Life {
         self.shared.bell.notify_all();
         // A step takes some 20 ms, writing the planet down half a second.
         if let Some(maker) = self.maker.take() {
-            let _ = maker.join();
+            let _ = maker.leave().join();
         }
     }
 }
