@@ -451,3 +451,22 @@ fn shrink_all(
         pass.dispatch_workgroups(groups, groups, layers);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn shaders_read_the_sea_as_written() {
+        crate::shader_check::layout(
+            "light",
+            "Sea",
+            size_of::<Sea>(),
+            &[
+                ("sheets", offset_of!(Sea, sheets)),
+                ("charts", offset_of!(Sea, charts)),
+            ],
+        );
+    }
+}

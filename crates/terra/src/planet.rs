@@ -417,3 +417,32 @@ pub fn frustum(clip: glam::Mat4) -> [Vec4; 4] {
     let [x, y, w] = [clip.row(0), clip.row(1), clip.row(3)];
     [w + x, w - x, w + y, w - y].map(|p| p / p.truncate().length())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn shaders_read_patches_and_tiles_as_written() {
+        crate::shader_check::layout(
+            "tile",
+            "Patch",
+            size_of::<Patch>(),
+            &[
+                ("texel", offset_of!(Patch, texel)),
+                ("cells", offset_of!(Patch, cells)),
+                ("center_low", offset_of!(Patch, center_low)),
+            ],
+        );
+        crate::shader_check::layout(
+            "ground",
+            "Tile",
+            size_of::<Tile>(),
+            &[
+                ("morph", offset_of!(Tile, morph)),
+                ("level", offset_of!(Tile, level)),
+            ],
+        );
+    }
+}

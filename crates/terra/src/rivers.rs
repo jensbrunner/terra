@@ -38,6 +38,13 @@ pub struct Reach {
     spare: f32,
 }
 
+#[cfg(test)]
+impl Reach {
+    pub fn falls(&self) -> bool {
+        self.level_b <= self.level_a
+    }
+}
+
 #[derive(Default)]
 pub struct Rivers {
     pub reaches: Vec<Reach>,
@@ -413,5 +420,21 @@ pub(crate) fn trace(
         reaches,
         bins,
         lists,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn shaders_read_reaches_as_written() {
+        crate::shader_check::layout(
+            "tile",
+            "Reach",
+            size_of::<Reach>(),
+            &[("b", offset_of!(Reach, b)), ("width", offset_of!(Reach, width))],
+        );
     }
 }

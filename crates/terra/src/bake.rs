@@ -54,6 +54,22 @@ impl Bake {
         }
     }
 
+    /// One number for each of its maps, to tell whether two bakes are the same.
+    pub fn digests(&self, digest: fn(&[u8]) -> u64) -> [(&'static str, u64); 5] {
+        let rivers = [
+            digest(bytemuck::cast_slice(&self.rivers.reaches)),
+            digest(bytemuck::cast_slice(&self.rivers.bins)),
+            digest(bytemuck::cast_slice(&self.rivers.lists)),
+        ];
+        [
+            ("height", digest(bytemuck::cast_slice(&self.height))),
+            ("climate", digest(bytemuck::cast_slice(&self.climate))),
+            ("ground", digest(bytemuck::cast_slice(&self.ground))),
+            ("drained", digest(bytemuck::cast_slice(&self.drained))),
+            ("rivers", digest(bytemuck::cast_slice(&rivers))),
+        ]
+    }
+
     /// Texel nearest to a point on a face.
     pub fn index(&self, face: usize, uv: DVec2) -> usize {
         let stride = self.size + 2 * GUTTER;
@@ -506,5 +522,68 @@ fn finish(land: &Glaciers, [relief, trees, grass]: [Vec<f32>; 3]) -> Bake {
         ground: join([trees, grass, land.ice.clone(), land.hardness.clone()]),
         height: bed.data,
         rivers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cone of an island with a deep pit near its top.
+    fn island(size: usize) -> Vec<f32> {
+        (0..6 * size * size)
+            .map(|i| {
+                let d = direction_of(size, i);
+                let away = d.dot(DVec3::X).clamp(-1.0, 1.0).acos() as f32;
+                let pit = (d - DVec3::new(1.0, 0.25, 0.0).normalize()).length() < 0.12;
+                if pit { 50.0 } else { 3000.0 * (0.8 - away) }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn courses_run_downhill_to_the_sea() {
+        let size = 64;
+        let height = island(size);
+        let rain = vec![1.0; height.len()];
+        let flow = route(size, &height, &rain, false);
+        let bed = with_gutter(size, &height);
+        let none = vec![0.0; height.len()];
+        let rivers = rivers::trace(size, &height, &bed, &flow, &none, &none);
+        assert!(!rivers.reaches.is_empty());
+        assert!(rivers.reaches.iter().all(|r| r.falls()));
+        assert_eq!(rivers.bins.len(), height.len() + 1);
+        assert!(rivers.bins.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(rivers.bins[height.len()] as usize, rivers.lists.len());
+    }
+
+    #[test]
+    fn water_fills_hollows_and_reaches_the_sea() {
+        let size = 32;
+        let height = island(size);
+        let flow = route(size, &height, &vec![1.0; height.len()], false);
+        assert!(flow.order.len() > 100);
+        let lake = height
+            .iter()
+            .zip(&flow.filled)
+            .any(|(h, f)| *f - *h > 100.0);
+        assert!(lake, "the pit holds water");
+        let mut done = vec![false; height.len()];
+        for &i in &flow.order {
+            let r = flow.receiver[i as usize] as usize;
+            assert!(height[r] <= 0.0 || done[r], "receivers come first");
+            done[i as usize] = true;
+        }
+        // All the rain that fell on land ends in the sea.
+        let cell = (4.0 * std::f64::consts::PI * (PLANET_RADIUS_M / 1000.0).powi(2)
+            / height.len() as f64) as f32;
+        let fell = cell * flow.order.len() as f32;
+        let arrived: f32 = flow
+            .order
+            .iter()
+            .filter(|&&i| height[flow.receiver[i as usize] as usize] <= 0.0)
+            .map(|&i| flow.drained[i as usize])
+            .sum();
+        assert!((arrived / fell - 1.0).abs() < 1e-3, "{arrived} of {fell}");
     }
 }

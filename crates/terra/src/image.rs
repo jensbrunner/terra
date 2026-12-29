@@ -74,6 +74,15 @@ pub fn debug_map(bake: &Bake, path: &Path, center: DVec2, span: f64, width: u32)
     write_png(path, [width, height], &pixels)
 }
 
+pub fn read_png(path: &Path) -> io::Result<([u32; 2], Vec<u8>)> {
+    let mut reader = png::Decoder::new(io::BufReader::new(fs::File::open(path)?))
+        .read_info()
+        .map_err(io::Error::other)?;
+    let mut pixels = vec![0; reader.output_buffer_size().expect("image size")];
+    let info = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
+    Ok(([info.width, info.height], pixels))
+}
+
 /// Crop and enlarge part of a PNG, or lay several out side by side, for close review.
 pub fn sheet(
     paths: &[&Path],
@@ -84,13 +93,9 @@ pub fn sheet(
 ) -> io::Result<()> {
     let mut cells = Vec::new();
     for path in paths {
-        let mut reader = png::Decoder::new(io::BufReader::new(fs::File::open(path)?))
-            .read_info()
-            .map_err(io::Error::other)?;
-        let mut pixels = vec![0; reader.output_buffer_size().expect("image size")];
-        let info = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
+        let ([width, height], pixels) = read_png(path)?;
         let [x0, y0, w, h] = if crop[2] == 0 {
-            [0, 0, info.width, info.height]
+            [0, 0, width, height]
         } else {
             crop
         };
@@ -103,9 +108,9 @@ pub fn sheet(
                 let mut sum = [0_u32; 3];
                 for j in 0..step {
                     for i in 0..step {
-                        let px = (x0 + x * step / zoom + i).min(info.width - 1);
-                        let py = (y0 + y * step / zoom + j).min(info.height - 1);
-                        let at = ((py * info.width + px) * 4) as usize;
+                        let px = (x0 + x * step / zoom + i).min(width - 1);
+                        let py = (y0 + y * step / zoom + j).min(height - 1);
+                        let at = ((py * width + px) * 4) as usize;
                         for c in 0..3 {
                             sum[c] += u32::from(pixels[at + c]);
                         }

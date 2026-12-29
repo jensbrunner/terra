@@ -3,6 +3,7 @@
 mod app;
 mod bake;
 mod camera;
+mod check;
 mod clouds;
 mod ear;
 mod film;
@@ -33,6 +34,7 @@ const HELP: &str = "\
 terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
                       at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
+terra check         a life, a carved land and the views against those kept  [--keep]
 terra flight          orbit to ground, with frame times, to build/look/flight
 terra ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
 terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
@@ -101,7 +103,7 @@ fn main() {
     let command = args.first().map_or("", String::as_str);
     if !matches!(
         command,
-        "shots" | "ages" | "flight" | "walk" | "sound" | "panel" | "film" | "map"
+        "shots" | "check" | "ages" | "flight" | "walk" | "sound" | "panel" | "film" | "map"
     ) {
         app::run(app::Options {
             world: id,
@@ -175,6 +177,11 @@ fn main() {
         };
         shots::film(&gpu, &mut renderer, &life, &out, size, &reel);
         return;
+    }
+    if command == "check" {
+        let keep = args.iter().any(|a| a == "--keep");
+        let same = check::run(&gpu, &mut renderer, keep).expect("check");
+        std::process::exit(i32::from(!same));
     }
     shots::land(
         &gpu,

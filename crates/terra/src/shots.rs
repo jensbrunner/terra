@@ -49,7 +49,7 @@ pub enum Site {
 
 #[derive(Clone)]
 pub struct Shot {
-    name: String,
+    pub name: String,
     site: Site,
     /// Metres east and north of the site.
     offset: [f64; 2],

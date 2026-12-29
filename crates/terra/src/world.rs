@@ -136,3 +136,26 @@ fn read(path: &Path, size: usize) -> io::Result<Bake> {
     file.read_exact(bytemuck::cast_slice_mut(&mut rivers.lists))?;
     Ok(bake)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_carved_world_reads_back_as_written() {
+        let mut bake = Bake::blank();
+        bake.height[7] = 123.0;
+        bake.ground[9] = [1.0, 2.0, 3.0, 4.0];
+        bake.rivers.reaches = vec![Reach::default(); 3];
+        bake.rivers.lists = vec![2, 1, 0];
+        let folder = std::env::temp_dir().join(format!("terra-test-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("make a folder");
+        let file = folder.join("world.bake");
+        write(&file, &bake).expect("write");
+        let back = read(&file, bake.size).expect("read");
+        fs::remove_dir_all(&folder).expect("clear up");
+        let all = |b: &Bake| b.digests(|bytes| bytes.iter().map(|&v| u64::from(v)).sum());
+        assert_eq!(all(&bake), all(&back));
+        assert_eq!(back.height[7], 123.0);
+    }
+}

@@ -1510,3 +1510,24 @@ fn depth_attachment(view: &TextureView) -> RenderPassDepthStencilAttachment<'_> 
         stencil_ops: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn shaders_read_the_frame_as_written() {
+        crate::shader_check::layout(
+            "light",
+            "Frame",
+            size_of::<FrameData>(),
+            &[
+                ("up", offset_of!(FrameData, up)),
+                ("origin", offset_of!(FrameData, origin)),
+                ("wind", offset_of!(FrameData, wind)),
+                ("year", offset_of!(FrameData, year)),
+            ],
+        );
+    }
+}
