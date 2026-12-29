@@ -683,7 +683,7 @@ impl App {
                 let left = session
                     .renderer
                     .stream(&session.gpu, &view.camera, view.clearance, 24);
-                if left == 0 && !session.renderer.planet.leaves.is_empty() {
+                if left == 0 && !session.renderer.tiles.planet.leaves.is_empty() {
                     self.stage = Stage::Land;
                     self.landed = 0.0;
                     println!(
@@ -720,7 +720,7 @@ impl App {
         };
         let up = self.pilot.position.normalize();
         self.state.place =
-            (self.stage == Stage::Land).then(|| ui::place(&session.renderer.planet.bake, up));
+            (self.stage == Stage::Land).then(|| ui::place(&session.renderer.tiles.planet.bake, up));
         self.state.elapsed = self.now;
         let points = session.input.egui_ctx().pixels_per_point();
         self.state.arrows = arrows(
@@ -735,7 +735,7 @@ impl App {
             camera: &view.camera,
             clearance: view.clearance,
             sun: view.sun,
-            land: (self.stage == Stage::Land).then_some(&session.renderer.planet.bake),
+            land: (self.stage == Stage::Land).then_some(&session.renderer.tiles.planet.bake),
             volume: if self.state.muted {
                 0.0
             } else {

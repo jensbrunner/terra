@@ -192,7 +192,7 @@ fn main() {
         args.iter().any(|a| a == "--rebake"),
     );
     if command == "map" {
-        let bake = &renderer.planet.bake;
+        let bake = &renderer.tiles.planet.bake;
         let numbers: Vec<f64> = value("--window")
             .map_or("0,0,360", String::as_str)
             .split(',')

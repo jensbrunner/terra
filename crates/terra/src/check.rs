@@ -39,7 +39,7 @@ pub fn run(gpu: &Gpu, renderer: &mut Renderer, keep: bool) -> io::Result<bool> {
     fs::create_dir_all(folder)?;
     let mut facts = vec![("life", digest(&life()?))];
     shots::land(gpu, renderer, WorldId::default(), true);
-    facts.extend(renderer.planet.bake.digests(digest));
+    facts.extend(renderer.tiles.planet.bake.digests(digest));
     shots::run(
         gpu,
         renderer,

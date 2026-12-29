@@ -346,7 +346,7 @@ pub fn ages(
     shot: &Shot,
     years: &[f64],
 ) {
-    let site = find(&renderer.planet.bake, shot.site);
+    let site = find(&renderer.tiles.planet.bake, shot.site);
     let (east, north) = cube::tangent(site);
     let offset = east * shot.offset[0] + north * shot.offset[1];
     let direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
@@ -568,7 +568,7 @@ pub fn run(
     year: [f32; 3],
 ) {
     for shot in shots {
-        let site = find(&renderer.planet.bake, shot.site);
+        let site = find(&renderer.tiles.planet.bake, shot.site);
         let (east, north) = cube::tangent(site);
         let offset = east * shot.offset[0] + north * shot.offset[1];
         let mut direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
@@ -641,7 +641,7 @@ fn hear(gpu: &Gpu, renderer: &Renderer, view: &View) -> String {
             camera: &view.camera,
             clearance: view.clearance,
             sun: view.sun,
-            land: Some(&renderer.planet.bake),
+            land: Some(&renderer.tiles.planet.bake),
             volume: 1.0,
         };
         scene = ear.listen(&around, 1.0 / 60.0);
@@ -751,7 +751,7 @@ fn report(renderer: &Renderer, label: &str) {
 pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], scale: f32) {
     const FRAMES: u32 = 1200;
     let studio = Studio::new(gpu, renderer.output, size);
-    let site = find(&renderer.planet.bake, Site::Coast);
+    let site = find(&renderer.tiles.planet.bake, Site::Coast);
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
     let (east, north) = cube::tangent(site);
     let mut cpu = Vec::new();
@@ -823,7 +823,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
     let site = foothold(
         gpu,
         renderer,
-        find(&renderer.planet.bake, Site::Forest),
+        find(&renderer.tiles.planet.bake, Site::Forest),
         false,
     );
     let height = renderer.probe(gpu, &[site])[0].max(0.0);
@@ -918,7 +918,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
 
 /// The interface with its panel open, over the opening site.
 pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], out: &Path) {
-    let site = opening(&renderer.planet.bake);
+    let site = opening(&renderer.tiles.planet.bake);
     let clearance = 900.0;
     let ground = renderer.probe(gpu, &[site])[0].max(0.0);
     let view = View {
@@ -941,7 +941,7 @@ pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], ou
     let mut overlay = Overlay::new(gpu, renderer.output);
     let mut state = State {
         open: true,
-        place: Some(ui::place(&renderer.planet.bake, site)),
+        place: Some(ui::place(&renderer.tiles.planet.bake, site)),
         clearance,
         ..State::new(id.seed)
     };
