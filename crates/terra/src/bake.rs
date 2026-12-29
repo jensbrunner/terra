@@ -10,15 +10,15 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::DVec2;
 use rayon::prelude::*;
 use terra_core::{
-    PLANET_RADIUS_M, climate,
+    climate,
     sphere::{Cells, Padded},
 };
 
 use crate::{
     film::Fields,
-    ice::{Glaciers, SHAPED},
+    land::{Land, Start},
     pace,
-    rivers::{self, Rivers},
+    rivers::Rivers,
 };
 
 /// Channels of [`Bake::climate`] and [`Bake::ground`] are documented at the push site.
@@ -126,7 +126,7 @@ fn flood(cells: Cells, height: &[f32]) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
 
 /// Where water runs. `carved` land has been through this before: it has no hollows left, so sorting
 /// it by height does what the flood would, on all threads.
-fn route(cells: Cells, height: &[f32], rain: &[f32], carved: bool) -> Flow {
+pub(crate) fn route(cells: Cells, height: &[f32], rain: &[f32], carved: bool) -> Flow {
     let count = height.len();
     let (filled, receiver, order) = if carved {
         let mut order: Vec<u32> = (0..count as u32)
@@ -173,7 +173,7 @@ fn route(cells: Cells, height: &[f32], rain: &[f32], carved: bool) -> Flow {
     }
 }
 
-pub fn bake(land: &Fields) -> Bake {
+pub fn carve(land: &Fields) -> Land {
     let size = land.size;
     // What the land would look like if rivers did nothing; how hard it is; how much it rains.
     let channel = |maps: &[[f32; 4]], k: usize| -> Vec<f32> { maps.iter().map(|m| m[k]).collect() };
@@ -229,21 +229,16 @@ pub fn bake(land: &Fields) -> Bake {
             land.climate[i][0] - climate::LAPSE * (height[i].max(0.0) - land.height[i].max(0.0))
         })
         .collect();
-    let glaciers = Glaciers::new(
+    let mut land = Land::new(Start {
         size,
-        height,
-        &warmth,
-        channel(&land.climate, 1),
-        channel(&land.ground, 3),
-    );
-    let mut land = Country {
-        glaciers,
-        cover: [
-            channel(&land.climate, 3),
-            channel(&land.ground, 0),
-            channel(&land.ground, 1),
-        ],
-    };
+        bed: height,
+        warmth,
+        rain: channel(&land.climate, 1),
+        hardness: channel(&land.ground, 3),
+        relief: channel(&land.climate, 3),
+        trees: channel(&land.ground, 0),
+        grass: channel(&land.ground, 1),
+    });
     // The last ice age, from one mild spell to the next.
     const STEPS: u32 = 40;
     for k in 0..STEPS {
@@ -255,131 +250,15 @@ pub fn bake(land: &Fields) -> Bake {
     for _ in 0..4 {
         land.live(0.0, 2500.0);
     }
-    land.glaciers.settle_sea();
-    land.draw_up()
-}
-
-/// Land that goes on living while ice comes and goes.
-pub struct Country {
-    glaciers: Glaciers,
-    /// Relief, trees and grass, as in the maps.
-    cover: [Vec<f32>; 3],
-}
-
-impl Country {
-    /// Take up a carved world where it stands, in a mild age.
-    pub fn of(bake: &Bake) -> Self {
-        let padded = Padded(bake.size);
-        let inside = |at: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
-            let all: Vec<f32> = (0..padded.count()).into_par_iter().map(at).collect();
-            padded.strip(&all)
-        };
-        let mut glaciers = Glaciers::new(
-            bake.size,
-            inside(&|i| bake.height[i]),
-            &inside(&|i| bake.climate[i][0]),
-            inside(&|i| bake.climate[i][1]),
-            inside(&|i| bake.ground[i][3]),
-        );
-        glaciers.ice = inside(&|i| bake.ground[i][2]);
-        glaciers.worn = inside(&|i| bake.climate[i][2] * SHAPED);
-        glaciers.settle_sea();
-        Self {
-            glaciers,
-            cover: [
-                inside(&|i| bake.climate[i][3]),
-                inside(&|i| bake.ground[i][0]),
-                inside(&|i| bake.ground[i][1]),
-            ],
-        }
-    }
-
-    /// Let `years` pass, `chill` degrees colder than a mild age.
-    pub fn live(&mut self, chill: f32, years: f32) {
-        let across = PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2;
-        self.glaciers
-            .step(chill, years, (across / self.glaciers.size as f64) as f32);
-    }
-
-    /// Its maps as they are now.
-    pub fn draw_up(&self) -> Bake {
-        finish(&self.glaciers, self.cover.clone())
-    }
-
-    /// The ground without ice or water, metres above the sea of a mild age.
-    pub fn bed(&self) -> &[f32] {
-        &self.glaciers.bed
-    }
-
-    /// How far the sea stands above that of a mild age, metres.
-    pub fn sea(&self) -> f32 {
-        self.glaciers.sea
-    }
-}
-
-/// Let water run over the land as the ice has left it, and draw up its maps.
-fn finish(land: &Glaciers, [relief, trees, grass]: [Vec<f32>; 3]) -> Bake {
-    let size = land.size;
-    let count = land.bed.len();
-    // Water runs over the ice as over the ground.
-    let top: Vec<f32> = (0..count)
-        .into_par_iter()
-        .map(|i| land.bed[i] + land.ice[i] - land.sea)
-        .collect();
-    let flow = route(Cells(size), &top, &land.rain, false);
-    let lakes: Vec<f32> = (0..count)
-        .into_par_iter()
-        .map(|i| {
-            let deep = flow.filled[i] - top[i];
-            if top[i] > 0.0 && land.ice[i] < 1.0 && deep > 2.0 {
-                deep
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let height: Vec<f32> = (0..count)
-        .into_par_iter()
-        .map(|i| land.bed[i] - land.sea + lakes[i])
-        .collect();
-    let logs: Vec<f32> = flow
-        .drained
-        .par_iter()
-        .zip(&height)
-        .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
-        .collect();
-    let bed = Padded(size).pad(&height);
-    let rivers = rivers::trace(size, &height, &bed, &flow, &land.ice, &lakes);
-    // The valleys are lower, and so warmer, than the land they were cut into.
-    let warmth: Vec<f32> = (0..count)
-        .into_par_iter()
-        .map(|i| land.warmth[i] - climate::LAPSE * height[i].max(0.0))
-        .collect();
-    let shaped = land
-        .worn
-        .par_iter()
-        .map(|w| (w / SHAPED).min(1.0))
-        .collect();
-    let join = |parts: [Vec<f32>; 4]| -> Vec<[f32; 4]> {
-        let maps = parts.map(|p| Padded(size).pad(&p));
-        (0..maps[0].len())
-            .into_par_iter()
-            .map(|i| [maps[0][i], maps[1][i], maps[2][i], maps[3][i]])
-            .collect()
-    };
-    Bake {
-        size,
-        climate: join([warmth, land.rain.clone(), shaped, relief]),
-        drained: Padded(size).pad(&logs),
-        ground: join([trees, grass, land.ice.clone(), land.hardness.clone()]),
-        height: bed,
-        rivers,
-    }
+    land.settle_sea();
+    land.years = 0.0;
+    land
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rivers;
     use glam::DVec3;
 
     /// A cone of an island with a deep pit near its top.

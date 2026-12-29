@@ -31,7 +31,7 @@ impl Tape<'_> {
     pub fn count(&mut self, count: usize) -> io::Result<usize> {
         let mut count = count as u32;
         self.one(&mut count)?;
-        if count > 1 << 22 {
+        if count > 1 << 23 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"));
         }
         Ok(count as usize)

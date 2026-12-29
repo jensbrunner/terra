@@ -3,6 +3,7 @@
 use std::{
     path::Path,
     sync::{Arc, mpsc},
+    thread::JoinHandle,
     time::Instant,
 };
 
@@ -18,10 +19,10 @@ use winit::{
 };
 
 use crate::{
-    bake::Country,
     ear::{Around, Ear},
     film,
     gpu::Gpu,
+    land::Land,
     life::{self, Life},
     pace,
     pilot::{Ground, Input, Pilot, Solid},
@@ -78,22 +79,30 @@ const FILM_STOP: f64 = 1_600_000.0;
 /// Where watching begins.
 const VANTAGE: f64 = 11_000_000.0;
 
+/// Threads that are still writing down a land that was left.
+type Leaving = Vec<JoinHandle<()>>;
+
 /// Rivers being carved on another thread, so the world on screen can be landed on.
 struct Builder {
-    ready: mpsc::Receiver<std::io::Result<(Prepared, Country)>>,
+    id: WorldId,
+    ready: mpsc::Receiver<std::io::Result<(Prepared, Land)>>,
 }
 
 impl Builder {
-    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f64) -> Self {
+    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f64, leaving: Leaving) -> Self {
         let id = WorldId {
             seed,
             age_myr: age as u32,
             size: film::SIZE,
         };
         let (send, ready) = mpsc::channel();
-        let land = film.expose(gpu);
+        let exposure = film.expose(gpu);
         let gpu = gpu.clone();
         std::thread::spawn(move || {
+            // It may be the land just left that is asked for again.
+            for thread in leaving {
+                let _ = thread.join();
+            }
             // Somebody waits for this, but the picture must stay smooth.
             let cores = std::thread::available_parallelism().map_or(4, usize::from);
             let pool = rayon::ThreadPoolBuilder::new()
@@ -101,17 +110,16 @@ impl Builder {
                 .build()
                 .expect("start builder threads");
             let made = pool.install(|| {
-                let bake = match world::known(id) {
-                    Some(bake) => bake,
-                    None => world::carve(&gpu, id, land)?,
+                let (land, bake) = match world::known(id) {
+                    Some(known) => known,
+                    None => world::carve(&gpu, id, exposure)?,
                 };
-                let country = Country::of(&bake);
-                Ok((Prepared::new(&gpu, bake), country))
+                Ok((Prepared::new(&gpu, bake), land))
             });
             // Nobody listens once the window has closed.
             let _ = send.send(made);
         });
-        Self { ready }
+        Self { id, ready }
     }
 }
 
@@ -122,41 +130,57 @@ const DUE: f64 = 400.0;
 struct Ages {
     ask: mpsc::Sender<Vec<[f64; 2]>>,
     ready: mpsc::Receiver<Prepared>,
+    thread: JoinHandle<()>,
     busy: bool,
     /// Degrees of cold and years, not yet lived through.
     owed: Vec<[f64; 2]>,
 }
 
 impl Ages {
-    fn start(gpu: &Gpu, mut country: Country) -> Self {
+    /// With `keep`, a land that has changed is written down when it is left.
+    fn start(gpu: &Gpu, mut land: Land, id: WorldId, keep: bool) -> Self {
         let (ask, asked) = mpsc::channel::<Vec<[f64; 2]>>();
         let (send, ready) = mpsc::channel();
         let gpu = gpu.clone();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let cores = std::thread::available_parallelism().map_or(4, usize::from);
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads((cores / 2).max(1))
                 .build()
                 .expect("start threads for the ice");
+            let mut changed = false;
             // Ends when the land is left and nobody asks any more.
             for spans in asked {
                 let world = pool.install(|| {
                     for [chill, years] in spans {
-                        country.live(chill as f32, years as f32);
+                        land.live(chill as f32, years as f32);
                     }
-                    Prepared::new(&gpu, country.draw_up())
+                    Prepared::new(&gpu, land.maps())
                 });
+                changed = true;
                 if send.send(world).is_err() {
                     break;
                 }
+            }
+            if changed
+                && keep
+                && let Err(error) = world::keep(id, &mut land)
+            {
+                eprintln!("the changed land was not saved: {error}");
             }
         });
         Self {
             ask,
             ready,
+            thread,
             busy: false,
             owed: Vec::new(),
         }
+    }
+
+    /// Stop, and hand over the thread that may still be writing.
+    fn leave(self) -> JoinHandle<()> {
+        self.thread
     }
 
     /// Note that time has passed, and return the land as it has become, if that is known.
@@ -231,6 +255,7 @@ struct App {
     state: State,
     builder: Option<Builder>,
     ages: Option<Ages>,
+    leaving: Leaving,
     started: Instant,
     last: Instant,
     frame: u32,
@@ -283,6 +308,7 @@ pub fn run(options: Options) {
         state,
         builder: None,
         ages: None,
+        leaving: Vec::new(),
         started: now,
         last: now,
         frame: 0,
@@ -292,9 +318,20 @@ pub fn run(options: Options) {
         speaker: Speaker::new(),
     };
     events.run_app(&mut app).expect("run event loop");
+    app.leave_land();
+    for thread in app.leaving.drain(..) {
+        let _ = thread.join();
+    }
 }
 
 impl App {
+    /// Stop letting the land grow older; it is written down if it has changed.
+    fn leave_land(&mut self) {
+        if let Some(ages) = self.ages.take() {
+            self.leaving.push(ages.leave());
+        }
+    }
+
     fn held(&self, key: KeyCode) -> f64 {
         f64::from(u8::from(self.keys.contains(&key)))
     }
@@ -507,17 +544,22 @@ impl App {
                     &session.renderer.film,
                     self.life.seed,
                     self.scene,
+                    std::mem::take(&mut self.leaving),
                 ));
             }
         }
         if let Some(builder) = &self.builder {
             let problem = match builder.ready.try_recv() {
-                Ok(Ok((world, country))) => {
+                Ok(Ok((world, land))) => {
                     session.renderer.settle_on(&session.gpu, world);
-                    self.ages = Some(Ages::start(&session.gpu, country));
-                    // It was carved in a mild age.
-                    self.ice_age = 0.0;
-                    self.chill = 0.0;
+                    // The ice age goes on where this land left it; a new one is mild.
+                    self.ice_age = (land.years / pace::ICE_AGE).rem_euclid(1.0);
+                    self.chill = pace::chill(self.ice_age) * pace::ice_ages(self.state.pace.hand);
+                    let keep = self.options.frames.is_none() || self.options.keep;
+                    let ages = Ages::start(&session.gpu, land, builder.id, keep);
+                    if let Some(old) = self.ages.replace(ages) {
+                        self.leaving.push(old.leave());
+                    }
                     // Its weather belongs to this land.
                     self.swirl = 0.0;
                     self.stage = Stage::Arriving;
@@ -536,8 +578,10 @@ impl App {
                 self.builder = None;
             }
         }
-        if self.stage == Stage::Film {
-            self.ages = None;
+        if self.stage == Stage::Film
+            && let Some(ages) = self.ages.take()
+        {
+            self.leaving.push(ages.leave());
         }
         if let Some(ages) = &mut self.ages
             && let Some(world) = ages.pass(self.chill, self.aged)

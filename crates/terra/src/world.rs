@@ -1,5 +1,6 @@
-//! World identity and the on-disk cache of baked maps.
+//! World identity and the lands kept on disk, each with the maps last drawn of it.
 
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -13,12 +14,13 @@ use crate::{
     bake::{self, Bake},
     film::Exposure,
     gpu::Gpu,
+    land::Land,
     rivers::{Reach, Rivers},
 };
 
-/// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 21;
-/// Baked worlds kept on disk.
+/// Bump whenever carving, the maps of a land or the layout of either file changes.
+const CACHE_VERSION: u32 = 22;
+/// Lands kept on disk.
 const KEPT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,49 +45,92 @@ fn cache_directory() -> PathBuf {
     PathBuf::from("build/worlds")
 }
 
-fn path(id: WorldId) -> PathBuf {
+/// The file of the land itself, or of the `maps` drawn of it.
+fn path(id: WorldId, kind: &str) -> PathBuf {
     cache_directory().join(format!(
-        "{}-{}-{}.v{CACHE_VERSION}.bake",
+        "{}-{}-{}.v{CACHE_VERSION}.{kind}",
         id.seed, id.age_myr, id.size
     ))
 }
 
-/// The world of an instant whose rivers were carved before.
-pub fn known(id: WorldId) -> Option<Bake> {
-    read(&path(id), id.size).ok()
+/// The land of an instant whose rivers were carved before, with its maps.
+pub fn known(id: WorldId) -> Option<(Land, Bake)> {
+    let file = fs::File::open(path(id, "land")).ok()?;
+    let mut input = DeflateDecoder::new(io::BufReader::new(file));
+    let land = Land::read(&mut input, id.size).ok()?;
+    // A land that has changed since it was last looked at has no maps yet.
+    let bake = read(&path(id, "maps"), id.size).unwrap_or_else(|_| {
+        let bake = land.maps();
+        // Only the next visit is slower if this fails.
+        let _ = write(&path(id, "maps"), &bake);
+        bake
+    });
+    Some((land, bake))
 }
 
 /// Carve rivers into an instant of the film, and remember the result.
-pub fn carve(gpu: &Gpu, id: WorldId, land: Exposure) -> io::Result<Bake> {
+pub fn carve(gpu: &Gpu, id: WorldId, exposure: Exposure) -> io::Result<(Land, Bake)> {
     let started = Instant::now();
-    let bake = bake::bake(&land.develop(gpu));
+    let mut land = bake::carve(&exposure.develop(gpu));
+    let bake = land.maps();
     println!(
         "carved year {} million in {:.1} s",
         id.age_myr,
         started.elapsed().as_secs_f32()
     );
-    fs::create_dir_all(cache_directory())?;
-    write(&path(id), &bake)?;
+    keep(id, &mut land)?;
+    write(&path(id, "maps"), &bake)?;
     prune(&cache_directory())?;
-    Ok(bake)
+    Ok((land, bake))
 }
 
-/// Baked worlds are half a gigabyte each: drop old formats and all but the latest few.
+/// Write the land down as it is now. Its maps are drawn again at the next visit.
+pub fn keep(id: WorldId, land: &mut Land) -> io::Result<()> {
+    fs::create_dir_all(cache_directory())?;
+    match fs::remove_file(path(id, "maps")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let path = path(id, "land");
+    let partial = path.with_extension("partial");
+    let file = io::BufWriter::new(fs::File::create(&partial)?);
+    let mut out = DeflateEncoder::new(file, Compression::fast());
+    land.write(&mut out)?;
+    out.finish()?.into_inner()?.sync_all()?;
+    fs::rename(partial, path)
+}
+
+/// Maps are half a gigabyte: drop old formats and all but the latest few lands.
 fn prune(directory: &Path) -> io::Result<()> {
-    let current = format!(".v{CACHE_VERSION}.bake");
+    let current = format!(".v{CACHE_VERSION}.land");
     let mut kept = Vec::new();
+    let mut others = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(&current) {
             kept.push((entry.metadata()?.modified()?, entry.path()));
-        } else if name.ends_with(".bake") {
-            fs::remove_file(entry.path())?;
+        } else if [".bake", ".maps", ".land"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            others.push(entry.path());
         }
     }
     kept.sort();
-    for (_, path) in kept.iter().rev().skip(KEPT) {
-        fs::remove_file(path)?;
+    let latest: Vec<PathBuf> = kept.iter().rev().take(KEPT).map(|k| k.1.clone()).collect();
+    for (_, path) in &kept {
+        if !latest.contains(path) {
+            fs::remove_file(path)?;
+        }
+    }
+    for path in others {
+        if !latest
+            .iter()
+            .any(|land| land.with_extension("maps") == path)
+        {
+            fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -152,7 +197,7 @@ mod tests {
         bake.rivers.lists = vec![2, 1, 0];
         let folder = std::env::temp_dir().join(format!("terra-test-{}", std::process::id()));
         fs::create_dir_all(&folder).expect("make a folder");
-        let file = folder.join("world.bake");
+        let file = folder.join("world.maps");
         write(&file, &bake).expect("write");
         let back = read(&file, bake.size).expect("read");
         fs::remove_dir_all(&folder).expect("clear up");

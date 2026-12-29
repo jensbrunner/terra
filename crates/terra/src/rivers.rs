@@ -307,7 +307,9 @@ pub(crate) fn trace(
         Knot {
             at,
             // Sink into hollows between knots where that still runs downhill.
-            level: level.min(padded.sample(surface, at) - 1.5).max(c.level.min(level)),
+            level: level
+                .min(padded.sample(surface, at) - 1.5)
+                .max(c.level.min(level)),
             flow: mix(a.flow, b.flow, c.flow),
             lake: mix(a.lake, b.lake, c.lake),
         }

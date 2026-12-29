@@ -10,10 +10,7 @@ use terra_core::{
     sphere::{GUTTER, Padded},
 };
 
-use crate::{
-    bake::Bake,
-    flora::LAYERS,
-};
+use crate::{bake::Bake, flora::LAYERS};
 
 pub const OCTAVES: usize = 18;
 /// Wavelength of detail octave 0, metres. Matches `terrain.wgsl`.

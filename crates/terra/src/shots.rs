@@ -10,11 +10,12 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
-    bake::{Bake, Country},
+    bake::Bake,
     camera::Camera,
     ear::{Around, Ear},
     gpu::Gpu,
     image,
+    land::Land,
     life::Life,
     pace,
     pilot::{EYE_M, Ground, Input, Pilot, Solid},
@@ -315,18 +316,19 @@ fn sun_for(direction: DVec3, heading: f64, sun: [f64; 2]) -> DVec3 {
 }
 
 /// Make the ground of one instant, or read it back if it was carved before.
-pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, again: bool) {
+pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, again: bool) -> Land {
     let known = if again { None } else { world::known(id) };
-    let bake = known.unwrap_or_else(|| {
+    let (land, bake) = known.unwrap_or_else(|| {
         println!("living up to year {} million", id.age_myr);
         let life = Life::open(id.seed, false);
         let now = f64::from(id.age_myr);
         life.wait(now);
         renderer.film.show(gpu, &life, now, None);
-        let land = renderer.film.expose(gpu);
-        world::carve(gpu, id, land).expect("carve the world")
+        let exposure = renderer.film.expose(gpu);
+        world::carve(gpu, id, exposure).expect("carve the world")
     });
     renderer.settle_on(gpu, Prepared::new(gpu, bake));
+    land
 }
 
 /// One place as an ice age comes and goes: photographs after each of `years`.
@@ -335,6 +337,7 @@ pub fn ages(
     renderer: &mut Renderer,
     out: &Path,
     size: [u32; 2],
+    mut land: Land,
     shot: &Shot,
     years: &[f64],
 ) {
@@ -344,29 +347,28 @@ pub fn ages(
     let direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
     let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
     let camera = Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch);
-    let mut country = Country::of(&renderer.planet.bake);
     let mut now = 0.0_f64;
-    let first = country.bed().to_vec();
+    let first = land.bed.clone();
     for &stop in years {
         let started = Instant::now();
         while now < stop - 1.0 {
             let span = (stop - now).min(2000.0);
             let chill = pace::chill((now + span * 0.5) / pace::ICE_AGE);
-            country.live(chill as f32, span as f32);
+            land.live(chill as f32, span as f32);
             now += span;
         }
         let lived = started.elapsed();
-        renderer.renew(gpu, Prepared::new(gpu, country.draw_up()));
+        renderer.renew(gpu, Prepared::new(gpu, land.maps()));
         println!(
             "{now:7.0} years: ice {:.1} s, maps {:.1} s, sea {:.0} m",
             lived.as_secs_f64(),
             (started.elapsed() - lived).as_secs_f64(),
-            country.sea()
+            land.sea
         );
         let moved = |least: f32| {
             let count = first
                 .iter()
-                .zip(country.bed())
+                .zip(&land.bed)
                 .filter(|(a, b)| **a > 0.0 && (*a - *b).abs() > least)
                 .count();
             count as f64 / first.iter().filter(|h| **h > 0.0).count() as f64 * 100.0
@@ -443,10 +445,13 @@ pub fn film(
             age_myr: now as u32,
             ..Default::default()
         };
-        let bake = world::known(id).unwrap_or_else(|| {
-            let land = renderer.film.expose(gpu);
-            world::carve(gpu, id, land).expect("carve the world")
-        });
+        let bake = world::known(id).map_or_else(
+            || {
+                let exposure = renderer.film.expose(gpu);
+                world::carve(gpu, id, exposure).expect("carve the world").1
+            },
+            |known| known.1,
+        );
         find(&bake, Site::Peak)
     } else {
         let [lon, lat] = reel.from.map(f64::to_radians);
@@ -510,10 +515,13 @@ pub fn film(
                 age_myr: now as u32,
                 ..Default::default()
             };
-            let bake = world::known(id).unwrap_or_else(|| {
-                let land = renderer.film.expose(gpu);
-                world::carve(gpu, id, land).expect("carve the world")
-            });
+            let bake = world::known(id).map_or_else(
+                || {
+                    let exposure = renderer.film.expose(gpu);
+                    world::carve(gpu, id, exposure).expect("carve the world").1
+                },
+                |known| known.1,
+            );
             renderer.settle_on(gpu, Prepared::new(gpu, bake));
             renderer.settle(gpu, &view.camera, altitude);
             let view = View {

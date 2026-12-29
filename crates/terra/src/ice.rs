@@ -8,6 +8,7 @@
 use rayon::prelude::*;
 use terra_core::{climate, sphere::Cells};
 
+use crate::land::Land;
 
 /// Metres one cell of ice stands above the next where it only just moves, times the distance: the
 /// ice yields at about 1 bar.
@@ -26,66 +27,7 @@ const RISES: f32 = 700e3;
 /// Metres of bed worn by ice that make a valley fully U-shaped.
 pub const SHAPED: f32 = 60.0;
 
-pub struct Glaciers {
-    pub size: usize,
-    /// Rock and rubble, metres above the sea of a mild age.
-    pub bed: Vec<f32>,
-    /// Where the crust would hold the bed if nothing wore it.
-    rest: Vec<f32>,
-    pub ice: Vec<f32>,
-    /// Bed worn by ice so far, metres.
-    pub worn: Vec<f32>,
-    /// Rubble left lying, metres.
-    pub till: Vec<f32>,
-    /// How far the sea stands above that of a mild age, metres. The ice comes out of it.
-    pub sea: f32,
-    /// Ice that found its hollow full, metres over the cell it is in.
-    waiting: Vec<(u32, f32)>,
-    /// Yearly mean at sea level, and how far from the equator, as a sine.
-    pub warmth: Vec<f32>,
-    pub rain: Vec<f32>,
-    pub hardness: Vec<f32>,
-    slant: Vec<f32>,
-    /// Ice of a mild age, as metres over a cell each.
-    usual: Option<f64>,
-    seas: f64,
-}
-
-impl Glaciers {
-    /// `warmth` is that of the ground, not of the sea level below it.
-    pub fn new(
-        size: usize,
-        bed: Vec<f32>,
-        warmth: &[f32],
-        rain: Vec<f32>,
-        hardness: Vec<f32>,
-    ) -> Self {
-        let count = bed.len();
-        Self {
-            size,
-            rest: bed.clone(),
-            ice: vec![0.0; count],
-            worn: vec![0.0; count],
-            till: vec![0.0; count],
-            sea: 0.0,
-            waiting: Vec::new(),
-            warmth: warmth
-                .par_iter()
-                .zip(&bed)
-                .map(|(t, h)| t + climate::LAPSE * h.max(0.0))
-                .collect(),
-            rain,
-            hardness,
-            slant: (0..count)
-                .into_par_iter()
-                .map(|i| Cells(size).direction(i).z.abs() as f32)
-                .collect(),
-            usual: None,
-            seas: bed.par_iter().filter(|h| **h <= 0.0).count().max(1) as f64,
-            bed,
-        }
-    }
-
+impl Land {
     /// Call the ice of this moment that of a mild age: the sea stands at zero with it.
     pub fn settle_sea(&mut self) {
         self.usual = Some(self.volume());
@@ -104,8 +46,8 @@ impl Glaciers {
         climate::snow_left(air, self.rain[i], self.slant[i])
     }
 
-    /// Let `years` pass, `chill` degrees colder than a mild age.
-    pub fn step(&mut self, chill: f32, years: f32, cell_m: f32) {
+    /// Let snow fall and ice move for `years`, `chill` degrees colder than a mild age.
+    pub(crate) fn flow_ice(&mut self, chill: f32, years: f32, cell_m: f32) {
         let count = self.bed.len();
         let size = self.size;
         // Ice stands where it stood, reaches where it can flow, and starts where snow stays.
@@ -268,9 +210,10 @@ impl Glaciers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::land::Start;
 
     /// A cold ridge across a warm plain, with sea on one side of it.
-    fn world() -> (usize, Glaciers) {
+    fn world() -> (usize, Land) {
         let size = 32;
         let count = 6 * size * size;
         let bed: Vec<f32> = (0..count)
@@ -287,10 +230,18 @@ mod tests {
             .iter()
             .map(|h| 14.0 - climate::LAPSE * h.max(0.0))
             .collect();
-        (
+        let none = vec![0.0; count];
+        let land = Land::new(Start {
             size,
-            Glaciers::new(size, bed, &warmth, vec![1.0; count], vec![0.5; count]),
-        )
+            bed,
+            warmth,
+            rain: vec![1.0; count],
+            hardness: vec![0.5; count],
+            relief: none.clone(),
+            trees: none.clone(),
+            grass: none,
+        });
+        (size, land)
     }
 
     #[test]
@@ -299,7 +250,7 @@ mod tests {
         world.settle_sea();
         let before = world.bed.clone();
         for _ in 0..40 {
-            world.step(14.0, 1000.0, 40e3);
+            world.flow_ice(14.0, 1000.0, 40e3);
         }
         assert!(world.volume() > 0.0);
         assert!(
@@ -308,7 +259,7 @@ mod tests {
             world.sea
         );
         for _ in 0..60 {
-            world.step(-6.0, 1000.0, 40e3);
+            world.flow_ice(-6.0, 1000.0, 40e3);
         }
         assert!(
             world.volume() < 1.0,
@@ -332,7 +283,7 @@ mod tests {
         let (cells, height) = mean(&world.bed);
         for k in 0..2000 {
             let chill = crate::pace::chill(f64::from(k) / 20.0) as f32;
-            world.step(chill * 1.5, 5000.0, 40e3);
+            world.flow_ice(chill * 1.5, 5000.0, 40e3);
         }
         let (now, still) = mean(&world.bed);
         assert!(now as f32 > cells as f32 * 0.97, "{cells} {now}");

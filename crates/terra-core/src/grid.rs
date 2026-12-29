@@ -73,7 +73,8 @@ impl Grid {
         grid.area = (0..count)
             .map(|i| {
                 let (_, x, y) = cells.split(i);
-                let t = |v: usize| (cells.coordinate(v as isize) * std::f64::consts::FRAC_PI_4).tan();
+                let t =
+                    |v: usize| (cells.coordinate(v as isize) * std::f64::consts::FRAC_PI_4).tan();
                 let (a, b) = (t(x), t(y));
                 let step = std::f64::consts::FRAC_PI_2 / n as f64;
                 ((1.0 + a * a) * (1.0 + b * b) / (1.0 + a * a + b * b).powf(1.5) * step * step)

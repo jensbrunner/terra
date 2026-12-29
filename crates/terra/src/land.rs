@@ -1,0 +1,320 @@
+//! The land one can stand on, as it is: rock, rubble and ice, and what the sky does to them.
+//!
+//! Processes change it (`ice.rs`, and the rivers that first carve it in `bake.rs`). Its maps
+//! ([`Land::maps`]) are drawn from it for the graphics card and can be thrown away; the file on
+//! disk is the land itself, so a changed land is still changed when one comes back to it.
+
+use std::io;
+
+use rayon::prelude::*;
+use terra_core::{
+    climate,
+    sphere::{Cells, Padded},
+    tape::Tape,
+};
+
+use crate::{
+    bake::{self, Bake},
+    ice::SHAPED,
+    rivers,
+};
+
+/// Every field is one value per cell of [`Cells`], without gutter.
+pub struct Land {
+    /// Cells along a face edge.
+    pub size: usize,
+    /// Rock and rubble, metres above the sea of a mild age.
+    pub bed: Vec<f32>,
+    /// Where the crust would hold the bed if nothing wore it.
+    pub(crate) rest: Vec<f32>,
+    pub ice: Vec<f32>,
+    /// Bed worn by ice so far, metres.
+    pub worn: Vec<f32>,
+    /// Rubble left lying, metres.
+    pub till: Vec<f32>,
+    /// How far the sea stands above that of a mild age, metres. The ice comes out of it.
+    pub sea: f32,
+    /// Ice that found its hollow full, metres over the cell it is in.
+    pub(crate) waiting: Vec<(u32, f32)>,
+    /// Yearly mean at sea level, °C.
+    pub warmth: Vec<f32>,
+    /// Metres a year.
+    pub rain: Vec<f32>,
+    pub hardness: Vec<f32>,
+    /// Mountainousness, trees and grass, 0..1.
+    pub relief: Vec<f32>,
+    pub trees: Vec<f32>,
+    pub grass: Vec<f32>,
+    /// How far from the equator each cell is, as a sine.
+    pub(crate) slant: Vec<f32>,
+    /// Ice of a mild age, as metres over a cell each.
+    pub(crate) usual: Option<f64>,
+    /// Cells of sea when the land was made.
+    pub(crate) seas: f64,
+    /// Years lived since it was carved.
+    pub years: f64,
+}
+
+/// What a new land is made of; `warmth` is that of the ground, not of the sea level below it.
+pub struct Start {
+    pub size: usize,
+    pub bed: Vec<f32>,
+    pub warmth: Vec<f32>,
+    pub rain: Vec<f32>,
+    pub hardness: Vec<f32>,
+    pub relief: Vec<f32>,
+    pub trees: Vec<f32>,
+    pub grass: Vec<f32>,
+}
+
+fn slant(size: usize) -> Vec<f32> {
+    let cells = Cells(size);
+    (0..cells.count())
+        .into_par_iter()
+        .map(|i| cells.direction(i).z.abs() as f32)
+        .collect()
+}
+
+impl Land {
+    pub fn new(start: Start) -> Self {
+        let Start {
+            size,
+            bed,
+            warmth,
+            rain,
+            hardness,
+            relief,
+            trees,
+            grass,
+        } = start;
+        let count = bed.len();
+        Self {
+            size,
+            rest: bed.clone(),
+            ice: vec![0.0; count],
+            worn: vec![0.0; count],
+            till: vec![0.0; count],
+            sea: 0.0,
+            waiting: Vec::new(),
+            warmth: warmth
+                .par_iter()
+                .zip(&bed)
+                .map(|(t, h)| t + climate::LAPSE * h.max(0.0))
+                .collect(),
+            rain,
+            hardness,
+            relief,
+            trees,
+            grass,
+            slant: slant(size),
+            usual: None,
+            seas: bed.par_iter().filter(|h| **h <= 0.0).count().max(1) as f64,
+            years: 0.0,
+            bed,
+        }
+    }
+
+    /// Let `years` pass, `chill` degrees colder than a mild age.
+    pub fn live(&mut self, chill: f32, years: f32) {
+        self.flow_ice(chill, years, Cells(self.size).width_m() as f32);
+        self.years += f64::from(years);
+    }
+
+    /// The maps of it as it is now: water runs over what the ice has left, hollows fill to lakes,
+    /// and the rivers find their courses.
+    pub fn maps(&self) -> Bake {
+        let size = self.size;
+        let count = self.bed.len();
+        // Water runs over the ice as over the ground.
+        let top: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| self.bed[i] + self.ice[i] - self.sea)
+            .collect();
+        let flow = bake::route(Cells(size), &top, &self.rain, false);
+        let lakes: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| {
+                let deep = flow.filled[i] - top[i];
+                if top[i] > 0.0 && self.ice[i] < 1.0 && deep > 2.0 {
+                    deep
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let height: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| self.bed[i] - self.sea + lakes[i])
+            .collect();
+        let logs: Vec<f32> = flow
+            .drained
+            .par_iter()
+            .zip(&height)
+            .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
+            .collect();
+        let padded = Padded(size);
+        let bed = padded.pad(&height);
+        let rivers = rivers::trace(size, &height, &bed, &flow, &self.ice, &lakes);
+        // The valleys are lower, and so warmer, than the land they were cut into.
+        let warmth: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| self.warmth[i] - climate::LAPSE * height[i].max(0.0))
+            .collect();
+        let shaped: Vec<f32> = self
+            .worn
+            .par_iter()
+            .map(|w| (w / SHAPED).min(1.0))
+            .collect();
+        let join = |parts: [&[f32]; 4]| -> Vec<[f32; 4]> {
+            let maps = parts.map(|p| padded.pad(p));
+            (0..padded.count())
+                .into_par_iter()
+                .map(|i| [maps[0][i], maps[1][i], maps[2][i], maps[3][i]])
+                .collect()
+        };
+        Bake {
+            size,
+            climate: join([&warmth, &self.rain, &shaped, &self.relief]),
+            drained: padded.pad(&logs),
+            ground: join([&self.trees, &self.grass, &self.ice, &self.hardness]),
+            height: bed,
+            rivers,
+        }
+    }
+
+    /// Write the land down, or read back into an empty one, by one description of it.
+    fn tape(&mut self, tape: &mut Tape) -> io::Result<()> {
+        let mut size = self.size as u64;
+        tape.one(&mut size)?;
+        self.size = size as usize;
+        for field in [
+            &mut self.bed,
+            &mut self.rest,
+            &mut self.ice,
+            &mut self.worn,
+            &mut self.till,
+            &mut self.warmth,
+            &mut self.rain,
+            &mut self.hardness,
+            &mut self.relief,
+            &mut self.trees,
+            &mut self.grass,
+        ] {
+            tape.list(field)?;
+        }
+        tape.one(&mut self.sea)?;
+        tape.one(&mut self.seas)?;
+        tape.one(&mut self.years)?;
+        let mut usual = self.usual.unwrap_or(f64::NAN);
+        tape.one(&mut usual)?;
+        self.usual = (!usual.is_nan()).then_some(usual);
+        let (mut cells, mut ice): (Vec<u32>, Vec<f32>) = self.waiting.iter().copied().unzip();
+        tape.list(&mut cells)?;
+        tape.list(&mut ice)?;
+        self.waiting = cells.into_iter().zip(ice).collect();
+        Ok(())
+    }
+
+    pub fn write(&mut self, out: &mut impl io::Write) -> io::Result<()> {
+        self.tape(&mut Tape::Write(out))
+    }
+
+    pub fn read(input: &mut impl io::Read, size: usize) -> io::Result<Self> {
+        let mut land = Self {
+            size,
+            bed: Vec::new(),
+            rest: Vec::new(),
+            ice: Vec::new(),
+            worn: Vec::new(),
+            till: Vec::new(),
+            sea: 0.0,
+            waiting: Vec::new(),
+            warmth: Vec::new(),
+            rain: Vec::new(),
+            hardness: Vec::new(),
+            relief: Vec::new(),
+            trees: Vec::new(),
+            grass: Vec::new(),
+            slant: Vec::new(),
+            usual: None,
+            seas: 1.0,
+            years: 0.0,
+        };
+        land.tape(&mut Tape::Read(input))?;
+        let count = Cells(size).count();
+        let whole = land.size == size
+            && [&land.bed, &land.rest, &land.ice, &land.worn, &land.till]
+                .iter()
+                .chain(&[&land.warmth, &land.rain, &land.hardness, &land.relief])
+                .chain(&[&land.trees, &land.grass])
+                .all(|f| f.len() == count);
+        if !whole {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a land"));
+        }
+        land.slant = slant(size);
+        Ok(land)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::DVec3;
+
+    /// A warm island with a deep pit near its top.
+    fn island(size: usize) -> Land {
+        let cells = Cells(size);
+        let pit = DVec3::new(1.0, 0.25, 0.0).normalize();
+        let bed: Vec<f32> = (0..cells.count())
+            .map(|i| {
+                let d = cells.direction(i);
+                let away = d.dot(DVec3::X).clamp(-1.0, 1.0).acos() as f32;
+                if (d - pit).length() < 0.12 {
+                    50.0
+                } else {
+                    3000.0 * (0.8 - away)
+                }
+            })
+            .collect();
+        let all = |v| vec![v; cells.count()];
+        let mut land = Land::new(Start {
+            size,
+            warmth: all(20.0),
+            rain: all(1.0),
+            hardness: all(0.5),
+            relief: all(0.5),
+            trees: all(0.5),
+            grass: all(0.5),
+            bed,
+        });
+        land.settle_sea();
+        land
+    }
+
+    /// How deep the water stands in the pit, as the maps show it.
+    fn lake(land: &Land) -> f32 {
+        let pit = Cells(land.size).index(DVec3::new(1.0, 0.25, 0.0).normalize());
+        let (face, x, y) = Cells(land.size).split(pit);
+        let at = Padded(land.size).at(face, x as isize, y as isize);
+        land.maps().height[at] - land.bed[pit]
+    }
+
+    #[test]
+    fn a_land_keeps_its_lakes_while_it_lives_and_on_disk() {
+        let mut land = island(32);
+        assert!(lake(&land) > 100.0, "{}", lake(&land));
+        for _ in 0..4 {
+            land.live(0.0, 500.0);
+        }
+        assert!(lake(&land) > 100.0, "{}", lake(&land));
+        let mut bytes = Vec::new();
+        land.write(&mut bytes).expect("write");
+        let mut back = Land::read(&mut bytes.as_slice(), 32).expect("read");
+        assert_eq!(back.bed, land.bed);
+        assert_eq!(back.years, 2000.0);
+        // It goes on exactly as it would have.
+        land.live(5.0, 1000.0);
+        back.live(5.0, 1000.0);
+        assert_eq!((back.bed, back.ice), (land.bed, land.ice));
+    }
+}

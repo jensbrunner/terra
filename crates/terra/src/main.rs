@@ -11,6 +11,7 @@ mod flora;
 mod gpu;
 mod ice;
 mod image;
+mod land;
 mod life;
 mod massif;
 mod materials;
@@ -183,7 +184,7 @@ fn main() {
         let same = check::run(&gpu, &mut renderer, keep).expect("check");
         std::process::exit(i32::from(!same));
     }
-    shots::land(
+    let land = shots::land(
         &gpu,
         &mut renderer,
         id,
@@ -219,6 +220,7 @@ fn main() {
             &mut renderer,
             &out,
             size,
+            land,
             &shots::Shot::free(at),
             &years,
         );
