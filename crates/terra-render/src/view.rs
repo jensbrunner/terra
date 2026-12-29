@@ -3,35 +3,119 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3};
 
-use crate::camera::Camera;
+use terra_world::cube;
+
+use crate::{camera::Camera, clouds, shadows::Fit};
 
 /// Mirror of `Frame` in `scene.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct FrameData {
-    pub(super) clip_from_view: Mat4,
-    pub(super) view_from_clip: Mat4,
-    pub(super) previous_clip: Mat4,
-    pub(super) shadow_clip: [Mat4; 4],
-    pub(super) shadow_range: [f32; 4],
-    pub(super) shadow_texel: [f32; 4],
-    pub(super) up: Vec3,
-    pub(super) altitude: f32,
-    pub(super) sun: Vec3,
-    pub(super) time: f32,
-    pub(super) size: [f32; 2],
-    pub(super) jitter: [f32; 2],
-    pub(super) origin: Vec3,
-    pub(super) frame: u32,
-    pub(super) exposure: f32,
-    pub(super) focal: f32,
-    pub(super) delta: f32,
-    pub(super) flags: u32,
-    pub(super) wind: Vec3,
-    pub(super) clearance: f32,
-    pub(super) drift: [f32; 4],
-    pub(super) show: [f32; 4],
-    pub(super) year: [f32; 4],
+    clip_from_view: Mat4,
+    view_from_clip: Mat4,
+    previous_clip: Mat4,
+    shadow_clip: [Mat4; 4],
+    shadow_range: [f32; 4],
+    shadow_texel: [f32; 4],
+    up: Vec3,
+    altitude: f32,
+    sun: Vec3,
+    time: f32,
+    size: [f32; 2],
+    jitter: [f32; 2],
+    origin: Vec3,
+    frame: u32,
+    exposure: f32,
+    focal: f32,
+    delta: f32,
+    flags: u32,
+    wind: Vec3,
+    clearance: f32,
+    drift: [f32; 4],
+    show: [f32; 4],
+    year: [f32; 4],
+}
+
+/// Where within its pixel each frame samples: Halton (2, 3), long enough to cover every output
+/// pixel when upscaling.
+fn jitter(frame: u32) -> [f32; 2] {
+    [2, 3].map(|base| {
+        let (mut i, mut f, mut r) = (frame % 32 + 1, 1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r - 0.5
+    })
+}
+
+impl FrameData {
+    /// The uniform of frame number `frame`, `size` pixels large. `previous` is the clip matrix and
+    /// camera position of the frame before, `clip` the unjittered matrix of this one.
+    pub(super) fn new(
+        view: &View,
+        frame: u32,
+        size: [u32; 2],
+        clip: Mat4,
+        previous: Option<(Mat4, DVec3)>,
+        fit: &Fit,
+        shadowed: bool,
+    ) -> Self {
+        let camera = &view.camera;
+        let show = view.show;
+        let jitter = jitter(frame);
+        let offset = Vec3::new(
+            2.0 * jitter[0] / size[0] as f32,
+            -2.0 * jitter[1] / size[1] as f32,
+            0.0,
+        );
+        let fresh = previous.is_none() || view.cut;
+        let (old_clip, old_position) = previous
+            .filter(|_| !view.cut)
+            .unwrap_or((clip, camera.position));
+        let shift = (camera.position - old_position).as_vec3();
+        let up = camera.position.normalize();
+        Self {
+            clip_from_view: Mat4::from_translation(offset) * clip,
+            view_from_clip: clip.inverse(),
+            previous_clip: old_clip * Mat4::from_translation(shift),
+            shadow_clip: if shadowed {
+                fit.clips
+            } else {
+                // Every point lands far outside the map. Zeros would put them all on one stale texel.
+                [Mat4::from_cols(
+                    glam::Vec4::ZERO,
+                    glam::Vec4::ZERO,
+                    glam::Vec4::ZERO,
+                    glam::vec4(1e6, 1e6, 2.0, 1.0),
+                ); 4]
+            },
+            shadow_range: fit.extents.map(|e| e as f32),
+            shadow_texel: fit.texels(),
+            up: up.as_vec3(),
+            altitude: camera.altitude() as f32,
+            sun: view.sun.as_vec3(),
+            time: view.time as f32,
+            size: size.map(|s| s as f32),
+            jitter,
+            origin: camera.position.rem_euclid(DVec3::splat(1024.0)).as_vec3(),
+            frame,
+            exposure: 1.0,
+            focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
+            delta: view.delta,
+            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.globe) << 2,
+            wind: cube::tangent(up).0.as_vec3(),
+            clearance: view.clearance as f32,
+            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.wind)
+                .rem_euclid(DVec3::splat(clouds::PERIOD_M))
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
+            show: [show.cloud, show.plates, show.swirl.sin(), show.swirl.cos()],
+            year: [show.year[0], show.year[1], show.year[2], 0.0],
+        }
+    }
 }
 
 pub struct View {

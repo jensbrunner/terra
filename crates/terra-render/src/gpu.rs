@@ -500,6 +500,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "near",
     "noise",
     "plant",
+    "planting",
     "plates",
     "post",
     "probe",

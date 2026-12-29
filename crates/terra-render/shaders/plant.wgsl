@@ -1,6 +1,6 @@
 // Decides once per tile what stands where.
 //!include flora
-//!include cover
+//!include planting
 
 struct Job { tile: Tile, slot: u32, layer: u32, x: u32, y: u32 };
 @group(1) @binding(0) var<storage, read> jobs: array<Job>;
@@ -59,20 +59,9 @@ fn plant(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = q + up * height;
     let shade = mix(0.75, 1.3, k.x);
     if (layer == 0u) {
-        let grassy = c.growth * (1.0 - c.rock) * (1.0 - c.shore) * (1.0 - c.bank);
-        let lone = 0.012 * grassy * smoothstep(3.0, 9.0, c.temperature);
-        if (h.z > max(c.wooded * 0.93, lone)) { return; }
-        let warm = c.temperature + patches * 7.0 + (k.y - 0.5) * 4.0;
-        var kind = select(1u, 3u, k.z > 0.72);
-        if (warm < 9.0) { kind = 0u; }
-        if (c.arid + c.dry * 0.6 + (k.y - 0.5) * 0.3 > 0.55 && warm > 13.0) { kind = 2u; }
-        // Trees dwindle toward the cold and at the edge of the wood.
-        let vigour = smoothstep(1.0, 9.0, c.temperature) * mix(0.55, 1.0, c.wooded);
-        let size = mix(0.45, 1.0, vigour) * mix(0.62, 1.28, k.y * k.y * 0.6 + k.x * 0.4);
-        var color = c.leaves * vec3f(1.12, 1.08, 1.0) * shade;
-        if (kind == 0u) { color *= vec3f(0.72, 0.80, 0.95); }
-        if (kind == 2u) { color = mix(color, vec3f(0.085, 0.088, 0.035), 0.6); }
-        pool[slot] = Plant(at - up * 0.35, pack(kind, size, h.x, color));
+        if (h.z > tree_odds(c)) { return; }
+        let kind = tree_kind(c, patches, k);
+        pool[slot] = Plant(at - up * 0.35, pack(kind, tree_size(c, k), h.x, tree_color(c, kind, k)));
         return;
     }
     if (layer == 1u) {

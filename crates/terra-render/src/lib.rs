@@ -29,8 +29,7 @@ mod timer;
 pub mod tree;
 mod view;
 
-use glam::{DVec3, Mat4, Vec3};
-use terra_world::cube;
+use glam::{DVec3, Mat4};
 use wgpu::*;
 
 pub use scene::Uploaded;
@@ -165,7 +164,6 @@ impl Renderer {
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
-    /// Another land.
     pub fn settle_on(&mut self, gpu: &Gpu, world: Uploaded) {
         self.bind_world(gpu, &world);
         self.tiles.settle_on(world.maps);
@@ -278,72 +276,12 @@ impl Renderer {
         let size = output.map(|s| ((s as f32 * view.scale).round() as u32).max(16));
         self.resize(gpu, size, output);
         let camera = &view.camera;
-        let aspect = output[0] as f32 / output[1] as f32;
-        let clip = camera.clip_from_view(aspect);
-        // Halton (2, 3), long enough to cover every output pixel when upscaling.
-        let jitter = [2, 3].map(|base| {
-            let (mut i, mut f, mut r) = (self.count % 32 + 1, 1.0, 0.0);
-            while i > 0 {
-                f /= base as f32;
-                r += f * (i % base) as f32;
-                i /= base;
-            }
-            r - 0.5
-        });
-        let offset = Vec3::new(
-            2.0 * jitter[0] / size[0] as f32,
-            -2.0 * jitter[1] / size[1] as f32,
-            0.0,
-        );
-        let fresh = self.previous.is_none() || view.cut;
-        let (old_clip, old_position) = self
-            .previous
-            .filter(|_| !view.cut)
-            .unwrap_or((clip, camera.position));
-        let shift = (camera.position - old_position).as_vec3();
-        let up = camera.position.normalize();
+        let clip = camera.clip_from_view(output[0] as f32 / output[1] as f32);
         let fit = Fit::new(view);
         let show = view.show;
-        let shadowed = fit.applies && view.sun.dot(up) > -0.1 && !show.globe;
-        let data = FrameData {
-            clip_from_view: Mat4::from_translation(offset) * clip,
-            view_from_clip: clip.inverse(),
-            previous_clip: old_clip * Mat4::from_translation(shift),
-            shadow_clip: if shadowed {
-                fit.clips
-            } else {
-                // Every point lands far outside the map. Zeros would put them all on one stale texel.
-                [Mat4::from_cols(
-                    glam::Vec4::ZERO,
-                    glam::Vec4::ZERO,
-                    glam::Vec4::ZERO,
-                    glam::vec4(1e6, 1e6, 2.0, 1.0),
-                ); 4]
-            },
-            shadow_range: fit.extents.map(|e| e as f32),
-            shadow_texel: fit.texels(),
-            up: up.as_vec3(),
-            altitude: camera.altitude() as f32,
-            sun: view.sun.as_vec3(),
-            time: view.time as f32,
-            size: size.map(|s| s as f32),
-            jitter,
-            origin: camera.position.rem_euclid(DVec3::splat(1024.0)).as_vec3(),
-            frame: self.count,
-            exposure: 1.0,
-            focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
-            delta: view.delta,
-            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.globe) << 2,
-            wind: cube::tangent(up).0.as_vec3(),
-            clearance: view.clearance as f32,
-            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.wind)
-                .rem_euclid(DVec3::splat(clouds::PERIOD_M))
-                .as_vec3()
-                .extend(0.0)
-                .to_array(),
-            show: [show.cloud, show.plates, show.swirl.sin(), show.swirl.cos()],
-            year: [show.year[0], show.year[1], show.year[2], 0.0],
-        };
+        let above_horizon = view.sun.dot(camera.position.normalize()) > -0.1;
+        let shadowed = fit.applies && above_horizon && !show.globe;
+        let data = FrameData::new(view, self.count, size, clip, self.previous, &fit, shadowed);
         let (patches, group) = self.tiles.patches();
         self.ocean.update(
             gpu,

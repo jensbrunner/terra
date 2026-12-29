@@ -1,6 +1,7 @@
 // The planted trees again, painted on ground too far away to plant.
-// Runs the rule of plant.wgsl for the cells a ray passes over, so every tree keeps its place, size
-// and colour when the painted one gives way to the planted one. Change both files together.
+// Runs the rule of planting.wgsl for the cells a ray passes over, so every tree keeps its place, size
+// and colour when the painted one gives way to the planted one.
+//!include planting
 
 // PLANTED is where the last planted tree ends, metres.
 const CELLS: i32 = 64;               // cells along one side of a planted tile
@@ -17,8 +18,7 @@ const SHAPES: array<vec4f, 4> = array<vec4f, 4>(
 fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f, distance: f32, c: Cover, patches: f32, sunk: f32) -> Crown {
     var best = Crown(false, n, vec3f(0.0), 0.0);
     let tiles_across = round(QUARTER_PI / t.half);
-    let grassy = c.growth * (1.0 - c.rock) * (1.0 - c.shore) * (1.0 - c.bank);
-    let odds = max(c.wooded * 0.93, 0.012 * grassy * smoothstep(3.0, 9.0, c.temperature));
+    let odds = tree_odds(c);
     if (tiles_across > PLANTED_TILES || odds < 0.001) { return best; }
     // Whole numbers for the cell, a small fraction for the place in it: exact anywhere on the planet.
     let across = CELLS * i32(PLANTED_TILES / tiles_across);
@@ -35,7 +35,6 @@ fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f,
     let uv = dot(eu, ev);
     let along = vec2f(dot(climb, eu) * vv - dot(climb, ev) * uv, dot(climb, ev) * uu - dot(climb, eu) * uv) / (uu * vv - uv * uv);
     let steps = i32(clamp(ceil(length(along) * 0.7 - 0.2), 0.0, 5.0));
-    let vigour = smoothstep(1.0, 9.0, c.temperature) * mix(0.55, 1.0, c.wooded);
     var nearest = 0.0;
     // From the treetops down, so the first crown found hides the rest.
     for (var k = steps; k >= 0 && !best.found; k--) {
@@ -47,12 +46,9 @@ fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f,
             let h = hash3(key);
             if (h.z > odds || distance < PLANTED * mix(0.55, 1.0, h.x)) { continue; }
             let r = hash3(key + 7919);
-            let warm = c.temperature + patches * 7.0 + (r.y - 0.5) * 4.0;
-            var kind = select(1u, 3u, r.z > 0.72);
-            if (warm < 9.0) { kind = 0u; }
-            if (c.arid + c.dry * 0.6 + (r.y - 0.5) * 0.3 > 0.55 && warm > 13.0) { kind = 2u; }
+            let kind = tree_kind(c, patches, r);
             let shape = SHAPES[kind];
-            let size = mix(0.45, 1.0, vigour) * mix(0.62, 1.28, r.y * r.y * 0.6 + r.x * 0.4) * shape.x;
+            let size = tree_size(c, r) * shape.x;
             let off = vec2f(cell) + 0.05 + 0.9 * h.xy - here;
             var foot = eu * off.x + ev * off.y;
             foot -= up * dot(foot, n) / max(dot(up, n), 0.3);
@@ -69,10 +65,8 @@ fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f,
             if (at <= max(nearest, 0.0)) { continue; }
             nearest = at;
             let ball = (ray * at - middle) / wide;
-            var color = c.leaves * vec3f(1.12, 1.08, 1.0) * mix(0.75, 1.3, r.x);
-            if (kind == 0u) { color *= vec3f(0.72, 0.80, 0.95); }
-            if (kind == 2u) { color = mix(color, vec3f(0.085, 0.088, 0.035), 0.6); }
-            color = leaves_now(color, season_at(up, c.temperature), select(needles_at(c.temperature), 1.0, kind == 0u), h.x);
+            let needles = select(needles_at(c.temperature), 1.0, kind == 0u);
+            let color = leaves_now(tree_color(c, kind, r), season_at(up, c.temperature), needles, h.x);
             best = Crown(true, normalize(ball + up * dot(ball, up) * squeeze), color, 0.5 - 0.5 * dot(ball, up));
         }
     }
