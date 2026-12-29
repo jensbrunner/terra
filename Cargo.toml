@@ -1,18 +1,19 @@
 [workspace]
-members = ["crates/terra-core", "crates/terra-app", "crates/terra-cli", "crates/terra-landscape"]
+members = ["crates/terra-core", "crates/terra"]
+default-members = ["crates/terra"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.99"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 glam = "=0.33.12"
 terra-core = { path = "crates/terra-core" }
 
-[profile.dev.package.terra-core]
-opt-level = 3
+[profile.dev]
+opt-level = 2
 
-[profile.dev.package.terra-landscape]
-opt-level = 3
+[profile.release]
+incremental = true

@@ -1,0 +1,347 @@
+//! Quadtree over the cube sphere: which tiles to draw, which to generate, where they live.
+
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec2, DVec3, Vec4};
+use std::f64::consts::FRAC_PI_4;
+use terra_core::PLANET_RADIUS_M;
+
+use crate::{
+    bake::{Bake, GUTTER},
+    cube::{self, FACES},
+};
+
+pub const OCTAVES: usize = 18;
+/// Wavelength of detail octave 0, metres. Matches `terrain.wgsl`.
+const COARSEST: f64 = 16384.0;
+/// Tile edges at the deepest level are about 38 m.
+const MAX_LEVEL: u8 = 18;
+/// A tile splits when nearer than this many of its own edges.
+const SPLIT: f64 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TileKey {
+    pub face: u8,
+    pub level: u8,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl TileKey {
+    fn child(self, k: u32) -> Self {
+        Self {
+            face: self.face,
+            level: self.level + 1,
+            x: self.x * 2 + (k & 1),
+            y: self.y * 2 + (k >> 1),
+        }
+    }
+
+    fn half(self) -> f64 {
+        1.0 / f64::from(1_u32 << self.level)
+    }
+
+    fn center(self) -> DVec2 {
+        let h = self.half();
+        DVec2::new(
+            (2.0 * f64::from(self.x) + 1.0) * h - 1.0,
+            (2.0 * f64::from(self.y) + 1.0) * h - 1.0,
+        )
+    }
+
+    fn edge_m(self) -> f64 {
+        self.half() * 2.0 * FRAC_PI_4 * PLANET_RADIUS_M
+    }
+}
+
+/// Mirror of `Patch` in `terrain.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Patch {
+    normal: [f32; 3],
+    half: f32,
+    u: [f32; 3],
+    au: f32,
+    v: [f32; 3],
+    av: f32,
+    texel: [i32; 2],
+    layer: u32,
+    face: u32,
+    fraction: [f32; 2],
+    spacing: f32,
+    bake: f32,
+    cells: [[i32; 4]; OCTAVES],
+    fractions: [[f32; 4]; OCTAVES],
+}
+
+impl Patch {
+    pub fn new(face: usize, uv: DVec2, half: f64, spacing: f64, layer: u32, bake: usize) -> Self {
+        let [n, u, v] = FACES[face];
+        let point = cube::direction(face, uv) * PLANET_RADIUS_M;
+        let texel = (uv * 0.5 + 0.5) * bake as f64 - 0.5;
+        let base = texel.floor();
+        let mut cells = [[0; 4]; OCTAVES];
+        let mut fractions = [[0.0; 4]; OCTAVES];
+        for o in 0..OCTAVES {
+            let q = point / (COARSEST / f64::from(1_u32 << o));
+            let c = q.floor();
+            cells[o] = [c.x as i32, c.y as i32, c.z as i32, 0];
+            fractions[o] = (q - c).as_vec3().extend(0.0).to_array();
+        }
+        Self {
+            normal: n.as_vec3().to_array(),
+            half: (half * FRAC_PI_4) as f32,
+            u: u.as_vec3().to_array(),
+            au: (uv.x * FRAC_PI_4) as f32,
+            v: v.as_vec3().to_array(),
+            av: (uv.y * FRAC_PI_4) as f32,
+            texel: [base.x as i32, base.y as i32],
+            layer,
+            face: face as u32,
+            fraction: (texel - base).as_vec2().to_array(),
+            spacing: spacing as f32,
+            bake: bake as f32,
+            cells,
+            fractions,
+        }
+    }
+
+    pub fn at(direction: DVec3, bake: usize) -> Self {
+        let (face, uv) = cube::locate(direction);
+        Self::new(face, uv, 0.0, 0.1, 0, bake)
+    }
+}
+
+/// Mirror of `Tile` in `scene.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Tile {
+    center: [f32; 3],
+    layer: u32,
+    normal: [f32; 3],
+    half: f32,
+    u: [f32; 3],
+    au: f32,
+    v: [f32; 3],
+    av: f32,
+    origin: [f32; 3],
+    face: u32,
+    morph: [f32; 2],
+    size: f32,
+    texel: f32,
+    uv: [f32; 2],
+    uv_scale: f32,
+    level: f32,
+}
+
+struct Slot {
+    layer: u32,
+    used: u64,
+    /// Lowest and highest ground; `None` until the GPU reports back.
+    range: Option<[f64; 2]>,
+}
+
+pub struct Leaf {
+    pub key: TileKey,
+    pub layer: u32,
+    /// Camera-relative bounding sphere.
+    pub center: DVec3,
+    pub radius: f64,
+}
+
+pub struct Planet {
+    pub bake: Bake,
+    slots: HashMap<TileKey, Slot>,
+    free: Vec<u32>,
+    clock: u64,
+    pub leaves: Vec<Leaf>,
+    wanted: Vec<(f64, TileKey)>,
+}
+
+impl Planet {
+    pub fn new(bake: Bake, layers: u32) -> Self {
+        Self {
+            bake,
+            slots: HashMap::new(),
+            free: (0..layers).rev().collect(),
+            clock: 0,
+            leaves: Vec::new(),
+            wanted: Vec::new(),
+        }
+    }
+
+    /// Rebuild the leaf list for a camera; missing tiles land in the request queue.
+    pub fn select(&mut self, camera: DVec3, clearance: f64) {
+        self.clock += 1;
+        self.leaves.clear();
+        self.wanted.clear();
+        let place = cube::locate(camera);
+        for face in 0..6 {
+            let key = TileKey {
+                face,
+                level: 0,
+                x: 0,
+                y: 0,
+            };
+            if self.touch(key).is_some() {
+                self.visit(key, camera, clearance, place);
+            } else {
+                self.wanted.push((0.0, key));
+            }
+        }
+        self.wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    fn touch(&mut self, key: TileKey) -> Option<(u32, [f64; 2])> {
+        let clock = self.clock;
+        self.slots.get_mut(&key).and_then(|slot| {
+            slot.used = clock;
+            slot.range.map(|range| (slot.layer, range))
+        })
+    }
+
+    /// Record a generated tile's height range, which makes it drawable.
+    pub fn finish(&mut self, key: TileKey, range: [f64; 2]) {
+        if let Some(slot) = self.slots.get_mut(&key) {
+            slot.range = Some(range);
+        }
+    }
+
+    fn visit(&mut self, key: TileKey, camera: DVec3, clearance: f64, place: (usize, DVec2)) {
+        let half = key.half();
+        let center_uv = key.center();
+        let direction = cube::direction(key.face as usize, center_uv);
+        let edge = key.edge_m();
+        let (layer, [low, high]) = self.touch(key).expect("visited tiles are resident");
+        let altitude = camera.length() - PLANET_RADIUS_M;
+        let nearest = if place.0 == key.face as usize {
+            let uv = place.1.clamp(center_uv - half, center_uv + half);
+            cube::direction(key.face as usize, uv)
+        } else {
+            // Step from the centre toward the camera, at most to the tile's rim.
+            let up = camera.normalize();
+            let away = up - direction * up.dot(direction);
+            let reach = (away.length().atan2(up.dot(direction)) * PLANET_RADIUS_M).min(edge * 0.7);
+            (direction + away.normalize_or_zero() * (reach / PLANET_RADIUS_M).tan()).normalize()
+        };
+        let level = altitude.clamp(low, high);
+        let gap = (nearest * (PLANET_RADIUS_M + level) - camera).length();
+        let distance = gap.max(clearance * 0.5);
+        // Beyond the horizon nothing needs refinement.
+        let horizon = |h: f64| (PLANET_RADIUS_M / (PLANET_RADIUS_M + h.max(0.0))).acos();
+        let angle = nearest.dot(camera.normalize()).clamp(-1.0, 1.0).acos();
+        let hidden = angle > horizon(altitude) + horizon(high) + 0.002;
+        if !hidden && key.level < MAX_LEVEL && distance < SPLIT * edge {
+            let children = [0, 1, 2, 3].map(|k| key.child(k));
+            let mut ready = true;
+            for child in children {
+                if self.touch(child).is_none() {
+                    ready = false;
+                    self.wanted
+                        .push((distance / edge + f64::from(key.level) * 0.05, child));
+                }
+            }
+            if ready {
+                for child in children {
+                    self.visit(child, camera, clearance, place);
+                }
+                return;
+            }
+        }
+        if !hidden {
+            self.leaves.push(Leaf {
+                key,
+                layer,
+                center: direction * (PLANET_RADIUS_M + (low + high) * 0.5) - camera,
+                // Large tiles also bulge by their curvature.
+                radius: edge * 0.75 + (high - low) * 0.5 + edge * edge * 0.13 / PLANET_RADIUS_M,
+            });
+        }
+    }
+
+    /// Take up to `budget` of the most urgent tiles and give each a texture layer.
+    pub fn generate(&mut self, budget: usize) -> Vec<(TileKey, Patch)> {
+        let mut jobs = Vec::new();
+        for (_, key) in std::mem::take(&mut self.wanted) {
+            if jobs.len() == budget {
+                break;
+            }
+            if self.slots.contains_key(&key) {
+                continue;
+            }
+            let Some(layer) = self.free.pop().or_else(|| self.evict()) else {
+                break;
+            };
+            self.slots.insert(
+                key,
+                Slot {
+                    layer,
+                    used: self.clock,
+                    range: None,
+                },
+            );
+            jobs.push((
+                key,
+                Patch::new(
+                    key.face as usize,
+                    key.center(),
+                    key.half(),
+                    key.edge_m() / 256.0,
+                    layer,
+                    self.bake.size,
+                ),
+            ));
+        }
+        jobs
+    }
+
+    fn evict(&mut self) -> Option<u32> {
+        let (&key, _) = self
+            .slots
+            .iter()
+            .filter(|(key, slot)| slot.used < self.clock && key.level > 0)
+            .min_by_key(|(_, slot)| slot.used)?;
+        self.slots.remove(&key).map(|slot| slot.layer)
+    }
+
+    pub fn tile(&self, leaf: &Leaf, camera: DVec3) -> Tile {
+        let key = leaf.key;
+        let uv = key.center();
+        let [n, u, v] = FACES[key.face as usize];
+        let point = cube::direction(key.face as usize, uv) * PLANET_RADIUS_M;
+        let edge = key.edge_m();
+        // Fully morphed where the coarser neighbour begins.
+        let end = if key.level == 0 {
+            1e12
+        } else {
+            SPLIT * edge * 2.0
+        };
+        let stride = (self.bake.size + 2 * GUTTER) as f64;
+        let texel = (uv * 0.5 + 0.5) * self.bake.size as f64 + GUTTER as f64;
+        Tile {
+            center: (point - camera).as_vec3().to_array(),
+            layer: leaf.layer,
+            normal: n.as_vec3().to_array(),
+            half: (key.half() * FRAC_PI_4) as f32,
+            u: u.as_vec3().to_array(),
+            au: (uv.x * FRAC_PI_4) as f32,
+            v: v.as_vec3().to_array(),
+            av: (uv.y * FRAC_PI_4) as f32,
+            origin: point.rem_euclid(DVec3::splat(1024.0)).as_vec3().to_array(),
+            face: u32::from(key.face),
+            morph: [(end * 0.76) as f32, (end * 0.98) as f32],
+            size: edge as f32,
+            texel: (edge / 256.0) as f32,
+            uv: (texel / stride).as_vec2().to_array(),
+            uv_scale: (self.bake.size as f64 / stride / (2.0 * FRAC_PI_4)) as f32,
+            level: f32::from(key.level),
+        }
+    }
+}
+
+/// Side planes of a clip matrix, as inward normals through the camera.
+pub fn frustum(clip: glam::Mat4) -> [Vec4; 4] {
+    let [x, y, w] = [clip.row(0), clip.row(1), clip.row(3)];
+    [w + x, w - x, w + y, w - y].map(|p| p / p.truncate().length())
+}

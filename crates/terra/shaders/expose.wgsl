@@ -1,0 +1,27 @@
+//!include scene
+@group(1) @binding(0) var hdr: texture_2d<f32>;
+@group(1) @binding(1) var<storage, read_write> exposure: array<f32>;
+
+// Log-average luminance over a sparse grid, weighted toward the centre.
+@compute @workgroup_size(1)
+fn measure() {
+    let size = vec2f(textureDimensions(hdr));
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var y = 0; y < 36; y++) {
+        for (var x = 0; x < 64; x++) {
+            let uv = (vec2f(f32(x), f32(y)) + 0.5) / vec2f(64.0, 36.0);
+            let c = textureLoad(hdr, vec2<i32>(uv * size), 0).rgb;
+            let l = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+            // Space is not part of the exposure.
+            let w = (1.0 - 0.6 * length(uv - 0.5)) * step(1e-4, l);
+            sum += log2(clamp(l, 0.002, 200.0)) * w;
+            weight += w;
+        }
+    }
+    let mean = exp2(sum / max(weight, 1.0));
+    let goal = clamp(0.19 / mean * pow(mean, 0.12), 0.02, 12.0);
+    let old = exposure[0];
+    let rate = select(1.0 - exp(-frame.delta * 2.5), 1.0, old == 0.0 || (frame.flags & 1u) != 0u);
+    exposure[0] = exp2(mix(log2(max(old, 1e-3)), log2(goal), rate));
+}

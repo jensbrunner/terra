@@ -1,0 +1,174 @@
+//! One continuous flight model from orbit to walking. Pure: input in, camera out.
+
+use glam::{DQuat, DVec3};
+use terra_core::PLANET_RADIUS_M;
+
+use crate::{camera::Camera, cube};
+
+pub const EYE_M: f64 = 1.7;
+/// Highest distance from the ground, metres.
+const CEILING_M: f64 = 40_000_000.0;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Input {
+    /// Right, up, forward in `[-1, 1]`.
+    pub thrust: DVec3,
+    pub fast: bool,
+    pub slow: bool,
+    /// Accumulated look, radians: right, up.
+    pub look: [f64; 2],
+}
+
+/// Ground under the pilot, extrapolated from the last probe.
+#[derive(Clone, Copy, Debug)]
+pub struct Ground {
+    pub at: DVec3,
+    pub height: f64,
+    /// Metres of rise per metre along the surface.
+    pub slope: DVec3,
+}
+
+impl Ground {
+    pub fn below(&self, direction: DVec3) -> f64 {
+        let offset = (direction - self.at) * PLANET_RADIUS_M;
+        // Old probes far away say nothing about the slope here.
+        let trust = (1.0 - offset.length() / 400.0).max(0.0);
+        // The sea carries the pilot too.
+        (self.height + self.slope.dot(offset) * trust).max(0.0)
+    }
+}
+
+pub struct Pilot {
+    pub position: DVec3,
+    /// Horizontal unit heading, carried along the sphere.
+    heading: DVec3,
+    pitch: f64,
+    velocity: DVec3,
+    pub throttle: f64,
+}
+
+impl Pilot {
+    pub fn new(direction: DVec3, altitude: f64, heading: f64, pitch: f64) -> Self {
+        let up = direction.normalize();
+        let (east, north) = cube::tangent(up);
+        let (s, c) = heading.to_radians().sin_cos();
+        Self {
+            position: up * (PLANET_RADIUS_M + altitude),
+            heading: north * c + east * s,
+            pitch: pitch.to_radians(),
+            velocity: DVec3::ZERO,
+            throttle: 1.0,
+        }
+    }
+
+    pub fn camera(&self) -> Camera {
+        let up = self.position.normalize();
+        let right = self.heading.cross(up);
+        let tilt = DQuat::from_axis_angle(right, self.pitch);
+        Camera {
+            position: self.position,
+            forward: tilt * self.heading,
+            up: tilt * up,
+            fov_y: 60_f32.to_radians(),
+        }
+    }
+
+    pub fn clearance(&self, ground: Ground) -> f64 {
+        self.position.length() - PLANET_RADIUS_M - ground.below(self.position.normalize())
+    }
+
+    /// Cruise speed grows with height, so any altitude takes a similar time to cross.
+    fn cruise(&self, clearance: f64) -> f64 {
+        (4.0 + (clearance - EYE_M).max(0.0) * 0.8).min(6_000_000.0) * self.throttle
+    }
+
+    pub fn update(&mut self, input: Input, ground: Ground, dt: f64) {
+        let up = self.position.normalize();
+        self.heading = DQuat::from_axis_angle(up, -input.look[0]) * self.heading;
+        let limit = 89.5_f64.to_radians();
+        self.pitch = (self.pitch + input.look[1]).clamp(-limit, limit);
+
+        let clearance = self.clearance(ground);
+        let camera = self.camera();
+        let right = camera.forward.cross(camera.up);
+        // Near the ground "forward" means along it, so looking down does not dig in.
+        let airborne = ((clearance - 3.0) / 30.0).clamp(0.0, 1.0);
+        let forward = self.heading.lerp(camera.forward, airborne).normalize();
+        let gear = if input.fast { 5.0 } else { 1.0 } * if input.slow { 0.2 } else { 1.0 };
+        // The last metre brakes a descent instead of digging in.
+        let sink = input
+            .thrust
+            .y
+            .max(-((clearance - EYE_M) / 2.0).clamp(0.0, 1.0));
+        let wish = (right * input.thrust.x + up * sink + forward * input.thrust.z)
+            .clamp_length_max(1.0)
+            * self.cruise(clearance)
+            * gear;
+        // Quick to start, quicker to stop.
+        let rate = if wish == DVec3::ZERO { 9.0 } else { 6.0 };
+        self.velocity = self.velocity.lerp(wish, 1.0 - (-rate * dt).exp());
+        // Moving straight ahead follows the curve of the planet.
+        let radius = self.position.length();
+        let climb = self.velocity.dot(up);
+        let along = self.velocity - up * climb;
+        let step = along * dt / radius;
+        let direction = (up + step.normalize_or_zero() * step.length().min(1.0).tan()).normalize();
+        let floor = ground.below(direction);
+        let mut altitude = radius - PLANET_RADIUS_M + climb * dt;
+        let height = altitude - floor;
+        if height < EYE_M {
+            // Step up quickly but not instantly.
+            altitude = floor + EYE_M + (height - EYE_M).max(-1.0) * (-18.0 * dt).exp();
+        } else if height < 3.2 && input.thrust.y <= 0.0 {
+            // Within reach of the ground: settle and walk.
+            altitude = floor + EYE_M + (height - EYE_M) * (-7.0 * dt).exp();
+        }
+        self.position = direction * (PLANET_RADIUS_M + altitude.min(CEILING_M));
+        self.heading = (self.heading - direction * self.heading.dot(direction)).normalize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLAT: Ground = Ground {
+        at: DVec3::X,
+        height: 120.0,
+        slope: DVec3::ZERO,
+    };
+
+    fn fly(pilot: &mut Pilot, thrust: DVec3, seconds: f64, hz: f64) {
+        for _ in 0..(seconds * hz) as usize {
+            let input = Input {
+                thrust,
+                ..Default::default()
+            };
+            pilot.update(input, FLAT, 1.0 / hz);
+        }
+    }
+
+    #[test]
+    fn descends_from_orbit_and_walks_at_eye_height() {
+        let mut pilot = Pilot::new(DVec3::X, 10_000_000.0, 0.0, -90.0);
+        fly(&mut pilot, DVec3::NEG_Y, 40.0, 60.0);
+        assert!((pilot.clearance(FLAT) - EYE_M).abs() < 0.01);
+        let before = pilot.position;
+        fly(&mut pilot, DVec3::Z, 2.0, 60.0);
+        let walked = (pilot.position - before).length();
+        assert!((6.0..9.0).contains(&walked), "walked {walked}");
+        assert!((pilot.clearance(FLAT) - EYE_M).abs() < 0.01);
+        fly(&mut pilot, DVec3::Y, 30.0, 60.0);
+        assert!(pilot.clearance(FLAT) > 1_000_000.0);
+    }
+
+    #[test]
+    fn frame_rate_does_not_change_the_journey() {
+        let distance = |hz| {
+            let mut pilot = Pilot::new(DVec3::X, 5_000.0, 30.0, 0.0);
+            fly(&mut pilot, DVec3::Z, 3.0, hz);
+            (pilot.position.normalize() - DVec3::X).length() * PLANET_RADIUS_M
+        };
+        assert!((distance(30.0) / distance(120.0) - 1.0).abs() < 0.03);
+    }
+}

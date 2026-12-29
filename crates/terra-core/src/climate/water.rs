@@ -16,7 +16,7 @@
 //! conservation bookkeeping; drainage and overflow move water downstream rather
 //! than deleting it.
 //!
-//! Handbook: `docs/03-simulation-core.md` §6.
+//! Handbook: `docs/simulation.md` §6.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

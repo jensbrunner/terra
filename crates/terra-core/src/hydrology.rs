@@ -19,7 +19,7 @@
 //! Routing follows all of a cell's edge and vertex neighbours, so fans include
 //! diagonal contact.
 //!
-//! Handbook: `docs/03-simulation-core.md` §5.
+//! Handbook: `docs/simulation.md` §5.
 
 mod basins;
 

@@ -12,7 +12,7 @@
 //! scaling. Do not reorder or renormalize these rules: legacy fixtures compare
 //! column thickness and crust age cell-for-cell.
 //!
-//! Handbook: `docs/03-simulation-core.md` §4.
+//! Handbook: `docs/simulation.md` §4.
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};

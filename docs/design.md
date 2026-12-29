@@ -1,0 +1,59 @@
+# Design
+
+## The decision (29 December 2026)
+
+The first Rust version drew the planet with Bevy, from tiles reconstructed on the CPU.
+Three paths were compared after running it on Windows (RTX 5070, 4K).
+
+| | Evolve | Rebuild above the simulation | Start over |
+| --- | --- | --- | --- |
+| Simulation core | keep | keep | rewrite |
+| Landscape and renderer | improve | replace | replace |
+| Main problem | CPU tiles took 5–30 s to settle a view; every feature fought the engine's scene model | must rebuild streaming, sky and controls | throws away the best part |
+
+**Chosen: rebuild everything above `terra-core`.** The simulation was fast (2.4 million
+years a second), tested, and already produced plates, climate and drainage worth
+looking at. The renderer was the opposite: flat colour from orbit, blurred hills and
+low-poly trees close up, after a long wait.
+
+The riskiest assumption was that a GPU could generate *all* terrain on demand, from
+planet to pebble, with no seams and no wait. A prototype settled it: 1,600 tiles,
+a complete orbit-to-ground view, generate in about 0.15 s and draw in 1–3 ms.
+
+Why no engine: planet-scale precision, on-demand geometry, one sky from orbit to ground
+and headless capture are the whole project, and a general engine helps with none of them.
+`wgpu` and `winit` are enough. The release build takes seconds, which keeps the loop short.
+
+## Pipeline
+
+```
+terra-core          24,500 cells: plates, crust, climate, ice, rivers
+   │ snapshot
+bake.rs             6 × 1024² cube-sphere maps (~10 km): ranges along plate boundaries,
+   │                rain-fed rivers cutting valleys. 10–15 s once, cached on disk.
+terrain.wgsl        everything below 10 km: hills, erosion gullies, roughness
+   │
+tile.wgsl           256² samples per tile into texture arrays, plus height ranges
+   │                for the CPU quadtree (planet.rs)
+geometry.wgsl       tile grid that morphs continuously between levels
+   │
+shadow → ground → light → expose → taa → post      (render.rs)
+```
+
+- **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
+- **Bake.** Land is pulled toward an uplift target (simulated bed plus ranges where plates
+  converge) while an implicit stream-power solver cuts it toward each river's outlet, from
+  coarse to fine. Rivers are weighted by simulated rainfall.
+- **Detail.** Noise supplies hills; then each octave of an erosion filter cuts gullies down
+  the slope left by the one before, so channels branch the way water would run.
+- **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
+  height and its parent's, and slides between them with distance, so there are no seams or pops.
+- **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera
+  and the exact noise cell of every octave, so detail is the same at any distance from
+  the planet's centre.
+- **Sky.** One ray march through a multiple-scattering atmosphere serves every altitude.
+  The sea is the analytic sphere at sea level, shaded per pixel.
+- **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
+  output resolution.
+- **Walking.** The GPU evaluates the ground under the camera each frame and the answer comes
+  back a frame or two later with its slope, so the CPU needs no copy of the terrain.

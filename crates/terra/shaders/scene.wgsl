@@ -1,0 +1,159 @@
+// Bind group 0, shared by every drawing and screen pass.
+//!include atmosphere
+
+struct Frame {
+    clip_from_view: mat4x4f,         // camera-relative planet axes to clip, jittered
+    view_from_clip: mat4x4f,
+    previous_clip: mat4x4f,          // current camera-relative position to last frame's clip
+    shadow_clip: array<mat4x4f, 4>,
+    shadow_range: vec4f,             // far distance of each cascade, metres
+    shadow_texel: vec4f,             // metres per shadow texel
+    up: vec3f, altitude: f32,        // metres above sea level
+    sun: vec3f, time: f32,
+    size: vec2f, jitter: vec2f,
+    origin: vec3f, frame: u32,       // camera position modulo 1024 m
+    exposure: f32, focal: f32, delta: f32, flags: u32,
+    wind: vec3f, clearance: f32,
+    drift: vec4f,
+};
+
+struct Tile {
+    center: vec3f, layer: u32,
+    normal: vec3f, half: f32,
+    u: vec3f, au: f32,
+    v: vec3f, av: f32,
+    origin: vec3f, face: u32,        // tile centre modulo 1024 m
+    morph: vec2f, size: f32, texel: f32,
+    uv: vec2f, uv_scale: f32, level: f32,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> tiles: array<Tile>;
+@group(0) @binding(2) var heights: texture_2d_array<f32>;
+@group(0) @binding(3) var normals: texture_2d_array<f32>;
+@group(0) @binding(4) var bake_height: texture_2d_array<f32>;
+@group(0) @binding(5) var bake_climate: texture_2d_array<f32>;
+@group(0) @binding(6) var bake_ground: texture_2d_array<f32>;
+@group(0) @binding(7) var transmittance: texture_2d<f32>;
+@group(0) @binding(8) var multi: texture_2d<f32>;
+@group(0) @binding(9) var irradiance: texture_2d<f32>;
+@group(0) @binding(10) var linear: sampler;
+@group(0) @binding(11) var repeat: sampler;
+@group(0) @binding(12) var compare: sampler_comparison;
+
+const SUN_LIGHT: vec3f = vec3f(20.0, 19.4, 18.6);
+const QUARTER_PI: f32 = 0.78539816339;
+const RADIUS: f32 = 6371000.0;
+
+// GPU sine is only accurate in absolute terms, so small angles use the series.
+fn small_sin(d: f32) -> f32 { return select(sin(d), d * (1.0 - d * d / 6.0), abs(d) < 0.02); }
+fn tan_delta(a: f32, d: f32) -> f32 { return small_sin(d) / (cos(a) * cos(a + d)); }
+
+fn sphere_offset(t: Tile, d: vec2f) -> vec3f {
+    let c = t.normal + t.u * tan(t.au) + t.v * tan(t.av);
+    let e = t.u * tan_delta(t.au, d.x) + t.v * tan_delta(t.av, d.y);
+    let lc = length(c);
+    let lp = length(c + e);
+    let grow = (2.0 * dot(c, e) + dot(e, e)) / (lp + lc);
+    return (e - c / lc * grow) / lp * RADIUS;
+}
+
+// Cube face and gutter-aware UV of a direction, for the baked maps.
+struct FaceUv { uv: vec2f, face: u32 };
+fn face_uv(d: vec3f) -> FaceUv {
+    let a = abs(d);
+    var face = 0u;
+    var p = vec3f(0.0);
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(0u, 1u, d.x < 0.0);
+        p = vec3f(select(d.y, -d.y, d.x < 0.0), d.z, a.x);
+    } else if (a.y >= a.z) {
+        face = select(2u, 3u, d.y < 0.0);
+        p = vec3f(select(-d.x, d.x, d.y < 0.0), d.z, a.y);
+    } else {
+        face = select(4u, 5u, d.z < 0.0);
+        p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
+    }
+    let bake = f32(textureDimensions(bake_height).x);
+    let uv = (atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5) * (bake - 4.0) + 2.0;
+    return FaceUv(uv / bake, face);
+}
+
+fn sun_through(altitude_km: f32, mu: f32) -> vec3f {
+    let r = GROUND_KM + max(altitude_km, 0.0);
+    // The solar disc sinks through the horizon over about half a degree.
+    let horizon = -sqrt(max(0.0, 1.0 - (GROUND_KM / r) * (GROUND_KM / r)));
+    let visible = smoothstep(-0.006, 0.004, mu - horizon);
+    if (visible == 0.0) { return vec3f(0.0); }
+    let uv = transmittance_uv(r, max(mu, horizon + 1e-4)) * (1.0 - 1.0 / vec2f(256.0, 64.0)) + 0.5 / vec2f(256.0, 64.0);
+    return textureSampleLevel(transmittance, linear, uv, 0.0).rgb * visible;
+}
+
+fn sky_irradiance(altitude_km: f32, sun_mu: f32) -> vec3f {
+    let uv = vec2f((sun_mu + 0.4) / 1.4, sqrt(clamp(altitude_km / 60.0, 0.0, 1.0)));
+    return textureSampleLevel(irradiance, linear, uv, 0.0).rgb;
+}
+
+// Ray distances (km) to the sphere at `level` km above sea, from `altitude` km.
+fn hit_level(altitude: f32, mu: f32, level: f32) -> vec2f {
+    let c = (altitude - level) * (2.0 * GROUND_KM + altitude + level);
+    let b = (GROUND_KM + altitude) * mu;
+    let disc = b * b - c;
+    if (disc < 0.0) { return vec2f(-1.0); }
+    let s = sqrt(disc);
+    let k = -(b + select(-s, s, b >= 0.0));
+    if (k == 0.0) { return vec2f(0.0); }
+    return vec2f(min(k, c / k), max(k, c / k));
+}
+
+struct Air { light: vec3f, through: vec3f };
+
+// In-scattered light and transmittance over `[start, end]` km along a ray.
+fn air(direction: vec3f, start: f32, end: f32, steps: i32, dither: f32) -> Air {
+    let altitude = frame.altitude * 0.001;
+    let mu = dot(direction, frame.up);
+    let shell = hit_level(altitude, mu, TOP_KM - GROUND_KM);
+    let near = max(start, max(shell.x, 0.0));
+    let far = min(end, shell.y);
+    if (far <= near) { return Air(vec3f(0.0), vec3f(1.0)); }
+    let c = dot(direction, frame.sun);
+    let pr = rayleigh_phase(c);
+    let pm = mie_phase(c);
+    var light = vec3f(0.0);
+    var through = vec3f(1.0);
+    var last = 0.0;
+    for (var i = 0; i < steps; i++) {
+        let next = pow((f32(i) + 1.0) / f32(steps), 1.7);
+        let t = near + (far - near) * mix(last, next, dither);
+        let dt = (far - near) * (next - last);
+        last = next;
+        let p = frame.up * (GROUND_KM + altitude) + direction * t;
+        let r = length(p);
+        let h = r - GROUND_KM;
+        let sun_mu = dot(p, frame.sun) / r;
+        let m = medium(h);
+        let ms = textureSampleLevel(multi, linear, vec2f(sun_mu * 0.5 + 0.5, sqrt(clamp(h / (TOP_KM - GROUND_KM), 0.0, 1.0))), 0.0).rgb;
+        let source = sun_through(h, sun_mu) * (m.rayleigh * pr + m.mie * pm) + ms * (m.rayleigh + m.mie);
+        let step = exp(-m.extinction * dt);
+        light += through * source * (1.0 - step) / max(m.extinction, vec3f(1e-7));
+        through *= step;
+    }
+    return Air(light * SUN_LIGHT, through);
+}
+
+fn view_ray(uv: vec2f) -> vec3f {
+    let p = frame.view_from_clip * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+    return normalize(p.xyz / p.w);
+}
+
+fn interleaved(p: vec2f, n: u32) -> f32 {
+    let q = p + 5.588238 * f32(n % 64u);
+    return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
+}
+
+struct Screen { @builtin(position) position: vec4f, @location(0) uv: vec2f };
+
+fn screen_triangle(i: u32) -> Screen {
+    let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return Screen(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}

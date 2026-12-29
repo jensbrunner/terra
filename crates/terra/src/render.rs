@@ -1,0 +1,1091 @@
+//! The frame: tile generation, G-buffer, lighting, exposure and display transform.
+
+use std::sync::mpsc;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec3, Mat4, Vec3};
+use half::f16;
+use terra_core::PLANET_RADIUS_M;
+use wgpu::{util::DeviceExt, *};
+
+use crate::{
+    bake::{Bake, GUTTER},
+    camera::Camera,
+    cube,
+    gpu::{Gpu, Raster, Slot},
+    pilot::Ground,
+    planet::{Leaf, Patch, Planet, TileKey, frustum},
+};
+
+const HDR: TextureFormat = TextureFormat::Rgba16Float;
+const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+const ALBEDO: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+const TILE_SAMPLES: u32 = 259;
+const TILE_LAYERS: u32 = 1600;
+const MAX_TILES: u64 = 2048;
+/// Tiles generated per dispatch.
+const BATCH: usize = 16;
+const PROBES: usize = 8;
+const CASCADES: usize = 4;
+const SHADOW_SIZE: u32 = 2048;
+
+/// Mirror of `Frame` in `scene.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameData {
+    clip_from_view: Mat4,
+    view_from_clip: Mat4,
+    previous_clip: Mat4,
+    shadow_clip: [Mat4; 4],
+    shadow_range: [f32; 4],
+    shadow_texel: [f32; 4],
+    up: Vec3,
+    altitude: f32,
+    sun: Vec3,
+    time: f32,
+    size: [f32; 2],
+    jitter: [f32; 2],
+    origin: Vec3,
+    frame: u32,
+    exposure: f32,
+    focal: f32,
+    delta: f32,
+    flags: u32,
+    wind: Vec3,
+    clearance: f32,
+    drift: [f32; 4],
+}
+
+/// Height ranges of one generated batch.
+type Finished = Vec<(TileKey, [f64; 2])>;
+
+pub struct View {
+    pub camera: Camera,
+    pub sun: DVec3,
+    pub time: f64,
+    pub delta: f32,
+    /// Height of the eye above the solid ground, metres.
+    pub clearance: f64,
+    /// Skip exposure adaptation.
+    pub snap: bool,
+    /// Discard temporal history, after a jump.
+    pub cut: bool,
+    /// Rendered pixels per output pixel along each axis.
+    pub scale: f32,
+}
+
+/// Size-dependent images.
+struct Targets {
+    size: [u32; 2],
+    output: [u32; 2],
+    albedo: TextureView,
+    normal: TextureView,
+    depth: TextureView,
+    hdr: TextureView,
+    history: [TextureView; 2],
+    light: BindGroup,
+    expose: BindGroup,
+    /// Indexed by the history image being written.
+    taa: [BindGroup; 2],
+    post: [BindGroup; 2],
+}
+
+struct Layouts {
+    scene: BindGroupLayout,
+    light: BindGroupLayout,
+    expose: BindGroupLayout,
+    taa: BindGroupLayout,
+    post: BindGroupLayout,
+    cascade: BindGroupLayout,
+}
+
+struct Pipelines {
+    heights: ComputePipeline,
+    normals: ComputePipeline,
+    reduce: ComputePipeline,
+    probe: ComputePipeline,
+    ground: RenderPipeline,
+    shadow: RenderPipeline,
+    light: RenderPipeline,
+    taa: RenderPipeline,
+    expose: ComputePipeline,
+    post: RenderPipeline,
+}
+
+pub struct Renderer {
+    pub planet: Planet,
+    pub stats: Stats,
+    pub output: TextureFormat,
+    layouts: Layouts,
+    tile_groups: [BindGroupLayout; 3],
+    pipelines: Pipelines,
+    frame: Buffer,
+    tiles: Buffer,
+    indices: Buffer,
+    /// Full grid first, then one with every fourth vertex for distant shadows.
+    index_count: u32,
+    coarse_count: u32,
+    patches: Buffer,
+    exposure: Buffer,
+    bounds: Buffer,
+    finished: (mpsc::Sender<Finished>, mpsc::Receiver<Finished>),
+    in_flight: usize,
+    probed: (mpsc::Sender<Ground>, mpsc::Receiver<Ground>),
+    probe_out: Buffer,
+    scene: BindGroup,
+    shadow_map: TextureView,
+    cascades: Vec<(TextureView, BindGroup)>,
+    patch_group: BindGroup,
+    tile_out: BindGroup,
+    probe_group: BindGroup,
+    targets: Option<Targets>,
+    previous: Option<(Mat4, DVec3)>,
+    count: u32,
+    timer: Timer,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub drawn: usize,
+    pub leaves: usize,
+    pub generated: usize,
+    pub passes: Vec<(&'static str, f32)>,
+}
+
+fn upload_maps(gpu: &Gpu, bake: &Bake) -> [TextureView; 3] {
+    let stride = (bake.size + 2 * GUTTER) as u32;
+    let make = |label, format, bytes: &[u8]| {
+        gpu.device
+            .create_texture_with_data(
+                &gpu.queue,
+                &TextureDescriptor {
+                    label: Some(label),
+                    size: Extent3d {
+                        width: stride,
+                        height: stride,
+                        depth_or_array_layers: 6,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                util::TextureDataOrder::LayerMajor,
+                bytes,
+            )
+            .create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+    };
+    let halves = |data: &[[f32; 4]]| -> Vec<f16> {
+        data.iter().flatten().map(|&v| f16::from_f32(v)).collect()
+    };
+    [
+        make(
+            "bake height",
+            TextureFormat::R32Float,
+            bytemuck::cast_slice(&bake.height),
+        ),
+        make(
+            "bake climate",
+            TextureFormat::Rgba16Float,
+            bytemuck::cast_slice(&halves(&bake.climate)),
+        ),
+        make(
+            "bake ground",
+            TextureFormat::Rgba16Float,
+            bytemuck::cast_slice(&halves(&bake.ground)),
+        ),
+    ]
+}
+
+/// A 129² grid with a clamped outer ring that the vertex shader drops as a skirt.
+fn grid_indices(step: u16) -> Vec<u16> {
+    let mut lines: Vec<u16> = (0..=128).step_by(step as usize).map(|i| i + 1).collect();
+    lines.insert(0, 0);
+    lines.push(130);
+    let mut indices = Vec::new();
+    for y in lines.windows(2) {
+        for x in lines.windows(2) {
+            let at = |i: usize, j: usize| y[j] * 131 + x[i];
+            indices.extend([at(0, 0), at(1, 0), at(0, 1), at(1, 0), at(1, 1), at(0, 1)]);
+        }
+    }
+    indices
+}
+impl Renderer {
+    pub fn new(gpu: &Gpu, bake: Bake, output: TextureFormat) -> Self {
+        let maps = upload_maps(gpu, &bake);
+        let store = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING;
+        let tile_map = |label, format| {
+            gpu.texture(
+                label,
+                [TILE_SAMPLES, TILE_SAMPLES, TILE_LAYERS],
+                format,
+                store,
+            )
+            .create_view(&Default::default())
+        };
+        let heights = tile_map("tile heights", TextureFormat::Rg32Float);
+        let normals = tile_map("tile normals", HDR);
+        let lut = |label, w, h| {
+            gpu.texture(label, [w, h, 1], HDR, store)
+                .create_view(&Default::default())
+        };
+        let luts = [
+            lut("transmittance", 256, 64),
+            lut("multiple scattering", 32, 32),
+            lut("irradiance", 64, 32),
+        ];
+        let sampler = |address, compare| {
+            gpu.device.create_sampler(&SamplerDescriptor {
+                address_mode_u: address,
+                address_mode_v: address,
+                address_mode_w: address,
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                mipmap_filter: MipmapFilterMode::Linear,
+                compare,
+                ..Default::default()
+            })
+        };
+        let linear = sampler(AddressMode::ClampToEdge, None);
+        let repeat = sampler(AddressMode::Repeat, None);
+        let compare = sampler(
+            AddressMode::ClampToEdge,
+            Some(CompareFunction::GreaterEqual),
+        );
+        build_luts(gpu, &luts, &linear);
+
+        let layouts = Layouts {
+            scene: gpu.layout(&[
+                Slot::Uniform,
+                Slot::Read,
+                Slot::DataArray,
+                Slot::FloatArray,
+                Slot::FloatArray,
+                Slot::FloatArray,
+                Slot::FloatArray,
+                Slot::Float,
+                Slot::Float,
+                Slot::Float,
+                Slot::Sampler,
+                Slot::Sampler,
+                Slot::Compare,
+            ]),
+            light: gpu.layout(&[Slot::DepthArray, Slot::Float, Slot::Float, Slot::Depth]),
+            expose: gpu.layout(&[Slot::Float, Slot::Write]),
+            taa: gpu.layout(&[Slot::Float, Slot::Float, Slot::Read]),
+            post: gpu.layout(&[Slot::Float, Slot::Read]),
+            cascade: gpu.layout(&[Slot::Uniform]),
+        };
+        let tile_groups = [
+            gpu.layout(&[
+                Slot::DataArray,
+                Slot::DataArray,
+                Slot::DataArray,
+                Slot::Read,
+            ]),
+            gpu.layout(&[
+                Slot::StoreArray(TextureFormat::Rg32Float),
+                Slot::Write,
+                Slot::StoreArray(HDR),
+                Slot::Write,
+            ]),
+            gpu.layout(&[Slot::Write]),
+        ];
+        let pipelines = Pipelines::new(gpu, &layouts, &tile_groups, output);
+
+        let frame = gpu.buffer(
+            "frame",
+            size_of::<FrameData>() as u64,
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        );
+        let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+        let tiles = gpu.buffer(
+            "tiles",
+            MAX_TILES * size_of::<crate::planet::Tile>() as u64,
+            storage,
+        );
+        let patches = gpu.buffer("patches", (BATCH * size_of::<Patch>()) as u64, storage);
+        let scratch = gpu.buffer(
+            "tile scratch",
+            BATCH as u64 * u64::from(TILE_SAMPLES * TILE_SAMPLES) * 16,
+            BufferUsages::STORAGE,
+        );
+        let bounds = gpu.buffer(
+            "tile bounds",
+            (BATCH * 8) as u64,
+            BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+        );
+        let exposure = gpu.buffer("exposure", 16, storage);
+        let probe_out = gpu.buffer(
+            "probe",
+            (PROBES * 16) as u64,
+            BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+        );
+        let mut grid = grid_indices(1);
+        let index_count = grid.len() as u32;
+        grid.extend(grid_indices(4));
+        let indices = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("grid"),
+            contents: bytemuck::cast_slice(&grid),
+            usage: BufferUsages::INDEX,
+        });
+        let view = BindingResource::TextureView;
+        let scene = gpu.bind(
+            &layouts.scene,
+            &[
+                frame.as_entire_binding(),
+                tiles.as_entire_binding(),
+                view(&heights),
+                view(&normals),
+                view(&maps[0]),
+                view(&maps[1]),
+                view(&maps[2]),
+                view(&luts[0]),
+                view(&luts[1]),
+                view(&luts[2]),
+                BindingResource::Sampler(&linear),
+                BindingResource::Sampler(&repeat),
+                BindingResource::Sampler(&compare),
+            ],
+        );
+        let shadows = gpu.texture(
+            "shadow map",
+            [SHADOW_SIZE, SHADOW_SIZE, CASCADES as u32],
+            DEPTH,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_map = shadows.create_view(&Default::default());
+        let cascades = (0..CASCADES as u32)
+            .map(|c| {
+                let layer = shadows.create_view(&TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: c,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                });
+                let index = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("cascade"),
+                    contents: bytemuck::bytes_of(&[c, 0, 0, 0]),
+                    usage: BufferUsages::UNIFORM,
+                });
+                (
+                    layer,
+                    gpu.bind(&layouts.cascade, &[index.as_entire_binding()]),
+                )
+            })
+            .collect();
+        let patch_group = gpu.bind(
+            &tile_groups[0],
+            &[
+                view(&maps[0]),
+                view(&maps[1]),
+                view(&maps[2]),
+                patches.as_entire_binding(),
+            ],
+        );
+        let tile_out = gpu.bind(
+            &tile_groups[1],
+            &[
+                view(&heights),
+                scratch.as_entire_binding(),
+                view(&normals),
+                bounds.as_entire_binding(),
+            ],
+        );
+        let probe_group = gpu.bind(&tile_groups[2], &[probe_out.as_entire_binding()]);
+        Self {
+            planet: Planet::new(bake, TILE_LAYERS),
+            stats: Stats::default(),
+            output,
+            layouts,
+            tile_groups,
+            pipelines,
+            frame,
+            tiles,
+            indices,
+            index_count,
+            coarse_count: grid.len() as u32 - index_count,
+            patches,
+            exposure,
+            bounds,
+            finished: mpsc::channel(),
+            in_flight: 0,
+            probed: mpsc::channel(),
+            probe_out,
+            scene,
+            shadow_map,
+            cascades,
+            patch_group,
+            tile_out,
+            probe_group,
+            targets: None,
+            previous: None,
+            count: 0,
+            timer: Timer::new(gpu),
+        }
+    }
+
+    pub fn reload_shaders(&mut self, gpu: &Gpu) {
+        self.pipelines = Pipelines::new(gpu, &self.layouts, &self.tile_groups, self.output);
+    }
+
+    fn resize(&mut self, gpu: &Gpu, size: [u32; 2], output: [u32; 2]) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.size == size && t.output == output)
+        {
+            return;
+        }
+        let make = |label, format, size: [u32; 2]| {
+            gpu.texture(
+                label,
+                [size[0], size[1], 1],
+                format,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default())
+        };
+        let albedo = make("albedo", ALBEDO, size);
+        let normal = make("normal", HDR, size);
+        let depth = make("depth", DEPTH, size);
+        let hdr = make("hdr", HDR, size);
+        let history = [
+            make("history a", HDR, output),
+            make("history b", HDR, output),
+        ];
+        let view = BindingResource::TextureView;
+        let exposure = || self.exposure.as_entire_binding();
+        self.targets = Some(Targets {
+            size,
+            output,
+            light: gpu.bind(
+                &self.layouts.light,
+                &[
+                    view(&self.shadow_map),
+                    view(&albedo),
+                    view(&normal),
+                    view(&depth),
+                ],
+            ),
+            expose: gpu.bind(&self.layouts.expose, &[view(&hdr), exposure()]),
+            taa: [1, 0].map(|old: usize| {
+                gpu.bind(
+                    &self.layouts.taa,
+                    &[view(&hdr), view(&history[old]), exposure()],
+                )
+            }),
+            post: [0, 1]
+                .map(|new: usize| gpu.bind(&self.layouts.post, &[view(&history[new]), exposure()])),
+            albedo,
+            normal,
+            depth,
+            hdr,
+            history,
+        });
+        self.previous = None;
+    }
+
+    fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Buffer {
+        let patches: Vec<_> = directions
+            .iter()
+            .map(|d| Patch::at(*d, self.planet.bake.size))
+            .collect();
+        gpu.queue
+            .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
+        let read = gpu.buffer(
+            "probe read",
+            (PROBES * 16) as u64,
+            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        );
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipelines.probe);
+            pass.set_bind_group(0, &self.patch_group, &[]);
+            pass.set_bind_group(1, &self.probe_group, &[]);
+            pass.dispatch_workgroups(patches.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&self.probe_out, 0, &read, 0, (PROBES * 16) as u64);
+        gpu.queue.submit([encoder.finish()]);
+        read
+    }
+
+    /// Exact ground heights in metres above sea level. Blocks on the GPU.
+    pub fn probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Vec<f64> {
+        read_buffer(gpu, &self.submit_probe(gpu, directions))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(directions.len())
+            .map(|v| f64::from(v[0]))
+            .collect()
+    }
+
+    /// Ask for the ground below `direction` and return the newest answer, a frame or two old.
+    pub fn ground(&self, gpu: &Gpu, direction: DVec3) -> Option<Ground> {
+        const REACH_M: f64 = 1.0;
+        let (east, north) = cube::tangent(direction);
+        let step = REACH_M / PLANET_RADIUS_M;
+        let read = self.submit_probe(
+            gpu,
+            &[
+                direction,
+                direction + east * step,
+                direction - east * step,
+                direction + north * step,
+                direction - north * step,
+            ],
+        );
+        let send = self.probed.0.clone();
+        let mapped = read.clone();
+        read.map_async(MapMode::Read, .., move |result| {
+            result.expect("map ground probe");
+            let view = mapped.get_mapped_range(..).expect("mapped range");
+            let v: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&view);
+            let h = |i: usize| f64::from(v[i][0]);
+            // The receiver only disappears when the renderer shuts down.
+            let _ = send.send(Ground {
+                at: direction,
+                height: h(0),
+                slope: (east * (h(1) - h(2)) + north * (h(3) - h(4))) / (2.0 * REACH_M),
+            });
+        });
+        self.probed.1.try_iter().last()
+    }
+    /// Generate up to `budget` missing tiles for a camera. Returns how many are outstanding.
+    pub fn stream(&mut self, gpu: &Gpu, camera: &Camera, clearance: f64, budget: usize) -> usize {
+        let _ = gpu.device.poll(PollType::Poll);
+        while let Ok(batch) = self.finished.1.try_recv() {
+            self.in_flight -= batch.len();
+            for (key, range) in batch {
+                self.planet.finish(key, range);
+            }
+        }
+        self.planet.select(camera.position, clearance);
+        let jobs = self.planet.generate(budget);
+        self.stats.generated = jobs.len();
+        self.in_flight += jobs.len();
+        for batch in jobs.chunks(BATCH) {
+            let (keys, patches): (Vec<_>, Vec<_>) = batch.iter().copied().unzip();
+            gpu.queue
+                .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let groups = TILE_SAMPLES.div_ceil(8);
+            let count = batch.len() as u32;
+            for (pipeline, size) in [
+                (&self.pipelines.heights, [groups, groups, count]),
+                (&self.pipelines.normals, [groups, groups, count]),
+                (&self.pipelines.reduce, [count, 1, 1]),
+            ] {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.patch_group, &[]);
+                pass.set_bind_group(1, &self.tile_out, &[]);
+                pass.dispatch_workgroups(size[0], size[1], size[2]);
+            }
+            let read = gpu.buffer(
+                "bounds read",
+                (BATCH * 8) as u64,
+                BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            );
+            encoder.copy_buffer_to_buffer(&self.bounds, 0, &read, 0, (BATCH * 8) as u64);
+            gpu.queue.submit([encoder.finish()]);
+            let send = self.finished.0.clone();
+            let mapped = read.clone();
+            read.map_async(MapMode::Read, .., move |result| {
+                result.expect("map tile bounds");
+                let view = mapped.get_mapped_range(..).expect("mapped range");
+                let ranges: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&view);
+                let ranges = ranges.iter().map(|r| r.map(f64::from));
+                // The receiver only disappears when the renderer shuts down.
+                let _ = send.send(keys.into_iter().zip(ranges).collect());
+            });
+        }
+        self.in_flight
+    }
+
+    /// Generate everything a still camera needs.
+    pub fn settle(&mut self, gpu: &Gpu, camera: &Camera, clearance: f64) {
+        while self.stream(gpu, camera, clearance, 64) > 0 {
+            gpu.device
+                .poll(PollType::wait_indefinitely())
+                .expect("wait for tiles");
+        }
+    }
+
+    /// Camera-relative light matrices, half extents in metres, and whether shadows apply.
+    fn fit_cascades(view: &View) -> ([Mat4; CASCADES], [f64; CASCADES], bool) {
+        let camera = &view.camera;
+        let first = (view.clearance * 1.3).clamp(35.0, 60_000.0);
+        let last = (first * 150.0).clamp(45_000.0, 300_000.0);
+        let sun = view.sun;
+        let right = sun.any_orthonormal_vector();
+        let up = sun.cross(right);
+        let mut extents = [0.0; CASCADES];
+        let clips = std::array::from_fn(|c| {
+            let extent = first * (last / first).powf(c as f64 / (CASCADES - 1) as f64);
+            extents[c] = extent;
+            let texel = 2.0 * extent / f64::from(SHADOW_SIZE);
+            // Look ahead, and move in whole texels of a planet-fixed grid so edges hold still.
+            let center = camera.position + camera.forward * extent * 0.7;
+            let snap = |axis: DVec3| {
+                let at = center.dot(axis);
+                (at / texel).round() * texel - camera.position.dot(axis)
+            };
+            let depth = extent + 15_000.0;
+            let row = |axis: DVec3, scale: f64, offset: f64| {
+                (axis * scale).as_vec3().extend((offset * scale) as f32)
+            };
+            let toward = (center - camera.position).dot(sun);
+            let z = row(sun, 0.5 / depth, -toward) + glam::Vec4::W * 0.5;
+            Mat4::from_cols(
+                row(right, 1.0 / extent, -snap(right)),
+                row(up, 1.0 / extent, -snap(up)),
+                z,
+                glam::Vec4::W,
+            )
+            .transpose()
+        });
+        (clips, extents, view.clearance < 300_000.0)
+    }
+
+    pub fn render(&mut self, gpu: &Gpu, target: &TextureView, output: [u32; 2], view: &View) {
+        let size = output.map(|s| ((s as f32 * view.scale).round() as u32).max(16));
+        self.resize(gpu, size, output);
+        let camera = &view.camera;
+        let aspect = output[0] as f32 / output[1] as f32;
+        let clip = camera.clip_from_view(aspect);
+        // Halton (2, 3), long enough to cover every output pixel when upscaling.
+        let jitter = [2, 3].map(|base| {
+            let (mut i, mut f, mut r) = (self.count % 32 + 1, 1.0, 0.0);
+            while i > 0 {
+                f /= base as f32;
+                r += f * (i % base) as f32;
+                i /= base;
+            }
+            r - 0.5
+        });
+        let offset = Vec3::new(
+            2.0 * jitter[0] / size[0] as f32,
+            -2.0 * jitter[1] / size[1] as f32,
+            0.0,
+        );
+        let fresh = self.previous.is_none() || view.cut;
+        let (old_clip, old_position) = self
+            .previous
+            .filter(|_| !view.cut)
+            .unwrap_or((clip, camera.position));
+        let shift = (camera.position - old_position).as_vec3();
+        let up = camera.position.normalize();
+        let (shadow_clip, extents, shadowed) = Self::fit_cascades(view);
+        let data = FrameData {
+            clip_from_view: Mat4::from_translation(offset) * clip,
+            view_from_clip: clip.inverse(),
+            previous_clip: old_clip * Mat4::from_translation(shift),
+            shadow_clip: if shadowed {
+                shadow_clip
+            } else {
+                [Mat4::ZERO; 4]
+            },
+            shadow_range: extents.map(|e| e as f32),
+            shadow_texel: extents.map(|e| (2.0 * e / f64::from(SHADOW_SIZE)) as f32),
+            up: up.as_vec3(),
+            altitude: camera.altitude() as f32,
+            sun: view.sun.as_vec3(),
+            time: view.time as f32,
+            size: size.map(|s| s as f32),
+            jitter,
+            origin: camera.position.rem_euclid(DVec3::splat(1024.0)).as_vec3(),
+            frame: self.count,
+            exposure: 1.0,
+            focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
+            delta: view.delta,
+            flags: u32::from(view.snap) | u32::from(fresh) << 1,
+            wind: cube::tangent(up).0.as_vec3(),
+            clearance: view.clearance as f32,
+            drift: [0.0; 4],
+        };
+        gpu.queue
+            .write_buffer(&self.frame, 0, bytemuck::bytes_of(&data));
+        self.previous = Some((clip, camera.position));
+        self.count += 1;
+
+        // Every leaf is uploaded; each pass draws the runs it can see.
+        let leaves = &self.planet.leaves[..self.planet.leaves.len().min(MAX_TILES as usize)];
+        let tiles: Vec<_> = leaves
+            .iter()
+            .map(|leaf| self.planet.tile(leaf, camera.position))
+            .collect();
+        gpu.queue
+            .write_buffer(&self.tiles, 0, bytemuck::cast_slice(&tiles));
+        let planes = frustum(clip);
+        let seen = runs(leaves, |center, radius| {
+            planes.iter().all(|p| p.dot(center.extend(1.0)) > -radius)
+        });
+        self.stats.leaves = leaves.len();
+        self.stats.drawn = seen.iter().map(|r| r.len()).sum();
+
+        let targets = self.targets.as_ref().expect("targets exist after resize");
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.timer.begin();
+        if shadowed && view.sun.dot(up) > -0.1 {
+            for (c, (layer, group)) in self.cascades.iter().enumerate() {
+                let casters = runs(leaves, |center, radius| {
+                    let p = shadow_clip[c] * center.extend(1.0);
+                    let r = 1.0 + radius / extents[c] as f32;
+                    p.x.abs() < r && p.y.abs() < r
+                });
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("shadow"),
+                    depth_stencil_attachment: Some(depth_attachment(layer)),
+                    timestamp_writes: self.timer.raster("shadow"),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipelines.shadow);
+                pass.set_bind_group(0, &self.scene, &[]);
+                pass.set_bind_group(1, group, &[]);
+                self.draw_tiles(&mut pass, &casters, c > 0);
+            }
+        }
+        {
+            let clear = Operations {
+                load: LoadOp::Clear(Color::TRANSPARENT),
+                store: StoreOp::Store,
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("ground"),
+                color_attachments: &[
+                    attachment(&targets.albedo, clear),
+                    attachment(&targets.normal, clear),
+                ],
+                depth_stencil_attachment: Some(depth_attachment(&targets.depth)),
+                timestamp_writes: self.timer.raster("ground"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipelines.ground);
+            pass.set_bind_group(0, &self.scene, &[]);
+            self.draw_tiles(&mut pass, &seen, false);
+        }
+        self.screen(
+            &mut encoder,
+            "light",
+            &self.pipelines.light,
+            &targets.light,
+            &targets.hdr,
+        );
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("expose"),
+                timestamp_writes: self.timer.compute("expose"),
+            });
+            pass.set_pipeline(&self.pipelines.expose);
+            pass.set_bind_group(0, &self.scene, &[]);
+            pass.set_bind_group(1, &targets.expose, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        let new = self.count as usize % 2;
+        self.screen(
+            &mut encoder,
+            "taa",
+            &self.pipelines.taa,
+            &targets.taa[new],
+            &targets.history[new],
+        );
+        self.screen(
+            &mut encoder,
+            "post",
+            &self.pipelines.post,
+            &targets.post[new],
+            target,
+        );
+        self.timer.resolve(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn draw_tiles(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>], coarse: bool) {
+        let indices = if coarse {
+            self.index_count..self.index_count + self.coarse_count
+        } else {
+            0..self.index_count
+        };
+        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
+        for run in runs {
+            pass.draw_indexed(indices.clone(), 0, run.clone());
+        }
+    }
+
+    fn screen(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &'static str,
+        pipeline: &RenderPipeline,
+        group: &BindGroup,
+        target: &TextureView,
+    ) {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[attachment(
+                target,
+                Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            )],
+            timestamp_writes: self.timer.raster(label),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.scene, &[]);
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// GPU milliseconds per pass of the last frame. Blocks; for benchmarks only.
+    pub fn read_timings(&mut self, gpu: &Gpu) {
+        self.stats.passes = self.timer.read(gpu);
+    }
+}
+
+fn attachment(view: &TextureView, ops: Operations<Color>) -> Option<RenderPassColorAttachment<'_>> {
+    Some(RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops,
+    })
+}
+
+impl Pipelines {
+    fn new(
+        gpu: &Gpu,
+        layouts: &Layouts,
+        tiles: &[BindGroupLayout; 3],
+        output: TextureFormat,
+    ) -> Self {
+        let tile = gpu.module("tile");
+        let generate = [&tiles[0], &tiles[1]];
+        let screen = |name: &str, layout: &BindGroupLayout, format| {
+            gpu.raster(
+                &gpu.module(name),
+                &[&layouts.scene, layout],
+                Raster {
+                    targets: &[format],
+                    ..Default::default()
+                },
+            )
+        };
+        Self {
+            heights: gpu.compute(&tile, "heights", &generate),
+            normals: gpu.compute(&tile, "normals", &generate),
+            reduce: gpu.compute(&tile, "reduce", &generate),
+            probe: gpu.compute(&gpu.module("probe"), "probe", &[&tiles[0], &tiles[2]]),
+            ground: gpu.raster(
+                &gpu.module("ground"),
+                &[&layouts.scene],
+                Raster {
+                    targets: &[ALBEDO, HDR],
+                    depth: Some(CompareFunction::Greater),
+                    cull: Some(Face::Back),
+                    ..Default::default()
+                },
+            ),
+            shadow: gpu.raster(
+                &gpu.module("shadow"),
+                &[&layouts.scene, &layouts.cascade],
+                Raster {
+                    fragment: None,
+                    depth: Some(CompareFunction::Greater),
+                    ..Default::default()
+                },
+            ),
+            light: screen("light", &layouts.light, HDR),
+            taa: screen("taa", &layouts.taa, HDR),
+            expose: gpu.compute(
+                &gpu.module("expose"),
+                "measure",
+                &[&layouts.scene, &layouts.expose],
+            ),
+            post: screen("post", &layouts.post, output),
+        }
+    }
+}
+
+fn build_luts(gpu: &Gpu, luts: &[TextureView; 3], linear: &Sampler) {
+    let module = gpu.module("luts");
+    let view = BindingResource::TextureView;
+    // One output at a time, so no pass reads a texture it also writes.
+    let spare = |w, h| {
+        gpu.texture(
+            "spare",
+            [w, h, 1],
+            HDR,
+            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default())
+    };
+    let tiny = spare(4, 4);
+    let spares = [spare(256, 64), spare(32, 32), spare(64, 32)];
+    let write = gpu.layout(&[Slot::Store(HDR); 3]);
+    let read = gpu.layout(&[Slot::Float, Slot::Float, Slot::Sampler]);
+    for (i, (entry, size)) in [
+        ("build_transmittance", [256_u32, 64]),
+        ("build_multi", [32, 32]),
+        ("build_irradiance", [64, 32]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = |k| view(if k == i { &luts[k] } else { &spares[k] });
+        let input = |k: usize| view(if k < i { &luts[k] } else { &spares[2] });
+        let outputs = if i == 2 {
+            gpu.bind(
+                &write,
+                &[view(&spares[0]), view(&spares[1]), view(&luts[2])],
+            )
+        } else {
+            gpu.bind(&write, &[out(0), out(1), view(&tiny)])
+        };
+        let inputs = gpu.bind(
+            &read,
+            &[input(0), input(1), BindingResource::Sampler(linear)],
+        );
+        let pipeline = gpu.compute(&module, entry, &[&write, &read]);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &outputs, &[]);
+            pass.set_bind_group(1, &inputs, &[]);
+            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+}
+
+pub fn read_buffer(gpu: &Gpu, buffer: &Buffer) -> Vec<f32> {
+    buffer.map_async(MapMode::Read, .., |result| result.expect("map readback"));
+    gpu.device
+        .poll(PollType::wait_indefinitely())
+        .expect("wait for the GPU");
+    let data = bytemuck::pod_collect_to_vec(&buffer.get_mapped_range(..).expect("mapped range"));
+    buffer.unmap();
+    data
+}
+
+/// GPU timestamps around each pass.
+struct Timer {
+    set: QuerySet,
+    resolve: Buffer,
+    read: Buffer,
+    names: std::cell::RefCell<Vec<&'static str>>,
+}
+
+const MAX_PASSES: u32 = 32;
+
+impl Timer {
+    fn new(gpu: &Gpu) -> Self {
+        let size = u64::from(MAX_PASSES) * 16;
+        Self {
+            set: gpu.device.create_query_set(&QuerySetDescriptor {
+                label: Some("passes"),
+                ty: QueryType::Timestamp,
+                count: MAX_PASSES * 2,
+            }),
+            resolve: gpu.buffer(
+                "timestamps",
+                size,
+                BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
+            ),
+            read: gpu.buffer(
+                "timestamp read",
+                size,
+                BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            ),
+            names: Default::default(),
+        }
+    }
+
+    fn begin(&self) {
+        self.names.borrow_mut().clear();
+    }
+
+    fn next(&self, name: &'static str) -> u32 {
+        let mut names = self.names.borrow_mut();
+        names.push(name);
+        names.len() as u32 * 2 - 2
+    }
+
+    fn raster(&self, name: &'static str) -> Option<RenderPassTimestampWrites<'_>> {
+        let i = self.next(name);
+        Some(RenderPassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(i),
+            end_of_pass_write_index: Some(i + 1),
+        })
+    }
+
+    fn compute(&self, name: &'static str) -> Option<ComputePassTimestampWrites<'_>> {
+        let i = self.next(name);
+        Some(ComputePassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(i),
+            end_of_pass_write_index: Some(i + 1),
+        })
+    }
+
+    fn resolve(&self, encoder: &mut CommandEncoder) {
+        let count = self.names.borrow().len() as u32 * 2;
+        encoder.resolve_query_set(&self.set, 0..count, &self.resolve, 0);
+    }
+
+    fn read(&self, gpu: &Gpu) -> Vec<(&'static str, f32)> {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, u64::from(MAX_PASSES) * 16);
+        gpu.queue.submit([encoder.finish()]);
+        let raw = read_buffer(gpu, &self.read);
+        let ticks: &[u64] = bytemuck::cast_slice(&raw);
+        let period = gpu.queue.get_timestamp_period() / 1e6;
+        let mut passes: Vec<(&'static str, f32)> = Vec::new();
+        for (i, name) in self.names.borrow().iter().enumerate() {
+            let span = ticks[i * 2 + 1].saturating_sub(ticks[i * 2]) as f32 * period;
+            match passes.last_mut() {
+                Some(last) if last.0 == *name => last.1 += span,
+                _ => passes.push((name, span)),
+            }
+        }
+        passes
+    }
+}
+
+/// Consecutive leaves that pass a bounding-sphere test.
+fn runs(leaves: &[Leaf], visible: impl Fn(Vec3, f32) -> bool) -> Vec<std::ops::Range<u32>> {
+    let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+    for (i, leaf) in leaves.iter().enumerate() {
+        if visible(leaf.center.as_vec3(), leaf.radius as f32) {
+            let i = i as u32;
+            match runs.last_mut() {
+                Some(run) if run.end == i => run.end += 1,
+                _ => runs.push(i..i + 1),
+            }
+        }
+    }
+    runs
+}
+
+fn depth_attachment(view: &TextureView) -> RenderPassDepthStencilAttachment<'_> {
+    RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(Operations {
+            load: LoadOp::Clear(0.0),
+            store: StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
+}

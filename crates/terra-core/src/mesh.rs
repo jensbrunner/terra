@@ -17,7 +17,7 @@
 //! are the single interpolation rule shared by climate, terrain and landscape
 //! sampling, so changing either silently changes worlds.
 //!
-//! Handbook: `docs/03-simulation-core.md` §2.
+//! Handbook: `docs/simulation.md` §2.
 
 use std::collections::HashMap;
 use std::f64::consts::PI;

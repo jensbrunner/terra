@@ -27,7 +27,7 @@
 //! ties are broken by plate ID; the plate/column layout and the `Random` draw
 //! order are legacy parity contracts.
 //!
-//! Handbook: `docs/03-simulation-core.md` §4.
+//! Handbook: `docs/simulation.md` §4.
 
 mod crust;
 mod processes;

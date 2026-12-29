@@ -17,7 +17,7 @@
 //! treat its time, revision and sea datum as one generation and never relabel
 //! old geometry with a newer time.
 //!
-//! Handbook: `docs/03-simulation-core.md` §7 and `docs/07-data-formats.md`.
+//! Handbook: `docs/simulation.md` §7.
 
 use std::{io, path::Path, sync::Arc};
 

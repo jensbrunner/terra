@@ -10,7 +10,7 @@
 //! on calendar overflow or when the year count would not fit `u64`. The
 //! simulation never advances time backwards.
 //!
-//! Handbook: `docs/03-simulation-core.md` §1 and `docs/07-data-formats.md` §6.
+//! Handbook: `docs/simulation.md` §1.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

@@ -1,0 +1,112 @@
+//! Terra: simulate a planet, then explore it from orbit to the ground.
+
+mod app;
+mod bake;
+mod camera;
+mod cube;
+mod gpu;
+mod image;
+mod noise;
+mod pilot;
+mod planet;
+mod render;
+#[cfg(test)]
+mod shader_check;
+mod shots;
+mod world;
+
+use std::path::PathBuf;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
+    if args.first().is_some_and(|a| a == "sheet") {
+        let paths: Vec<&std::path::Path> = args[1..]
+            .iter()
+            .take_while(|a| !a.starts_with("--"))
+            .map(std::path::Path::new)
+            .collect();
+        let crop: Vec<u32> = value("--crop")
+            .map_or("0,0,0,0", String::as_str)
+            .split(',')
+            .map(|n| n.parse().expect("--crop expects x,y,w,h"))
+            .collect();
+        let number = |name, default| value(name).map_or(default, |v| v.parse().expect("number"));
+        let out = PathBuf::from(value("--out").map_or("build/look/sheet.png", String::as_str));
+        image::sheet(
+            &paths,
+            [crop[0], crop[1], crop[2], crop[3]],
+            number("--zoom", 1),
+            number("--columns", 2) as usize,
+            &out,
+        )
+        .expect("write sheet");
+        return;
+    }
+    let mut id = world::WorldId::default();
+    if let Some(seed) = value("--seed") {
+        id.seed = seed.parse().expect("--seed expects an integer");
+    }
+    if let Some(age) = value("--age") {
+        id.age_myr = age.parse().expect("--age expects millions of years");
+    }
+    if let Some(size) = value("--bake") {
+        id.size = size.parse().expect("--bake expects texels per face");
+    }
+    let bake = world::load(id, args.iter().any(|a| a == "--rebake")).expect("load world");
+    if args.first().is_some_and(|a| a == "map") {
+        let numbers: Vec<f64> = value("--window")
+            .map_or("0,0,360", String::as_str)
+            .split(',')
+            .map(|n| n.parse().expect("--window expects lon,lat,span"))
+            .collect();
+        let out = PathBuf::from(value("--out").map_or("build/look/map.png", String::as_str));
+        image::debug_map(
+            &bake,
+            &out,
+            glam::DVec2::new(numbers[0], numbers[1]),
+            numbers[2],
+            2000,
+        )
+        .expect("write map");
+        return;
+    }
+    let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
+    let command = args.first().map_or("", String::as_str);
+    if !matches!(command, "shots" | "flight") {
+        app::run(
+            bake,
+            app::Options {
+                title: format!("Terra · seed {} · {} Myr", id.seed, id.age_myr),
+                frames: value("--frames").map(|n| n.parse().expect("--frames expects a count")),
+                scale,
+            },
+        );
+        return;
+    }
+    let size = value("--size").map_or([1920, 1080], |s| {
+        let (w, h) = s.split_once('x').expect("--size expects WIDTHxHEIGHT");
+        [w.parse().expect("width"), h.parse().expect("height")]
+    });
+    let out = PathBuf::from(value("--out").map_or("build/look/now", String::as_str));
+    let gpu = gpu::Gpu::new(&gpu::instance(), None);
+    println!("{}", gpu.adapter.get_info().name);
+    let mut renderer = render::Renderer::new(&gpu, bake, wgpu::TextureFormat::Rgba8UnormSrgb);
+    if command == "flight" {
+        shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0));
+    } else {
+        let filter: Vec<&str> = value("--only").map_or(Vec::new(), |v| v.split(',').collect());
+        shots::run(
+            &gpu,
+            &mut renderer,
+            &out,
+            size,
+            &filter,
+            scale.unwrap_or(1.0),
+        );
+    }
+}

@@ -16,14 +16,14 @@
 //! - [`tectonics`] — plate material, motion, boundaries and sea level.
 //!
 //! `checkpoint`, `climate` and `random` are private implementation modules; their
-//! contracts are documented locally and in `docs/03-simulation-core.md`.
+//! contracts are documented locally and in `docs/simulation.md`.
 //!
 //! # Units and conventions
 //!
 //! Distances are metres, times are milliseconds on a fixed 365-day year, and
 //! elevations in [`simulation::WorldSnapshot`] are relative to that snapshot's
 //! sea datum. Geographic directions are unit `DVec3` values in a planet-fixed
-//! right-handed frame with north on +Z. See `docs/07-data-formats.md` for the
+//! right-handed frame with north on +Z. See `docs/simulation.md` for the
 //! full unit table.
 //!
 //! # Invariants
@@ -36,7 +36,7 @@
 //! - Checkpoint version 1 has no migrations; changing field order or types breaks
 //!   existing saves.
 //!
-//! Deep architecture: `docs/03-simulation-core.md`.
+//! Deep architecture: `docs/simulation.md`.
 
 mod checkpoint;
 mod climate;

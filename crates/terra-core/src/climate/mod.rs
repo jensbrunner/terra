@@ -25,7 +25,7 @@
 //!
 //! [`ClimateCell`] values are annual means (temperature, precipitation, runoff)
 //! or instantaneous/representative values (weather, stores, ice, cover). The
-//! landscape and UI consume this snapshot; see `docs/03-simulation-core.md` §6.
+//! landscape and UI consume this snapshot; see `docs/simulation.md` §6.
 //!
 //! Determinism: the only procedural input is the seeded synoptic anomaly field
 //! built from `value_noise`; weather ordering and solver iteration are fixed.

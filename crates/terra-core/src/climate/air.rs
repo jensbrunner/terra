@@ -13,7 +13,7 @@
 //! rotation; rain falls in a `0.38`-interval window. Units are °C, mm per
 //! season or interval, m/s and hPa.
 //!
-//! Handbook: `docs/03-simulation-core.md` §6.
+//! Handbook: `docs/simulation.md` §6.
 
 use std::f64::consts::TAU;
 

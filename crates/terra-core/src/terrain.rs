@@ -13,7 +13,7 @@
 //! `Random` in a fixed order. Inserting or removing a draw changes every
 //! generated world and the legacy fixture comparisons.
 //!
-//! Handbook: `docs/03-simulation-core.md` §3.
+//! Handbook: `docs/simulation.md` §3.
 
 use std::f64::consts::{PI, TAU};
 

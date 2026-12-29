@@ -12,7 +12,7 @@
 //! Loading enforces the 512 MiB size limit, magic/version, absence of trailing
 //! bytes and full validation before constructing a [`Simulation`].
 //!
-//! Handbook: `docs/07-data-formats.md` §1.
+//! Handbook: `docs/simulation.md` §1.
 
 use std::{
     fs::{self, File, OpenOptions},

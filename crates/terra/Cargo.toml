@@ -1,0 +1,19 @@
+[package]
+name = "terra"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+terra-core.workspace = true
+glam = { workspace = true, features = ["bytemuck"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "dx12", "metal", "wgsl", "parking_lot"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+png = "0.18"
+rayon = "1.10"
+pollster = "0.4"
+winit = "0.30.13"
+half = { version = "2.7", features = ["bytemuck"] }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }

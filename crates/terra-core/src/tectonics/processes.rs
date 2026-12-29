@@ -9,7 +9,7 @@
 //! runoff, m³ for volumes. Random draws use the seeded legacy generator; their
 //! order is part of the world-determinism contract.
 //!
-//! Handbook: `docs/03-simulation-core.md` §4.
+//! Handbook: `docs/simulation.md` §4.
 
 use glam::DVec3;
 
