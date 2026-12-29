@@ -33,5 +33,4 @@ you are high up: flying down slows time to real time, and speeding it up lifts y
 
 Another planet: press Tab, or `cargo run --release -- --seed 60821`.
 
-[ROADMAP.md](ROADMAP.md) says where this is going, [docs/design.md](docs/design.md)
-how it works, [AGENTS.md](AGENTS.md) how it is developed.
+[docs/design.md](docs/design.md) says how it works, [AGENTS.md](AGENTS.md) how it is developed.

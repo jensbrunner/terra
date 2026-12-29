@@ -5,7 +5,6 @@ walk on it, to continents drifting. It has no history and no script, and must ne
 or stop being interesting.
 What it looks and feels like to explore wins over scientific fidelity.
 
-- [ROADMAP.md](ROADMAP.md): visual direction, what is next, what is weak, milestone log.
 - [docs/design.md](docs/design.md): how it works and why it is built this way.
 - [docs/simulation.md](docs/simulation.md): how the planet lives, and how to judge it.
 
@@ -30,7 +29,7 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release --bin look -- flight --size 3840x2160 --scale 0.667           # motion and frame times
    ```
 
-4. Compare with the previous version. Keep, fix or revert. Commit. Update ROADMAP.md.
+4. Compare with the previous version. Keep, fix or revert. Commit.
 
 After two failed attempts at the same thing, change the approach.
 
