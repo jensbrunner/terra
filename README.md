@@ -1,6 +1,6 @@
 # Terra
 
-Terra is a desktop simulation for exploring a generated, evolving planet from orbit, by aircraft, and on foot. Seeded worlds model plate tectonics, climate, and drainage. The desktop atlas shows those fields alongside terrain and surface materials that respond to land cover, soil moisture, snow, and ice. At low altitude and on foot, suitable ground supports seeded stands of trees and meadow plants.
+Terra is a desktop simulation for exploring a generated, evolving planet. Fly down from orbit, land, and walk the same terrain. Seeded worlds model plate tectonics, climate, and drainage. The desktop atlas shows those fields alongside terrain and surface materials that respond to land cover, soil moisture, snow, and ice. At low altitude and on foot, suitable ground supports seeded stands of trees and meadow plants.
 
 ## Run the desktop app
 
@@ -12,34 +12,36 @@ cargo run --locked --release -p terra-app
 
 The desktop app has been verified on macOS with Metal. If the launch reports that it cannot find a GPU inside a sandbox, run it from a native macOS terminal.
 
-Terra starts paused. In the atlas, choose **Orbit**, **Aircraft**, or **Ground**. Use **Time speed** to advance the simulation and **Map layer** to inspect fields such as elevation, rainfall, runoff, or seasonal snow. **World settings** generates a new seeded planet, and **Checkpoint** saves or opens a world.
+Terra opens maximized and starts paused above the planet. Press F11 for fullscreen. Fly and land with the same controls at every altitude. Use **Time speed** to advance the simulation and **Map layer** to inspect fields such as elevation, rainfall, runoff, or seasonal snow. **World settings** generates a new seeded planet, and **Checkpoint** saves or opens a world.
 
 The atlas shows **Visible terrain** when the displayed terrain and simulation are in different years or worlds.
 
 | Action | Control |
 | --- | --- |
-| Move | WASD |
-| Look around | Mouse in Aircraft, right-drag in Orbit or Ground |
-| Pan the globe | Left-drag in Orbit |
-| Zoom | Scroll in Orbit or Aircraft |
-| Return from Aircraft to Orbit | Esc |
-| Inspect a surface | Shift-click |
+| Fly or walk | WASD |
+| Look | Right-click to capture the mouse, then move it |
+| Rise or descend | E / Q |
+| Adjust travel speed | Scroll |
+| Boost or make precise movements | Hold Shift / Control |
+| Look straight at the planet | Home |
+| Release the mouse | Esc or right-click |
+| Inspect a surface | F with the mouse captured, Shift-click with it free |
 | Pause or resume | Space |
 | Toggle the atlas | Tab |
 | Toggle fullscreen | F11 |
 | Capture a screenshot | F12 |
 
-Shift-click to inspect the displayed surface. A wet hit shows water type, level, depth, and available basin or reach IDs. Levels are relative to the current sea datum. Grounded ice contributes to terrain height. Seasonal snow and floating sea ice affect surface appearance.
+Hold Q to approach the surface. Terra waits above the terrain while the local landing area refines, then lets you descend to walking height. E lifts you off again. Inspecting a surface reports the displayed terrain. A wet hit shows water type, level, depth, and available basin or reach IDs. Levels are relative to the current sea datum. Grounded ice contributes to terrain height. Seasonal snow and floating sea ice affect surface appearance.
 
 Enable **Day/night lighting** in the atlas to follow the simulated sun. It starts off. The **Clouds** checkbox controls the weather layer in Natural views from orbit and higher aircraft altitudes. Clouds are suspended at Max. Use `--no-clouds` to start without them. Choose **Paused** for close ground inspection. **Max** prioritizes simulation throughput and uses aggregate canopy colour. Trees and ground refinement return when you pause.
 
-Choose **Scenic views → Highest relief** for a low aircraft approach to the world's highest land cell. To fly the default world's mountain fixture directly, run:
+Choose **Scenic views → Highest relief** for a low approach to the world's highest land cell. To fly the default world's mountain fixture directly, run:
 
 ```sh
 cargo run --locked --release -p terra-app -- --start-at mountains
 ```
 
-Open the north-bank clearing in the shared valley and explore it on foot with WASD. Trunks block movement once the nearby plants load. You can also Shift-click a dry landing spot in the normal view, then choose **Ground**.
+Open the north-bank clearing in the shared valley and explore it on foot with WASD. Trunks block movement once the nearby plants load. To visit another location, inspect it and choose **Scenic views → Approach inspected site**, then descend.
 
 ```sh
 cargo run --locked --release -p terra-app -- --start-at forest-ground

@@ -154,7 +154,13 @@ impl Regions {
     }
 
     fn touch(&mut self, key: TileKey) -> Option<Arc<Region>> {
-        if let Some(index) = self.cached.iter().position(|(id, _)| *id == key) {
+        // Adjacent samples usually hit the most recently used domain.
+        if let Some((id, region)) = self.cached.back()
+            && *id == key
+        {
+            return Some(Arc::clone(region));
+        }
+        if let Some(index) = self.cached.iter().rposition(|(id, _)| *id == key) {
             let entry = self.cached.remove(index).unwrap();
             let region = Arc::clone(&entry.1);
             self.cached.push_back(entry);
@@ -346,7 +352,7 @@ pub struct RegionalSample {
 /// used as a local routing grade, `area` the contributing area and `sediment`
 /// the deposited thickness. [`Region::at`] interpolates them bilinearly.
 pub struct Region {
-    key: TileKey,
+    pub(super) key: TileKey,
     seed: u32,
     reaches: Vec<Reach>,
     residual: Vec<f32>,
@@ -525,6 +531,12 @@ impl Region {
     /// sediment thickness. It is the canonical value the mesh and the water
     /// query consume, not a display approximation.
     pub fn at(&self, p: DVec3, site: MacroSample) -> RegionalSample {
+        self.at_spacing(p, site, 0.0)
+    }
+
+    /// Filter only the analytic ground-scale landforms for a draw grid. The
+    /// routed surface and the regional erosion solution are shared at every tier.
+    pub(super) fn at_spacing(&self, p: DVec3, site: MacroSample, spacing_m: f64) -> RegionalSample {
         let (u, v) = coordinates(self.key, p);
         let intervals = SCALES[SCALES.len() - 1];
         let interpolate = |values: &[f32]| bilinear(intervals, u, v, |i| f64::from(values[i]));
@@ -533,14 +545,25 @@ impl Region {
         // the macro valley; both sides of a domain edge therefore evaluate it identically.
         let shared_bed = corridor_bed + protection * seed_relief(p, site, self.seed, intervals);
         let edge = edge_weight(u, v);
-        let raw_bed = shared_bed + interpolate(&self.residual) * protection;
+        let graded_bed = shared_bed + interpolate(&self.residual) * protection;
+        let coast = feather(graded_bed / 20.0);
+        let ground = if coast > 0.0 && protection > 0.0 {
+            ground_relief(p, site, self.seed, spacing_m) * coast * protection
+        } else {
+            0.0
+        };
+        let raw_bed = graded_bed + ground;
         let marine_incision = channel.map_or(0.0, |c| c.marine_incision_m);
         // At a low ocean mouth the notch may take the land bed below the datum without
         // flipping the shoreline sign; elsewhere `preserve_coast` keeps the parent sign.
         let bed_m = if marine_incision > 0.0 && site.bed_m >= 0.0 {
             raw_bed.max(-marine_incision)
         } else {
-            preserve_coast(raw_bed, site.bed_m)
+            let bed = preserve_coast(raw_bed, site.bed_m);
+            let outside_bank = channel.map_or(1.0, |reach| {
+                feather(-reach.bank_distance_m / (0.65 * reach.half_width_m))
+            });
+            bed + outside_bank * shore_berms(p, site, bed, self.seed, spacing_m)
         };
         // Outside a named channel the local routing grade is the flood surface: bed plus
         // the filled depth. Both it and the residual fade out at the domain edge.
@@ -654,6 +677,66 @@ fn seed_relief(p: DVec3, site: MacroSample, seed: u32, intervals: usize) -> f64 
         detail += weight * alpine * (740.0 * headwall - 220.0);
     }
     detail * coast
+}
+
+/// Ground-scale relief between the regional grid and the surface material.
+fn ground_relief(p: DVec3, site: MacroSample, seed: u32, spacing_m: f64) -> f64 {
+    // Suppress detail well before the Nyquist limit. Both sides of a stitched
+    // edge receive the same nominal spacing and sample the same point.
+    let resolved = |wavelength| 1.0 - feather((spacing_m / wavelength - 0.21) / 0.20);
+    let broad = resolved(310.0);
+    if broad == 0.0 {
+        return 0.0;
+    }
+
+    let metres = p * PLANET_RADIUS_M;
+    let noise =
+        |q: DVec3, wavelength: f64, salt| value_noise(q / wavelength, seed.wrapping_add(salt));
+    let c = site.conditioning;
+    let style = 0.70 + 0.37 * c.ruggedness + 0.24 * (1.0 - c.foreland);
+    let rises = broad * 12.0 * noise(metres, 310.0, 1949);
+    let slopes = resolved(114.0);
+    if slopes == 0.0 {
+        return style * rises;
+    }
+
+    // Bend small hollows and ledges around the broader rises. Their signal is
+    // planet-fixed and does not stop at domain or cube-face boundaries.
+    let warp = DVec3::new(
+        noise(metres, 164.0, 951),
+        noise(metres, 155.0, 823),
+        noise(metres, 173.0, 9511),
+    );
+    let landform = |wavelength: f64, salt, height: f64| {
+        let weight = resolved(wavelength);
+        if weight == 0.0 {
+            return 0.0;
+        }
+        height * weight * noise(metres + 27.0 * warp, wavelength, salt)
+    };
+    let n = noise(metres + 30.0 * warp, 114.0, 2789);
+    let hollow = 1.0 - (n * n + 0.018).sqrt();
+    let shelves = slopes * (6.0 * n - 4.5 * (hollow.powi(5) - 0.28));
+    style
+        * (rises
+            + shelves
+            + landform(32.0, 1137, 4.55)
+            + landform(11.5, 3379, 1.18)
+            + landform(5.0, 311, 0.34))
+}
+
+/// Low berms on dry coastal flats. The sign-preserving floor can otherwise
+/// leave broad tidal benches with exactly one centimetre of elevation.
+fn shore_berms(p: DVec3, site: MacroSample, bed: f64, seed: u32, spacing_m: f64) -> f64 {
+    let near_shore = feather(site.bed_m / 0.065) * (1.0 - feather(bed / 5.0));
+    let coverage = near_shore * (1.0 - feather((spacing_m - 1.6) / 3.7));
+    if coverage <= 0.0 {
+        return 0.0;
+    }
+    let q = p * PLANET_RADIUS_M;
+    let bar = 0.5 + 0.5 * value_noise(q / 17.0, seed.wrapping_add(14173));
+    let ridge = 0.5 + 0.5 * value_noise(q / 6.7, seed.wrapping_add(3519));
+    coverage * (0.64 * bar.powi(3) + 0.24 * ridge.powi(3))
 }
 
 /// Approximate great-circle distance in metres from `p` to the chord `a..b`.

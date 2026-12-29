@@ -15,7 +15,7 @@
 //!
 //! - `fixture.toml` — resolved fixture, route, viewport, sun and the raw argv;
 //! - `events.log` — timestamped terrain diagnostic changes, lighting summary,
-//!   plant diagnostic, slow motion frames and route coverage;
+//!   plant diagnostic, slow motion frames, pilot samples and route coverage;
 //! - `<stage>.png` — stills requested through `photo.rs` (`refining`, `settled`,
 //!   `rebased`, `max`, `paused-after-max`, `seasonal`, `appearance`,
 //!   `water-update`, `moving-*`, `final`);
@@ -31,7 +31,7 @@
 //! [`drive`] runs one stage per settled frame. `Refining` captures as soon as the
 //! fixture pose is adopted and at least one terrain tile exists; every later stage
 //! waits for `!terrain.busy() && !plants.busy()` plus a 0.45 s quiet period (and a
-//! ready ground stand-in in Ground mode). Each stage gets a 90 s watchdog measured
+//! ready ground stand-in for walking fixtures). Each stage gets a 180 s watchdog measured
 //! from the previous transition; a timeout or a missing screenshot exits with an
 //! error. A screenshot in flight blocks the stage machine but not the frame, so
 //! readback latency cannot be mistaken for a hung stage.
@@ -60,14 +60,23 @@ use terra_core::PLANET_RADIUS_M;
 use terra_landscape::{Landscape, Overlay, Revisions, TileKey, sample_environment};
 
 use crate::{
-    Atlas, CameraRig, Mode, SUN_DIRECTION, SunPosition,
+    Atlas, CameraRig, SUN_DIRECTION, SunPosition,
+    camera::PilotInput,
     invocation::Args,
     photo::{Photo, PhotoTarget},
     replay::{OPAQUE_CPU, OPAQUE_GPU, RenderSamples, report},
     terrain_render::TerrainView,
-    vegetation::{PlantAssets, Vegetation},
+    vegetation::{PlantAssets, Vegetation, ground_cover::GroundCover},
     worker::{Command, Speed, Worker},
 };
+
+/// Legacy fixture labels preserved in the capture manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Orbit,
+    Flight,
+    Ground,
+}
 
 /// Camera pose a fixture restores before its first stage.
 ///
@@ -81,6 +90,38 @@ pub struct Pose {
     pub clearance: f64,
     pub heading: f64,
     pub tilt: f64,
+}
+
+impl Pose {
+    pub fn globe(direction: DVec3) -> Self {
+        Self {
+            direction,
+            mode: Mode::Orbit,
+            clearance: 12_000_000.0,
+            heading: 0.0,
+            tilt: 0.0,
+        }
+    }
+
+    pub fn approach(direction: DVec3) -> Self {
+        Self {
+            direction,
+            mode: Mode::Flight,
+            clearance: 10_000.0,
+            heading: 0.12,
+            tilt: 1.17,
+        }
+    }
+
+    pub fn walk(direction: DVec3) -> Self {
+        Self {
+            direction,
+            mode: Mode::Ground,
+            clearance: 1.68,
+            heading: std::f64::consts::FRAC_PI_2,
+            tilt: 1.49,
+        }
+    }
 }
 
 /// A resolved lab fixture: default pose, world identity and optional route.
@@ -132,6 +173,15 @@ impl Fixture {
             end_heading: None,
         };
         match name {
+            "world-descent" => {
+                f.name = "world-descent";
+                f.pose = Pose::globe(DVec3::new(
+                    0.894628755863375,
+                    0.116582515650361,
+                    0.4313327094331977,
+                ));
+                f.pose.heading = std::f64::consts::FRAC_PI_2;
+            }
             "flight" => {}
             "mountains" => {
                 f.name = "mountains";
@@ -216,14 +266,28 @@ impl Fixture {
                     f.return_trip = true;
                 }
             }
-            "glacier" | "snowline" | "horizon-pan" => {
+            "glacier" | "glacier-ground" | "snowline" | "horizon-pan" => {
                 f.name = "glacier";
                 f.seed = 60821;
                 f.year = 45_000_000;
                 f.pose.direction =
                     DVec3::new(-0.3858801302156848, 0.38527345863583334, 0.8382487024597823);
                 f.sun = DVec3::new(0.6056595416153279, 0.620650111580754, 0.49796582075992785);
-                if name == "horizon-pan" {
+                if name == "glacier-ground" {
+                    f.name = "glacier-ground";
+                    f.pose = Pose {
+                        direction: DVec3::new(
+                            -0.38546401146231,
+                            0.38444471058570,
+                            0.83882045776797,
+                        )
+                        .normalize(),
+                        mode: Mode::Ground,
+                        clearance: 1.68,
+                        heading: 0.41,
+                        tilt: 1.33,
+                    };
+                } else if name == "horizon-pan" {
                     f.name = "horizon-pan";
                     f.pose.tilt = 1.43;
                     f.pose.heading = -0.4;
@@ -262,7 +326,7 @@ impl Fixture {
 
 /// One state of the lab's deterministic stage machine.
 ///
-/// `entered` in [`Lab`] resets on each transition, and the 90 s watchdog is per
+/// `entered` in [`Lab`] resets on each transition, and the 180 s watchdog is per
 /// stage. `Moving` carries its start time; `Seasonal` carries the pre-advance
 /// simulated millis so the next publication is unambiguously newer;
 /// `Appearance` covers both appearance and water-only republication.
@@ -277,6 +341,10 @@ enum Stage {
     PauseAfterMax,
     Recover,
     Moving(f64),
+    PilotDown,
+    PilotWalk,
+    PilotUp,
+    PilotOrbit,
     End,
     Seasonal(u128),
     Appearance,
@@ -325,9 +393,35 @@ pub struct Lab {
     reference: Option<Landscape>,
     route_frames: usize,
     route_covered: usize,
+    descent_capture: bool,
+    landing_clearance: f64,
 }
 
 impl Lab {
+    pub(crate) fn pilot_input(&self) -> Option<PilotInput> {
+        let neutral = PilotInput::default();
+        match self.stage {
+            Stage::PilotDown => Some(PilotInput {
+                rise: -1.0,
+                throttle: 2.5,
+                ..neutral
+            }),
+            Stage::PilotWalk => Some(PilotInput {
+                right: 1.0,
+                throttle: 1.0,
+                ..neutral
+            }),
+            Stage::PilotOrbit => Some(neutral),
+            Stage::PilotUp => Some(PilotInput {
+                rise: 1.0,
+                throttle: 2.5,
+                ..neutral
+            }),
+            Stage::Finish if self.fixture.name == "world-descent" => Some(neutral),
+            _ => None,
+        }
+    }
+
     /// Parse `--lab` and its modifier flags, resolve the fixture and write the
     /// manifest. Returns `None` when `--lab` is absent.
     ///
@@ -336,8 +430,8 @@ impl Lab {
     /// and `--switch-layer`. The publication-update flags (`--season-update`,
     /// `--appearance-update`, `--water-update`) are mutually exclusive and require
     /// a stationary fixture, because a moving route would change the world
-    /// underneath the comparison. `--probe` points must fall inside the viewport
-    /// unless the diagnostic window flags resize it.
+    /// underneath the comparison. Validate probes here only for fixed viewports.
+    /// Native window dimensions are known at capture time.
     pub fn parse(args: &Args) -> Option<Self> {
         let directory = PathBuf::from(args.value("--lab")?);
         let mut fixture = Fixture::named(args.value("--fixture").unwrap_or("flight"));
@@ -405,8 +499,7 @@ impl Lab {
                     let [x, y]: [u32; 2] =
                         [x.parse().expect("probe x"), y.parse().expect("probe y")];
                     assert!(
-                        args.has("--diagnostic-fullscreen")
-                            || args.has("--diagnostic-maximized")
+                        args.value("--viewport").is_none()
                             || (x < fixture.viewport[0] && y < fixture.viewport[1]),
                         "probe is outside the viewport"
                     );
@@ -446,6 +539,8 @@ impl Lab {
             reference: None,
             route_frames: 0,
             route_covered: 0,
+            descent_capture: false,
+            landing_clearance: 0.0,
         };
         lab.write_manifest();
         Some(lab)
@@ -585,9 +680,11 @@ impl Lab {
 pub struct Inputs<'w, 's> {
     atlas: ResMut<'w, Atlas>,
     plants: Res<'w, Vegetation>,
+    ground_cover: Res<'w, GroundCover>,
     plant_assets: Res<'w, PlantAssets>,
     diagnostics: Res<'w, DiagnosticsStore>,
     terrain: Res<'w, TerrainView>,
+    origin: Res<'w, crate::camera::Origin>,
     worker: Res<'w, Worker>,
     clock: Res<'w, Time<Real>>,
     sun: ResMut<'w, SunPosition>,
@@ -676,6 +773,33 @@ pub fn drive(
         input.sun.0 = lab.fixture.sun;
         lab.entered = now;
     }
+    // The pilot continues moving during photo readback. Keep those intervals
+    // visible in the trace and distinguish them from ordinary motion.
+    let pilot = match lab.stage {
+        Stage::PilotDown => Some("down"),
+        Stage::PilotWalk => Some("walk"),
+        Stage::PilotUp => Some("up"),
+        _ => None,
+    };
+    if let Some(phase) = pilot {
+        writeln!(
+            lab.events,
+            "{now:.6} pilot_sample phase={phase} dt_ms={:.3} clearance_m={:.3} speed_m_s={:.3} waiting={} ready={} foot={} level={:?} commit={} busy={} photo={} eye={:?} origin={:?}",
+            input.clock.delta_secs_f64() * 1000.0,
+            rig.altitude_m,
+            rig.motion_m_s,
+            rig.waiting_for_ground,
+            rig.ground_ready,
+            rig.on_foot,
+            input.terrain.patch_at(rig.direction).map(|key| key.level()),
+            input.terrain.publication(),
+            input.terrain.busy(),
+            lab.in_flight.is_some(),
+            rig.eye_m.to_array(),
+            input.origin.0.to_array(),
+        )
+        .unwrap();
+    }
     if let Some(path) = &lab.in_flight {
         if !input.photo.is_empty() {
             return;
@@ -700,12 +824,18 @@ pub fn drive(
         lab.trace = Some(trace);
         lab.stable_since = now;
     }
-    if terrain.tiles() == 0 || rig.direction.distance_squared(lab.pose.direction) > 1e-18 {
+    if terrain.tiles() == 0
+        || (lab.pilot_input().is_none()
+            && rig.direction.distance_squared(lab.pose.direction) > 1e-18)
+    {
         return;
     }
     let forest_timing = lab.fixture.name.starts_with("forest-")
         && (matches!(lab.stage, Stage::Moving(_))
-            || (matches!(lab.stage, Stage::Start) && !terrain.busy() && !plants.0.busy()));
+            || (matches!(lab.stage, Stage::Start)
+                && !terrain.busy()
+                && !plants.0.busy()
+                && !input.ground_cover.busy()));
     if forest_timing {
         let frame_ms = input.clock.delta_secs() * 1000.0;
         if matches!(lab.stage, Stage::Moving(_)) && frame_ms > 12.5 {
@@ -728,10 +858,21 @@ pub fn drive(
         lab.opaque_cpu.record(&input.diagnostics, &OPAQUE_CPU);
         lab.opaque_gpu.record(&input.diagnostics, &OPAQUE_GPU);
     }
+    if matches!(
+        lab.stage,
+        Stage::PilotDown | Stage::PilotWalk | Stage::PilotUp
+    ) {
+        lab.motion_ms.push(input.clock.delta_secs() * 1000.0);
+        lab.route_frames += 1;
+        if terrain.ground_at(rig.direction, 0).is_some() {
+            lab.route_covered += 1;
+        }
+    }
     let settled = !terrain.busy()
         && !plants.0.busy()
+        && !input.ground_cover.busy()
         && now - lab.stable_since > 0.45
-        && (rig.mode != Mode::Ground || rig.ground_ready);
+        && (lab.pose.mode != Mode::Ground || rig.ground_ready);
     let stage = match lab.stage {
         Stage::Refining => {
             lab.photograph("refining", &rig, terrain, plants, &mut shots);
@@ -741,6 +882,12 @@ pub fn drive(
             if settled
                 && (!lab.fixture.name.starts_with("forest-") || lab.frame_ms.len() >= 200) =>
         {
+            writeln!(
+                lab.events,
+                "window_px={}x{} capture_px={}x{}",
+                viewport[0], viewport[1], lab.fixture.viewport[0], lab.fixture.viewport[1],
+            )
+            .unwrap();
             let (transform, sun, shadows) = *input.lighting;
             let (exposure, atmosphere) = *input.exposure;
             let direction = transform.back().as_dvec3();
@@ -757,6 +904,14 @@ pub fn drive(
                 atmosphere.aerial_view_lut_max_distance,
                 input.atlas.clouds,
             ).unwrap();
+            if rig.near_surface() {
+                writeln!(
+                    lab.events,
+                    "ground cover tiles={}",
+                    input.ground_cover.drawn_tiles()
+                )
+                .unwrap();
+            }
             lab.photograph("settled", &rig, terrain, plants, &mut shots);
             Stage::AfterStart
         }
@@ -799,6 +954,46 @@ pub fn drive(
         {
             lab.photograph("paused-after-max", &rig, terrain, plants, &mut shots);
             Stage::AfterStart
+        }
+        Stage::AfterStart if lab.fixture.name == "world-descent" => Stage::PilotDown,
+        Stage::PilotDown if rig.on_foot && !input.ground_cover.busy() => {
+            lab.landing_clearance = rig.altitude_m;
+            lab.photograph("landed", &rig, terrain, plants, &mut shots);
+            Stage::PilotWalk
+        }
+        Stage::PilotDown if rig.altitude_m < 10_000.0 && !lab.descent_capture => {
+            lab.descent_capture = true;
+            lab.photograph("approach", &rig, terrain, plants, &mut shots);
+            return;
+        }
+        Stage::PilotWalk if now - lab.entered >= 1.4 => {
+            let distance = rig.direction.distance(lab.pose.direction) * PLANET_RADIUS_M;
+            if !rig.on_foot || distance < 0.5 {
+                error!("Unified navigation walk did not advance on dry terrain: {distance:.2} m");
+                exit.write(AppExit::error());
+                return;
+            }
+            writeln!(
+                lab.events,
+                "pilot walked {distance:.2} m at {:.2} m eye clearance",
+                lab.landing_clearance
+            )
+            .unwrap();
+            lab.photograph("walked", &rig, terrain, plants, &mut shots);
+            Stage::PilotUp
+        }
+        Stage::PilotUp if rig.altitude_m >= 12_000_000.0 => {
+            writeln!(
+                lab.events,
+                "pilot returned to orbit at {:.2} m clearance",
+                rig.altitude_m
+            )
+            .unwrap();
+            Stage::PilotOrbit
+        }
+        Stage::PilotOrbit if settled => {
+            lab.photograph("departed", &rig, terrain, plants, &mut shots);
+            Stage::Finish
         }
         Stage::AfterStart => {
             if lab.fixture.end.is_some() {

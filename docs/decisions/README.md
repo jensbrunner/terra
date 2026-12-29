@@ -79,4 +79,4 @@ Do **not** use an ADR for:
 
 - `docs/README.md` — handbook index.
 - `AGENTS.md` — agent map.
-- `PLAN.md` — active visual sharpness plan and session entrypoint.
+- `PLAN.md` — active planet roadmap and session entrypoint.

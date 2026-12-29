@@ -5,6 +5,7 @@
 //   binding 101  the 12-layer orbital cube atlas (see `orbital.rs`)
 //   binding 102  linear sampler used for every atlas fetch
 //   binding 103  the regional land clipmap
+//   binding 104/105  periodic ground detail layers and repeating sampler
 //   vertex       world position, world normal, and, when present, two UV weight
 //                sets and a colour set carrying local albedo/roughness
 //
@@ -60,6 +61,11 @@ var orbital_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var regional_atlas: texture_2d<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var ground_detail_atlas: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var ground_detail_sampler: sampler;
+
 struct AtlasAddress {
     uv: vec2<f32>,
     layer: i32,
@@ -105,7 +111,7 @@ fn sample_global(direction: vec3<f32>, footprint: f32, water: bool) -> vec4<f32>
     return mix(sample_level(address, lower), sample_level(address, min(lower + 1.0, last)), fract(level));
 }
 
-fn sample_atlas(direction: vec3<f32>, footprint: f32, water: bool) -> vec4<f32> {
+fn sample_atlas(direction: vec3<f32>, footprint: f32, distance_m: f32, water: bool) -> vec4<f32> {
     let global = sample_global(direction, footprint, water);
     // The clipmap holds land only; water meshes always use the global atlas.
     if water {
@@ -114,7 +120,10 @@ fn sample_atlas(direction: vec3<f32>, footprint: f32, water: bool) -> vec4<f32> 
     // `cut_m.z == face + 1` enables the regional clipmap for that face. Outside
     // the window, on another face, or with no clipmap committed, use the global
     // 512 atlas; this is the Max/horizon fallback.
-    if settings.cut_m.z < 0.5 {
+    // At wide range the global mip already resolves the visible detail. Leaving
+    // the regional window out also avoids marking its footprint on the globe.
+    let near = 1.0 - smoothstep(140000.0, 420000.0, distance_m);
+    if settings.cut_m.z < 0.5 || near <= 0.0 {
         return global;
     }
     let face = i32(settings.cut_m.z) - 1;
@@ -135,7 +144,7 @@ fn sample_atlas(direction: vec3<f32>, footprint: f32, water: bool) -> vec4<f32> 
     // Feather a few percent of the window into the global atlas so the clipmap
     // boundary does not draw a hard square.
     let edge = min(min(local.x, 1.0 - local.x), min(local.y, 1.0 - local.y));
-    return mix(global, regional, smoothstep(0.0, 0.035, edge));
+    return mix(global, regional, near * smoothstep(0.0, 0.07, edge));
 }
 
 fn lattice(p: vec3<i32>, wrap: u32) -> f32 {
@@ -227,6 +236,77 @@ fn ecological_detail(p: vec3<f32>, pixels_m: f32, w: vec4<f32>) -> vec4<f32> {
     return signal;
 }
 
+struct GroundDetail {
+    // Relative colour in RGB and contact occlusion in alpha.
+    surface: vec4<f32>,
+    // World-space height gradient in XYZ, perceptual roughness in alpha.
+    relief: vec4<f32>,
+}
+
+fn ground_layer(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: i32, variation: f32) -> GroundDetail {
+    // The two projections tile at 4 and 8 m. Rotate the larger projection by
+    // 90 degrees and offset it to break up repeated clast silhouettes.
+    let uv = p * 0.25;
+    let coarse_uv = vec2<f32>(-p.y, p.x) * 0.125 + vec2<f32>(0.43, 0.72);
+    let fine = textureSampleGrad(ground_detail_atlas, ground_detail_sampler, uv,
+                                 layer, dx * 0.25, dy * 0.25);
+    let relief = textureSampleGrad(ground_detail_atlas, ground_detail_sampler, uv,
+                                   layer + 1, dx * 0.25, dy * 0.25);
+    let coarse_dx = vec2<f32>(-dx.y, dx.x) * 0.125;
+    let coarse_dy = vec2<f32>(-dy.y, dy.x) * 0.125;
+    let coarse = textureSampleGrad(ground_detail_atlas, ground_detail_sampler, coarse_uv,
+                                   layer, coarse_dx, coarse_dy);
+    let broad_relief = textureSampleGrad(ground_detail_atlas, ground_detail_sampler, coarse_uv,
+                                         layer + 1, coarse_dx, coarse_dy);
+    let fine_gradient = 4.0 * (relief.xy - 0.5);
+    let broad_gradient = 2.0 * vec2<f32>(broad_relief.y - 0.5, 0.5 - broad_relief.x);
+    return GroundDetail(
+        mix(fine, coarse, variation),
+        vec4<f32>(mix(fine_gradient, broad_gradient, variation), 0.0,
+                  mix(relief.z, broad_relief.z, variation)),
+    );
+}
+
+fn ground_plane(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
+                materials: vec4<f32>, variation: f32) -> GroundDetail {
+    var result = GroundDetail(vec4<f32>(0.0), vec4<f32>(0.0));
+    for (var i = 0; i < 4; i += 1) {
+        let weight = materials[i];
+        if weight > 0.0 {
+            let layer = ground_layer(p, dx, dy, 2 * i, variation);
+            result.surface += weight * layer.surface;
+            result.relief += weight * layer.relief;
+        }
+    }
+    return result;
+}
+
+fn ground_material(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: vec3<f32>,
+                   weights: vec4<f32>, variation: f32) -> GroundDetail {
+    var faces = pow(abs(normal), vec3<f32>(6.0));
+    faces = max(faces - 0.024, vec3<f32>(0.0));
+    faces /= dot(faces, vec3<f32>(1.0));
+    var materials = max(weights - 0.04, vec4<f32>(0.0));
+    materials /= dot(materials, vec4<f32>(1.0));
+    var result = GroundDetail(vec4<f32>(0.0), vec4<f32>(0.0));
+    if faces.x > 0.0 {
+        let yz = ground_plane(p.yz, dx.yz, dy.yz, materials, variation);
+        result.surface += faces.x * yz.surface;
+        result.relief += faces.x * yz.relief.zxyw;
+    }
+    if faces.y > 0.0 {
+        let zx = ground_plane(p.zx, dx.zx, dy.zx, materials, variation);
+        result.surface += faces.y * zx.surface;
+        result.relief += faces.y * zx.relief.yzxw;
+    }
+    if faces.z > 0.0 {
+        let xy = ground_plane(p.xy, dx.xy, dy.xy, materials, variation);
+        result.surface += faces.z * xy.surface;
+        result.relief += faces.z * xy.relief;
+    }
+    return result;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var surface = pbr_input_from_standard_material(in, front);
@@ -239,17 +319,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let fy = max(length(dpdy(radial)), 0.00000001);
     let footprint = min(sqrt(fx * fy), min(fx, fy) * 2.0);
     let water = settings.planet_origin_m.w > 0.5;
-    let texel = sample_atlas(radial, footprint, water);
+    let distance_m = length(position - view.world_position.xyz);
+    let texel = sample_atlas(radial, footprint, distance_m, water);
     let unlit = (surface.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
     let inspection = clamp(length(settings.inspection_light.xyz), 0.0, 1.0);
-    let distance_m = length(position - view.world_position.xyz);
     let has_detail = settings.inspection_light.w > 0.5 && settings.cut_m.x > 0.5;
     // Procedural normal bands are world-space contours; at grazing incidence
     // they read as corduroy. Fade relief detail, not albedo, as N·V falls.
     let view_dir = normalize(view.world_position.xyz - position);
     let normal_facing = smoothstep(0.15, 0.45, abs(dot(surface.N, view_dir)));
     let p = position + settings.phase_m.xyz;
-    let pixels_m = max(length(dpdx(p)), length(dpdy(p)));
+    let position_dx = dpdx(position);
+    let position_dy = dpdy(position);
+    let pixels_m = max(length(position_dx), length(position_dy));
 
     if water {
         let local = (1.0 - inspection) * (1.0 - smoothstep(2000.0, 18000.0, distance_m));
@@ -306,24 +388,51 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             if has_detail && atlas_density > 0.0 {
                 let exposed = vec3<f32>(in.uv, in.uv_b.x);
                 let cold = clamp(1.0 - dot(exposed, vec3<f32>(1.0)), 0.0, 1.0);
-                let signal = ecological_detail(p, pixels_m, vec4<f32>(exposed, cold));
-                albedo *= 1.0 + atlas_density * signal.x;
-                // Low-frequency differences in soil, litter and exposed stone
-                // remain visible when the individual grains are subpixel.
+                let weights = vec4<f32>(exposed, cold);
+                let ground_weight = 1.0 - smoothstep(90.0, 340.0, distance_m);
+                let signal = ecological_detail(p, pixels_m, weights);
+                albedo *= 1.0 + atlas_density * signal.x * (1.0 - 0.72 * ground_weight);
+                // Soil, litter and exposed stone retain contrast when finer
+                // material features are filtered out by the footprint.
                 let patches = band(p + vec3<f32>(61.0, 93.0, 79.0), pixels_m, 1024u,
                                    vec3<f32>(1.0), 0.0).x;
                 let warmth = 0.78 * exposed.z + 0.51 * exposed.y + 0.24 * exposed.x;
                 albedo *= vec3<f32>(1.0) + atlas_density * warmth * patches * vec3<f32>(0.64, 0.32, -0.31);
-                let geometric_slope = 1.0 - dot(surface.N, radial);
-                let bare_face = smoothstep(0.008, 0.09, geometric_slope) * (1.0 - cold);
-                albedo = mix(albedo, albedo * vec3<f32>(0.84, 0.87, 0.94),
-                             atlas_density * bare_face);
                 let n = surface.N;
-                let gradient = signal.yzw;
-                let tangent = gradient - dot(gradient, n) * n;
+                let geometric_slope = 1.0 - dot(n, radial);
+                let bare_face = smoothstep(0.008, 0.09, geometric_slope) * (1.0 - cold);
+                albedo = mix(albedo, albedo * vec3<f32>(0.84, 0.87, 0.94), atlas_density * bare_face);
+                let tangent = signal.yzw - dot(signal.yzw, n) * n;
                 let capped = tangent * min(1.0, 0.39 / max(length(tangent), 0.00001));
                 surface.N = normalize(n - settings.phase_m.w * atlas_density * normal_facing * capped);
                 surface.diffuse_occlusion *= 1.0 + atlas_density * min(0.0, signal.x) * 0.48;
+
+                if ground_weight > 0.0 {
+                    // Wrap the origin before adding it to the render position to
+                    // preserve millimetre precision at walking height.
+                    let origin_phase = settings.phase_m.xyz - 8.0 * floor(settings.phase_m.xyz * 0.125);
+                    let material_p = position + origin_phase;
+                    let variation = 0.42 + band(p, pixels_m, 2048u, vec3<f32>(1.0), 0.0).x * 0.67;
+                    let patches_m = band(p + vec3<f32>(41.0, 57.0, 79.0), pixels_m, 8192u,
+                                         vec3<f32>(1.0), 0.0).x;
+                    let turf_patch = smoothstep(-0.21, 0.24, patches_m);
+                    // Keep small patches of turf and exposed earth legible
+                    // within the broader ecological mixture.
+                    let mosaic = max(weights * vec4<f32>(1.08, 0.38 + 2.25 * turf_patch, 1.74 - 1.27 * turf_patch, 1.0),
+                                     vec4<f32>(0.00001));
+                    let detail = ground_material(material_p, position_dx, position_dy, n,
+                                                 mosaic / dot(mosaic, vec4<f32>(1.0)), variation);
+                    let blend = ground_weight * atlas_density;
+                    let tint = max(vec3<f32>(0.25), vec3<f32>(1.0) + 2.88 * (detail.surface.rgb - 0.45));
+                    let filled = mix(albedo * tint, detail.surface.rgb * 0.43, (1.0 - cold) * 0.45);
+                    albedo = mix(albedo, filled * mix(0.53, 1.0, detail.surface.a), blend);
+                    surface.diffuse_occlusion *= mix(1.0, detail.surface.a, blend);
+                    roughness_sq = mix(roughness_sq, detail.relief.w * detail.relief.w, blend);
+                    let gradient = detail.relief.xyz - dot(detail.relief.xyz, n) * n;
+                    let bump = gradient * min(1.0, 0.73 / max(length(gradient), 0.00001));
+                    let incidence = smoothstep(0.025, 0.20, abs(dot(n, view_dir)));
+                    surface.N = normalize(surface.N - settings.phase_m.w * blend * incidence * bump);
+                }
             }
         }
         if has_detail {

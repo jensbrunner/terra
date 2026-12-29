@@ -133,8 +133,9 @@ a reproducible fixture and the exact commands run.
 
 ## Current state
 
-The Phase 01–10 implementation is committed in `b082b50`. The working tree
-contains the P0–P5 sharpness work and the subsequent terrain visual pass.
-`PLAN.md` records P0–P5 and `PLAN-RESULTS.md` records verification for both
-passes. Treat uncommitted changes as intentional. `build/`, `target/` and
-other generated directories are ignored.
+The Phase 01–10 implementation is committed in `b082b50`. The sharpness and
+terrain visual passes are committed in `9a32374`. The working tree contains
+the walking terrain and continuous-navigation passes. The active [planet roadmap](PLAN.md)
+includes the planning session result. Earlier rendering evidence is in
+`9a32374:PLAN-RESULTS.md`. Treat uncommitted changes as
+intentional. `build/`, `target/` and other generated directories are ignored.

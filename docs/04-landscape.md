@@ -115,7 +115,10 @@ deep water or stopping short of the sea.
 
 Regional domains live at cube level **8** (`REGIONAL_DOMAIN_LEVEL`), about
 50 km across at a face centre. Each domain is solved independently but shares its
-boundary conditions through macro reach crossings.
+boundary conditions through macro reach crossings. During tile construction
+normal and ecology samples can reuse the tile's solved region. Each sample
+still resolves its own domain key. A stencil that crosses an edge uses the
+neighbour's region, and a stitched vertex below level 8 uses the macro tier.
 
 ### Solver structure
 
@@ -182,6 +185,24 @@ pub struct Landscape {
 climate-only change may keep regional morphology if the binned runoff key is
 unchanged; water/lake changes reset only the lake cache.
 
+### Walking-height relief
+
+The regional solver operates on a grid with hundreds of metres between
+samples. The final regional query adds a continuous 310 m to 5 m hierarchy
+of rises, hollows and smaller banks. It uses the world seed and geographic
+position, and varies amplitude with the macro terrain conditioning. Low
+coasts and protected river corridors fade these landforms out. A separate
+low berm signal adds variation to dry coastal benches while retaining the
+parent shoreline sign. The regional flow graph and physical simulation
+still use their own resolved scales.
+
+Canonical height evaluates the full hierarchy. Draw vertices attenuate
+wavelengths as spacing approaches the sampling limit. Stitched vertices
+use the common coarser tier, including when a normal's samples cross a cube
+face. The camera uses the finest available grid around the walker. The
+materials and small surface objects described in the desktop chapter
+supply detail below that grid spacing.
+
 ### Canonical queries
 
 | Query | Result |
@@ -239,7 +260,8 @@ stable through weather.
 
 - 24 × 24 segments (`SEGMENTS = 24`) → 625 vertices before channel refinement.
 - Positions are `direction × (planet radius + sea datum + solid height)`.
-- Normals are analytic from canonical solid samples at the patch level.
+- Boundary normals use solid samples filtered to the shared patch tier. Interior
+  normals use centred chords of the drawn grid.
 - Near a regional channel above level 8, a `ReachMesh` bisects the longest
   triangle edges to follow the channel, with shared endpoint tiers on stitched
   edges.

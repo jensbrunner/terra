@@ -466,19 +466,39 @@ impl Landscape {
     /// to the macro parent and report zero area and sediment. This is the shared
     /// query behind `bed_m`, solid/ice and the tile vertex samples.
     pub fn regional_sample(&self, direction: DVec3) -> RegionalSample {
+        self.regional_sample_near(direction, None)
+    }
+
+    fn regional_sample_near(
+        &self,
+        direction: DVec3,
+        local: Option<&Arc<Region>>,
+    ) -> RegionalSample {
         let p = direction.normalize();
         let base = self
             .snapshot
             .surface
             .interpolate(p, |i| self.snapshot.bed_m[i])
             .unwrap();
-        let region = self.region_at(p, regional::LEVEL);
+        let region = self.region_near(p, regional::LEVEL, local);
         self.refine_bed(p, base, region.as_deref())
     }
 
     fn region_at(&self, p: DVec3, level: u8) -> Option<Arc<Region>> {
-        (self.parent_source == ParentSource::Macro && level >= regional::LEVEL)
-            .then(|| self.region(TileKey::at(p, regional::LEVEL)))
+        self.region_near(p, level, None)
+    }
+
+    // A normal or ecology stencil can cross a domain edge. Reuse the tile's
+    // solved domain only when the actual sample resolves to that exact key.
+    fn region_near(&self, p: DVec3, level: u8, local: Option<&Arc<Region>>) -> Option<Arc<Region>> {
+        if self.parent_source != ParentSource::Macro || level < regional::LEVEL {
+            return None;
+        }
+        let key = TileKey::at(p, regional::LEVEL);
+        Some(match local {
+            Some(region) if region.key == key => Arc::clone(region),
+            _ => self.region(key),
+        })
     }
 
     fn region(&self, key: TileKey) -> Arc<Region> {
@@ -487,10 +507,20 @@ impl Landscape {
     }
 
     fn refine_bed(&self, p: DVec3, base: f64, region: Option<&Region>) -> RegionalSample {
+        self.refine_bed_at_spacing(p, base, region, 0.0)
+    }
+
+    fn refine_bed_at_spacing(
+        &self,
+        p: DVec3,
+        base: f64,
+        region: Option<&Region>,
+        spacing_m: f64,
+    ) -> RegionalSample {
         let sample =
             (self.parent_source == ParentSource::Macro).then(|| self.parent_sample(p, base, 0.0));
         if let (Some(region), Some(sample)) = (region, sample) {
-            return region.at(p, sample);
+            return region.at_spacing(p, sample, spacing_m);
         }
         let bed = sample.map_or(base, |sample| sample.bed_m);
 
@@ -504,8 +534,17 @@ impl Landscape {
     }
 
     fn solid_sample(&self, p: DVec3, region: Option<&Region>) -> (f64, SolidSample) {
+        self.solid_at_spacing(p, region, 0.0)
+    }
+
+    fn solid_at_spacing(
+        &self,
+        p: DVec3,
+        region: Option<&Region>,
+        spacing_m: f64,
+    ) -> (f64, SolidSample) {
         let (base, ice) = self.base_and_ice(p);
-        let sample = self.refine_bed(p, base, region);
+        let sample = self.refine_bed_at_spacing(p, base, region, spacing_m);
         let bed = sample.bed_m;
         // Grounded ice fades to zero within 30 m of the datum. That prevents an ice
         // cliff at the shore and keeps `solid_m` continuous with the ocean surface.
@@ -537,11 +576,14 @@ impl Landscape {
         let mut water = false;
         // The centre is not one of the sampled probes; a small coastal patch can
         // otherwise look uniform even when the datum crosses it.
-        let centre_bed = self.solid_sample(key.center(), region.as_deref()).0;
+        let spacing_m = vertex_spacing(key.level());
+        let centre_bed = self
+            .solid_at_spacing(key.center(), region.as_deref(), spacing_m)
+            .0;
         land |= centre_bed > 0.0;
         water |= centre_bed <= 0.0;
         let error = sampled_error(key, |p| {
-            let (bed, solid) = self.solid_sample(p, region.as_deref());
+            let (bed, solid) = self.solid_at_spacing(p, region.as_deref(), spacing_m);
             land |= bed > 0.0;
             water |= bed <= 0.0;
             if region.is_none() && self.parent_source == ParentSource::Macro && bed > 0.0 {
@@ -590,7 +632,7 @@ impl Landscape {
         for (i, p) in directions(patch).enumerate() {
             let level = vertex_level(patch, i);
             let region = region.as_deref().filter(|_| level >= regional::LEVEL);
-            let (bed, solid) = self.solid_sample(p, region);
+            let (bed, solid) = self.solid_at_spacing(p, region, vertex_spacing(level));
             heights.push(bed as f32);
             solid_samples.push(solid);
             absolute.push(p * (radius + solid.height_m));
@@ -640,7 +682,7 @@ impl Landscape {
             let normal = if x == 0 || y == 0 || x == width - 1 || y == width - 1 {
                 let level = vertex_level(patch, i);
                 let step = PLANET_RADIUS_M / f64::from(SEGMENTS << level);
-                self.solid_normal(p, level, step)
+                self.solid_normal(p, level, step, vertex_spacing(level), region.as_ref())
             } else {
                 // Centered chords of canonical solid positions include ice and the
                 // geographic grid metric. They filter at the interior mesh scale.
@@ -658,7 +700,8 @@ impl Landscape {
             if let Some(mut mesh) = mesh.filter(|m| m.vertices.len() > total) {
                 let mut extra = Vec::with_capacity(mesh.vertices.len() - total);
                 for (p, level, _) in mesh.vertices.drain(total..) {
-                    let (bed, solid) = self.solid_sample(p, Some(mesh.region));
+                    let (bed, solid) =
+                        self.solid_at_spacing(p, Some(mesh.region), vertex_spacing(level));
                     heights.push(bed as f32);
                     solid_samples.push(solid);
                     extra.push((p, level));
@@ -667,9 +710,11 @@ impl Landscape {
                             .as_vec3()
                             .to_array(),
                     );
-                    terrain
-                        .normal
-                        .push(self.solid_normal(p, level, 4.0).as_vec3().to_array());
+                    terrain.normal.push(
+                        self.solid_normal(p, level, 4.0, vertex_spacing(level), region.as_ref())
+                            .as_vec3()
+                            .to_array(),
+                    );
                 }
                 (extra.into(), mesh.ranges.into())
             } else {
@@ -839,7 +884,8 @@ impl Landscape {
     fn ecology_sample(&self, direction: DVec3, include_wet: bool) -> Option<EcologicalSurface> {
         let p = direction.try_normalize()?;
         let (field, _) = sample_environment(&self.snapshot, p)?;
-        let (bed, solid) = self.solid_sample(p, self.region_at(p, regional::LEVEL).as_deref());
+        let region = self.region_at(p, regional::LEVEL);
+        let (bed, solid) = self.solid_sample(p, region.as_deref());
         if bed <= 0.0
             || (!include_wet
                 && self
@@ -848,7 +894,7 @@ impl Landscape {
         {
             return None;
         }
-        Some(self.ecological_surface(p, field, bed, solid.ice_m, regional::LEVEL, 0.0))
+        Some(self.ecological_surface(p, field, bed, solid.ice_m, region.as_ref(), 0.0))
     }
 
     fn ecological_surface(
@@ -857,7 +903,7 @@ impl Landscape {
         field: EnvironmentSample,
         bed: f64,
         ice: f64,
-        level: u8,
+        local: Option<&Arc<Region>>,
         spacing_m: f64,
     ) -> EcologicalSurface {
         let parent = self.parent_sample(p, field.base_bed_m, 0.0);
@@ -870,20 +916,20 @@ impl Landscape {
             erodibility: parent.conditioning.erodibility,
             spacing_m,
         };
-        if bed > 0.0 && level >= regional::LEVEL && self.parent_source == ParentSource::Macro {
+        if bed > 0.0
+            && let Some(region) =
+                local.and_then(|hint| self.region_near(p, regional::LEVEL, Some(hint)))
+        {
             let east = DVec3::Z.cross(p).try_normalize().unwrap_or(DVec3::Y);
             let north = p.cross(east);
             let radius = ECOLOGY_RADIUS_M;
             let [e, w, n, s] = [east, -east, north, -north].map(|axis| {
                 let q = (p + (radius / PLANET_RADIUS_M) * axis).normalize();
-                self.regional_sample(q).bed_m
+                self.regional_sample_near(q, Some(&region)).bed_m
             });
             site.grade = (e - w).hypot(n - s) / (2.0 * radius);
             site.depression_m = 0.25 * (e + w + n + s) - bed;
-            site.sediment_m = self
-                .region(TileKey::at(p, regional::LEVEL))
-                .at(p, parent)
-                .sediment_m;
+            site.sediment_m = region.at(p, parent).sediment_m;
             // Regional sediment and depression vary on the ~400 m region grid.
             // At coarse vertex spacing they alias into a per-vertex colour
             // checkerboard, so fade them out with the sampling resolution.
@@ -916,6 +962,7 @@ impl Landscape {
                 Vec::new(),
             );
         }
+        let region = self.region_at(tile.patch.key.center(), tile.patch.key.level());
         let count = tile.solid_samples.len();
         let mut colors = Vec::with_capacity(count);
         let mut weights = [Vec::with_capacity(count), Vec::with_capacity(count)];
@@ -929,7 +976,7 @@ impl Landscape {
                 field,
                 f64::from(tile.bed_m[i]),
                 tile.solid_samples[i].ice_m,
-                level,
+                region.as_ref().filter(|_| level >= regional::LEVEL),
                 spacing_m,
             );
             let [rock_vegetation, [soil, _]] = ecology.detail_weights();
@@ -1206,7 +1253,7 @@ impl Landscape {
         let p = direction.normalize();
         SurfacePoint {
             position_m: p * (PLANET_RADIUS_M + self.snapshot.sea_level_m + self.solid_m(p)),
-            normal: self.solid_normal(p, regional::LEVEL, 2.0),
+            normal: self.solid_normal(p, regional::LEVEL, 1.0, 0.0, None),
         }
     }
 
@@ -1236,13 +1283,23 @@ impl Landscape {
     /// stable normal without depending on draw-triangle topology. At a border the
     /// chord may cross into a neighbouring patch; the canonical query makes that
     /// seamless. `level` selects whether the regional tier applies.
-    fn solid_normal(&self, point: DVec3, level: u8, step_m: f64) -> DVec3 {
+    fn solid_normal(
+        &self,
+        point: DVec3,
+        level: u8,
+        step_m: f64,
+        spacing_m: f64,
+        local: Option<&Arc<Region>>,
+    ) -> DVec3 {
         let east = DVec3::Z.cross(point).try_normalize().unwrap_or(DVec3::Y);
         let north = point.cross(east).normalize();
         let sample = |tangent: DVec3| {
             let direction = (point + tangent * (step_m / PLANET_RADIUS_M)).normalize();
-            let region = self.region_at(direction, level);
-            let height = self.solid_sample(direction, region.as_deref()).1.height_m;
+            let region = self.region_near(direction, level, local);
+            let height = self
+                .solid_at_spacing(direction, region.as_deref(), spacing_m)
+                .1
+                .height_m;
             direction * (PLANET_RADIUS_M + self.snapshot.sea_level_m + height)
         };
         let across = sample(east) - sample(-east);
@@ -1413,6 +1470,10 @@ fn patch_color(patch: Patch, p: DVec3) -> [f32; 3] {
 /// This is the canonical sample set; any extra channel-refined vertices follow it.
 fn directions(patch: Patch) -> impl Iterator<Item = DVec3> {
     (0..=SEGMENTS).flat_map(move |y| (0..=SEGMENTS).map(move |x| patch.key.sample(SEGMENTS, x, y)))
+}
+
+fn vertex_spacing(level: u8) -> f64 {
+    2.0 * PLANET_RADIUS_M / f64::from(SEGMENTS << level)
 }
 
 /// Sampling tier for one regular patch vertex.
@@ -1851,6 +1912,36 @@ mod tests {
     use super::*;
     use crate::Face;
     use terra_core::simulation::{Simulation, WorldSettings};
+
+    #[test]
+    fn cached_stencils_follow_the_sample_across_domain_and_face_edges() {
+        let world = Simulation::new(WorldSettings {
+            frequency: 2,
+            ..Default::default()
+        })
+        .unwrap()
+        .snapshot();
+        let landscape = Landscape::new(Arc::new(world));
+        let level = regional::LEVEL;
+        for p in [DVec3::X, DVec3::new(1.0, 1.0, 0.2).normalize()] {
+            let local = landscape.region_at(p, level).unwrap();
+            let mut crossed = false;
+            for offset in [-0.00001, 0.0, 0.00001] {
+                let q = (p + offset * DVec3::Y).normalize();
+                crossed |= TileKey::at(q, level) != local.key;
+                assert_eq!(
+                    landscape.regional_sample_near(q, Some(&local)),
+                    landscape.regional_sample(q)
+                );
+                assert_eq!(
+                    landscape.solid_normal(q, level, 10.0, 4.0, Some(&local)),
+                    landscape.solid_normal(q, level, 10.0, 4.0, None)
+                );
+                assert!(landscape.region_near(q, level - 1, Some(&local)).is_none());
+            }
+            assert!(crossed);
+        }
+    }
 
     #[test]
     fn shared_positions_and_collision_at_fixed_revision() {
@@ -2363,15 +2454,15 @@ mod tests {
 
         let direction = world.marker.direction;
         let before = landscape.ground_at(direction);
-        let patch = Patch::unstitched(TileKey::at(direction, 17));
+        let patch = Patch::unstitched(TileKey::at(direction, crate::MAX_LEVEL));
         let local = landscape.tile(patch);
         let after = landscape.ground_at(direction);
         assert_eq!(before.position_m, after.position_m);
         assert_eq!(before.normal, after.normal);
         let origin = before.position_m + direction * 5.0;
         let hit = local.hit_surface(origin, -direction, 15.0, false).unwrap();
-        assert!(hit.point.position_m.distance(before.position_m) < 0.03);
-        assert!(hit.point.normal.dot(before.normal) > 0.995);
+        assert!(hit.point.position_m.distance(before.position_m) < 0.10);
+        assert!(hit.point.normal.dot(before.normal) > 0.98);
         let from_different_origin = local
             .hit_surface(origin + direction * 128.0, -direction, 150.0, false)
             .unwrap();
@@ -2382,7 +2473,7 @@ mod tests {
                 .distance(hit.point.position_m)
                 < 1e-7
         );
-        assert!(landscape.geometric_error(patch.key).error_m < 0.03);
+        assert!(landscape.geometric_error(patch.key).error_m < 0.10);
     }
 
     #[test]

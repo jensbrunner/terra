@@ -28,6 +28,7 @@
 //! See `docs/05-rendering-app.md` §8, `docs/program/results/T04C-2026-12-09.md`
 //! and `PLAN/results/08-RESULTS.md`.
 
+pub(super) mod ground_cover;
 mod mesh;
 
 use std::{
@@ -52,7 +53,6 @@ use terra_landscape::{Edge, Landscape, Overlay, SolidKey, TileKey, WaterKey, cut
 
 use crate::{
     Atlas, CameraRig, Origin, RenderOptions,
-    camera::Mode,
     terrain_render::{PlanetPosition, TerrainView},
     worker::Speed,
 };
@@ -588,7 +588,7 @@ pub struct Scene<'w> {
 /// Vegetation is active only when all of these hold: `--vegetation` is on, the
 /// mode is not `--nearest`, speed is not `Max`, both the atlas and the displayed
 /// cut are natural, the computed range exceeds 60 m, the patch under the camera is
-/// at least level 8, and Ground mode has a ready ground stand-in. When a gate
+/// at least level 8, with finer terrain required near the surface. When a gate
 /// closes, every resident block is evicted (entities despawn) but the in-flight
 /// job is polled to completion and dropped. `Max` therefore has no plant entities
 /// at all and falls back to aggregate canopy appearance in the atlas.
@@ -621,7 +621,7 @@ pub struct Scene<'w> {
 pub fn update(mut commands: Commands, mut state: ResMut<Vegetation>, mut scene: Scene) {
     let rig = &*scene.rig;
     let terrain = &*scene.terrain;
-    let focal = rig.terrain_view().focal_pixels;
+    let focal = rig.focal_pixels();
     let range = (focal * 8.0 / 6.0).min(MAX_RANGE_M);
     let range = (range.powi(2) - rig.altitude_m.powi(2))
         .max(0.0)
@@ -637,7 +637,7 @@ pub fn update(mut commands: Commands, mut state: ResMut<Vegetation>, mut scene: 
             && terrain
                 .patch_at(rig.direction)
                 .is_some_and(|p| p.level() >= 8)
-            && (rig.mode != Mode::Ground || rig.ground_ready)
+            && (!rig.near_surface() || rig.ground_ready)
     }) else {
         if state.selection.is_some() {
             state.evict(&mut commands);
@@ -662,12 +662,8 @@ pub fn update(mut commands: Commands, mut state: ResMut<Vegetation>, mut scene: 
         }
         state.snapshot = Some(source.snapshot.clone());
     }
-    let radius = (range.min(if rig.mode == Mode::Ground {
-        350.0
-    } else {
-        MAX_RANGE_M
-    }) / 50.0)
-        .ceil() as u32;
+    let range = range.min((350.0 + rig.altitude_m * 6.0).min(MAX_RANGE_M));
+    let radius = (range / 50.0).ceil() as u32;
     let center = TileKey::at(rig.direction, BLOCK_LEVEL);
     let selection = (center, radius);
     if state.selection != Some(selection) {
@@ -838,7 +834,7 @@ fn select(center: TileKey, range: f64) -> Vec<TileKey> {
 /// # Range and LOD
 ///
 /// Visibility fades by `rank` so the boundary is not a hard ring:
-/// grass `76 - 16·rank` m, trees in Ground mode `350 - 60·rank` m, trees aloft
+/// grass `76 - 16·rank` m and trees
 /// `range·(1 - 0.28·rank)`. Grass additionally requires eye distance below
 /// [`GRASS_RANGE_M`]. Projected tree size (`10·size·focal/distance` px) selects
 /// detail 2 at 100 px (84 px to stay there), detail 1 at 18 px (22 px to enter) and
@@ -877,8 +873,6 @@ fn update_plant(
     let lateral = (plant.up - rig.direction).length() * PLANET_RADIUS_M;
     let visible_range = if plant.grass() {
         GRASS_RANGE_M - 16.0 * plant.rank
-    } else if rig.mode == Mode::Ground {
-        350.0 - 60.0 * plant.rank
     } else {
         range * (1.0 - 0.28 * plant.rank)
     };
@@ -898,7 +892,7 @@ fn update_plant(
             if resident.wet || !valid {
                 return None;
             }
-            let pixels = 10.0 * f64::from(plant.size) * rig.terrain_view().focal_pixels / distance;
+            let pixels = 10.0 * f64::from(plant.size) * rig.focal_pixels() / distance;
             let previous = resident.draw.map_or(0, |(_, lod)| lod / 3);
             let detail = if pixels >= DETAIL_PIXELS * if previous == 2 { 0.84 } else { 1.0 } {
                 2

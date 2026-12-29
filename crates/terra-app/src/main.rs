@@ -60,80 +60,42 @@ use bevy::{
     pbr::AtmosphereSettings,
     prelude::*,
     render::diagnostic::RenderDiagnosticsPlugin,
-    window::{
-        Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, WindowMode,
-        WindowPosition,
-    },
+    window::{MonitorSelection, PresentMode, WindowMode},
 };
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use glam::DVec3;
 use terra_core::{PLANET_RADIUS_M, simulation::WorldSettings, time::MILLIS_PER_YEAR};
 use terra_landscape::Overlay;
 
-use camera::{CameraRig, Mode, Origin, PlayerCamera};
+use camera::{CameraRig, Origin, PlayerCamera};
 use invocation::{Args, CaptureOptions};
+use lab::Pose;
 use photo::{Photo, PhotoPlugin};
 use terrain_render::{PlanetPosition, TerrainPlugin, TerrainView};
 use worker::{Latest, Speed, Worker};
 
 const SUN_DIRECTION: DVec3 = DVec3::new(0.7, -0.48, 0.53);
 
-/// Fraction of the primary monitor's physical size used by the default window.
-///
-/// A small border keeps the window visibly windowed rather than fullscreen and
-/// leaves the menu bar, dock or taskbar reachable.
-const DEFAULT_WINDOW_SCREEN_FRACTION: f32 = 0.95;
-
-/// Physical size of the default window for a monitor of `width` × `height`.
-fn default_window_physical_size(width: u32, height: u32) -> (u32, u32) {
-    let scale = DEFAULT_WINDOW_SCREEN_FRACTION;
-    (
-        ((width as f32) * scale).round().max(1.0) as u32,
-        ((height as f32) * scale).round().max(1.0) as u32,
-    )
-}
-
-/// Size and centre the default game window on the primary monitor.
-///
-/// `WindowPlugin` creates the window before monitor entities exist, so the
-/// requested startup resolution is replaced here. Every windowed launch —
-/// including capture, lab, replay and benchmark drivers — uses this rule.
-/// Only an explicit `--viewport` or a diagnostic fullscreen/maximized request
-/// keeps its own size.
-fn fit_window_to_monitor(
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    monitors: Query<&Monitor, With<PrimaryMonitor>>,
-) {
-    let Ok(monitor) = monitors.single() else {
-        return;
+/// Let the OS choose the usable work area at native display scale. A lab's
+/// optional pixel dimensions belong to its offscreen camera, even on Retina.
+fn startup_window(args: &Args) -> Window {
+    let mut window = Window {
+        title: "Terra".into(),
+        present_mode: PresentMode::AutoVsync,
+        ..default()
     };
-    let Ok(mut window) = windows.single_mut() else {
-        return;
-    };
-    if window.mode != WindowMode::Windowed {
-        return;
+    // Preserve a non-lab size request for the restored window.
+    if !args.has("--lab")
+        && let Some([width, height]) = args.viewport()
+    {
+        window.resolution = bevy::window::WindowResolution::new(width, height);
     }
-    let (width, height) =
-        default_window_physical_size(monitor.physical_width, monitor.physical_height);
-    window.resolution.set_physical_resolution(width, height);
-    window.position = WindowPosition::Centered(MonitorSelection::Primary);
-    info!(
-        "default window: {width}×{height} physical px on a {}×{} monitor",
-        monitor.physical_width, monitor.physical_height
-    );
-}
-
-/// Whether the default large-window rule should run.
-///
-/// An explicit `--viewport` is a deliberate size request, and fullscreen or
-/// maximized already fill the display, so those keep their mode. Every other
-/// launch, including captures and the lab, is fitted to the primary monitor.
-fn should_fit_window(
-    explicit_viewport: bool,
-    diagnostic_fullscreen: bool,
-    diagnostic_maximized: bool,
-) -> bool {
-    !explicit_viewport && !diagnostic_fullscreen && !diagnostic_maximized
+    if args.has("--diagnostic-fullscreen") {
+        window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+    } else {
+        window.set_maximized(true);
+    }
+    window
 }
 
 /// Planet-fixed direction *towards* the light for fixture runs.
@@ -236,8 +198,7 @@ enum Illumination {
 ///
 /// Every field is a pure presentation choice; none changes simulation state.
 /// `parse` never fails — an unknown flag is simply ignored by every predicate.
-/// Capture, lab and benchmark runs force a scale factor of 1.0 elsewhere so the
-/// pixel measurements these flags gate are reproducible.
+/// All drivers use the native scale. The lab can fix its own capture size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LayerFilter {
     Terrain,
@@ -461,37 +422,7 @@ fn main() {
         settings.frequency = lab.fixture.frequency;
     }
     let start_year = lab.as_ref().map_or(start_year, |lab| lab.fixture.year);
-    let diagnostic_viewport = args.viewport();
-    let diagnostic_fullscreen = args.has("--diagnostic-fullscreen");
-    let diagnostic_maximized = args.has("--diagnostic-maximized");
-    let capture_resolution = diagnostic_fullscreen
-        || diagnostic_viewport.is_some()
-        || lab.is_some()
-        || [
-            "--capture",
-            "--flight-replay",
-            "--benchmark-window",
-            "--stress-publication",
-        ]
-        .into_iter()
-        .any(|flag| args.has(flag));
-    let [width, height] = diagnostic_viewport.unwrap_or([1600, 1000]);
-    let mut resolution = bevy::window::WindowResolution::new(width, height);
-    if capture_resolution && !diagnostic_fullscreen && !diagnostic_maximized {
-        resolution = resolution.with_scale_factor_override(1.0);
-    }
-    let mut window = Window {
-        title: "Terra".into(),
-        resolution,
-        present_mode: PresentMode::AutoVsync,
-        ..default()
-    };
-    if diagnostic_fullscreen {
-        window.mode =
-            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary);
-    } else if diagnostic_maximized {
-        window.set_maximized(true);
-    }
+    let window = startup_window(&args);
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(window),
@@ -518,13 +449,6 @@ fn main() {
     .add_systems(Startup, vegetation::setup)
     .insert_resource(SunPosition(SUN_DIRECTION))
     .add_systems(Startup, setup);
-    if should_fit_window(
-        diagnostic_viewport.is_some(),
-        diagnostic_fullscreen,
-        diagnostic_maximized,
-    ) {
-        app.add_systems(Startup, fit_window_to_monitor);
-    }
     app.add_systems(EguiPrimaryContextPass, ui::controls)
         .add_systems(
             Update,
@@ -574,6 +498,7 @@ fn main() {
             .add_systems(Update, lab::drive.after(lighting::update));
     }
     lighting::install(&mut app);
+    vegetation::ground_cover::install(&mut app);
     if render_options.atmosphere && render_options.sun {
         clouds::install(&mut app);
     }
@@ -743,7 +668,7 @@ fn receive_snapshot(mut atlas: ResMut<Atlas>, worker: Res<Worker>) {
 /// Show the marker and shelter only where the drawn cut can actually carry them.
 ///
 /// Both are hidden every frame and re-enabled only when all of these hold: the
-/// camera is in Ground mode with a gated ground fix, the speed is not `Max`, the
+/// camera is near the surface with a refined ground fix, the speed is not `Max`, the
 /// published world matches the world that is drawn, the marker is deployed, and
 /// `placement_ground_at(.., 16)` finds dry level-16 ground. The height comes from
 /// the canonical surface, the yaw from the marker's radial direction, and the
@@ -758,7 +683,7 @@ fn place_fixture(
     let world = atlas.latest.snapshot.as_ref();
     for (kind, mut transform, mut visible) in &mut objects {
         *visible = Visibility::Hidden;
-        if rig.mode != Mode::Ground || !rig.ground_ready || atlas.latest.speed == Speed::Max {
+        if !rig.ground_ready || atlas.latest.speed == Speed::Max {
             continue;
         }
         let Some(world) = world.filter(|world| {
@@ -879,7 +804,6 @@ fn capture(
             shots.write(Photo(capture.directory.join(format!("{name}.png"))));
         }
         1 => {
-            rig.mode = Mode::Flight;
             if let Some(world) = terrain.world() {
                 let scenic = capture.site.as_deref();
                 rig.direction = match scenic {
@@ -911,11 +835,17 @@ fn capture(
                     rig.direction =
                         (rig.direction - 16_000.0 * north / PLANET_RADIUS_M).normalize();
                 }
-                rig.heading = 0.12;
+                let pose = Pose::approach(rig.direction);
+                rig.hold_pose(pose);
             }
         }
         3 => {
-            rig.mode = Mode::Ground;
+            if let Some(world) = terrain.world() {
+                let anchor = world.marker.direction;
+                let (east, _) = camera::tangent(anchor);
+                let direction = (anchor - east * (6.0 / PLANET_RADIUS_M)).normalize();
+                rig.hold_pose(Pose::walk(direction));
+            }
             scene.sun.0 = SUN_DIRECTION;
         }
         5 => rig.force_rebase = true,
@@ -1040,7 +970,6 @@ mod lighting_tests {
         {
             let mut rig = app.world_mut().resource_mut::<CameraRig>();
             rig.direction = DVec3::X;
-            rig.mode = Mode::Flight;
             rig.altitude_m = 10_000.0;
         }
         let direction = |app: &App| app.world().get::<Transform>(light).unwrap().back();
@@ -1058,7 +987,6 @@ mod lighting_tests {
 
         {
             let mut rig = app.world_mut().resource_mut::<CameraRig>();
-            rig.mode = Mode::Orbit;
             rig.direction = DVec3::X;
             rig.forward = -DVec3::X;
             rig.up = DVec3::Z;
@@ -1145,25 +1073,45 @@ mod invocation_option_tests {
 mod window_tests {
     use super::*;
 
-    #[test]
-    fn every_default_launch_uses_the_large_window_rule() {
-        assert!(should_fit_window(false, false, false));
-        // An explicit viewport or fullscreen/maximized request keeps its size.
-        assert!(!should_fit_window(true, false, false));
-        assert!(!should_fit_window(false, true, false));
-        assert!(!should_fit_window(false, false, true));
+    fn window(flags: &[&str]) -> Window {
+        startup_window(&Args::from_values(flags.iter().map(|s| s.to_string())))
     }
 
     #[test]
-    fn default_window_fits_inside_the_monitor_without_being_fullscreen() {
-        assert_eq!(default_window_physical_size(3024, 1964), (2873, 1866));
-        assert_eq!(default_window_physical_size(1920, 1080), (1824, 1026));
-        assert_eq!(default_window_physical_size(1, 1), (1, 1));
-        for (width, height) in [(1280, 800), (2560, 1440), (3840, 2160)] {
-            let (window_width, window_height) = default_window_physical_size(width, height);
-            assert!(window_width < width && window_height < height);
-            assert!(window_width as f32 >= width as f32 * 0.85);
-            assert!(window_height as f32 >= height as f32 * 0.85);
+    fn every_windowed_driver_maximizes_at_native_scale() {
+        for flags in [
+            &[][..],
+            &["--start-at", "mountains"],
+            &["--lab", "out", "--viewport", "800x800"],
+            &["--capture", "out"],
+            &["--flight-replay", "out"],
+            &["--benchmark-window", "flight"],
+            &["--stress-publication"],
+            &["--diagnostic-maximized"],
+        ] {
+            let mut w = window(flags);
+            assert_eq!(w.mode, WindowMode::Windowed);
+            assert_eq!(w.internal.take_maximize_request(), Some(true), "{flags:?}");
+            assert_eq!(w.resolution.scale_factor_override(), None);
         }
+    }
+
+    #[test]
+    fn fixed_lab_pixels_do_not_resize_the_desktop_window() {
+        let lab = window(&["--lab", "out", "--viewport", "800x800"]);
+        assert_eq!(lab.resolution, window(&[]).resolution);
+        let mut explicit = window(&["--viewport", "800x800"]);
+        assert_eq!(explicit.resolution.physical_size(), UVec2::splat(800));
+        assert_eq!(explicit.internal.take_maximize_request(), Some(true));
+    }
+
+    #[test]
+    fn explicit_fullscreen_takes_precedence() {
+        let mut w = window(&["--diagnostic-maximized", "--diagnostic-fullscreen"]);
+        assert_eq!(
+            w.mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+        );
+        assert_eq!(w.internal.take_maximize_request(), None);
     }
 }

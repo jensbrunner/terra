@@ -60,6 +60,8 @@ use terra_core::PLANET_RADIUS_M;
 
 use crate::{Atlas, CameraRig, Illumination, Origin, RenderOptions, TerrainView};
 
+mod ground_detail;
+
 /// The natural terrain material: Bevy standard PBR plus [`GroundSurface`].
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, GroundSurface>;
 
@@ -93,6 +95,10 @@ pub struct GroundSurface {
     /// Reuses the atlas sampler at binding 102.
     #[texture(103)]
     pub region: Option<Handle<Image>>,
+    /// Procedural colour/cavity and relief/roughness for the four ground substrates.
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    ground_detail: Option<Handle<Image>>,
 }
 
 impl GroundSurface {
@@ -111,8 +117,13 @@ impl GroundSurface {
             region_uv: Vec4::ZERO,
             atlas: None,
             region: None,
+            ground_detail: None,
         }
     }
+}
+
+pub(super) fn prepare_ground_detail(surface: &mut GroundSurface, images: &mut Assets<Image>) {
+    surface.ground_detail = Some(images.add(ground_detail::bake()));
 }
 
 impl MaterialExtension for GroundSurface {
@@ -268,6 +279,8 @@ mod tests {
             "@binding(101)",
             "@binding(102)",
             "@binding(103)",
+            "@binding(104)",
+            "@binding(105)",
         ] {
             assert!(shader.contains(binding), "missing {binding}");
         }

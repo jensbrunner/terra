@@ -192,8 +192,7 @@ lookup atmosphere, simulation-first.
 **Draw offset** — Visual offset applied to distant trees so crowns meet the
 displayed terrain while anchors remain canonical.
 
-**Shelter** — A small local structure placed near the survey marker in Ground
-mode.
+**Shelter** — A small local structure shown near the survey marker when the local terrain is refined.
 
 **Survey marker** — A durable, deployable marker carried in snapshots and
 checkpoints.

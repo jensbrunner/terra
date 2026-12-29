@@ -6,7 +6,7 @@ renders the same planet at orbital, aircraft and ground scale in a Bevy desktop
 application. A headless CLI exposes the simulation and terrain survey tools.
 
 These documents are a code-grounded handbook for the repository as it stands on
-**11 December 2026**. They describe the implementation in the working tree, not
+**12 December 2026**. They describe the implementation in the working tree, not
 only the last commit.
 
 ## Current state at a glance
@@ -15,15 +15,15 @@ only the last commit.
 | --- | --- |
 | Repository | `terra`, Rust workspace (edition 2024, Rust 1.99) |
 | Base commit | `b082b50` — “Work”, 10 Dec 2026; Phase 01–10 landscape/appearance implementation |
-| Working tree | P0–P5 sharpness and the terrain visual pass present but not committed |
+| Working tree | Walking terrain and continuous-navigation passes |
 | Crates | `terra-core`, `terra-landscape`, `terra-app`, `terra-cli` |
 | Default physical grid | Icosahedron frequency 35 → 24,500 triangular cells |
 | Default geological step | 390,625 years at frequency 35 |
 | Desktop stack | Bevy 0.20, wgpu, Metal on macOS; egui atlas |
-| Verification | `cargo fmt`, `cargo check`, `cargo clippy -D warnings`, `cargo test` all pass (95 unit/integration tests + 3 doctests) |
+| Verification | `cargo fmt`, `cargo check`, `cargo clippy -D warnings`, `cargo test` all pass (96 unit/integration tests + 3 doctests) |
 
-The working tree includes the sharpness programme and the subsequent terrain
-visual pass. The root results file records the verification for both.
+The earlier sharpness and visual passes are committed in `9a32374`.
+Their verification is preserved in `9a32374:PLAN-RESULTS.md`.
 
 ## Read this first
 
@@ -43,7 +43,7 @@ visual pass. The root results file records the verification for both.
 ## Decisions and active work
 
 Cross-cutting decisions are recorded in the [decision records](decisions/README.md).
-Active work is tracked in the root `PLAN.md`.
+The [planet roadmap](../PLAN.md) tracks proposed work and session evidence.
 
 ## Quick start
 

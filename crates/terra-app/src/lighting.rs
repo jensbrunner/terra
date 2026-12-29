@@ -3,8 +3,8 @@
 //! This module ties three presentation systems to one authority: the displayed
 //! snapshot's sea datum. The atmosphere shell is centred on the *sea surface* (not
 //! the planet radius), the aerial-view range and ambient fill are functions of the
-//! camera's height above that surface, and the aircraft shadow cascades only exist
-//! while the camera is in flight.
+//! camera's height above that surface, and long shadow cascades cover low-altitude
+//! flight.
 //!
 //! # Atmosphere
 //!
@@ -29,7 +29,7 @@
 //! shadow decisions. [`sky_fill`] is a cheap local approximation of sky irradiance:
 //! a twilight shoulder around the terminator and a fade with altitude so it cannot
 //! light the far night side. Shadow cascades are swapped between [`local_shadows`]
-//! (2 km) and [`aircraft_shadows`] (42 km) by mode and altitude, never at `Max`, and
+//! (2 km) and [`aircraft_shadows`] (42 km) by altitude outside `Max`, and
 //! [`anchor_cascades`] snaps each cascade centre to a planet-fixed texel grid so
 //! shadows do not swim when [`Origin`] rebases.
 //!
@@ -207,13 +207,12 @@ pub fn update(
 
     // The cascade config is identified by its first bound: 128 m means the aircraft
     // rig is installed, 32 m means the local rig. `want_long` needs shadows enabled,
-    // the long-shadow option, not Max, flight mode, and a 1.2 km (or 1.8 km when
-    // switching back) to 60 km altitude band. The asymmetric band is hysteresis.
+    // the long-shadow option, a speed below Max, and an altitude up to 60 km.
+    // Enter at 1.8 km and leave below 1.2 km to avoid toggling near the boundary.
     let long = cascades.bounds.first() == Some(&AIRCRAFT_FIRST_CASCADE_M);
     let want_long = options.shadows
         && options.long_shadows
         && !max
-        && rig.mode == crate::Mode::Flight
         && ((if long { 1_200.0 } else { 1_800.0 })..60_000.0).contains(&rig.altitude_m);
     if long != want_long {
         **cascades = if want_long {

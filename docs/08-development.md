@@ -198,9 +198,9 @@ The physical mesh is 24,500 cells by default. Ensure you are looking at the
 macro/regional reconstruction and the orbital atlas, not the raw bed, and that
 the atlas size is `REFINED` (512) or `LARGE` (1024), not the 64-texel Max atlas.
 
-### “Ground mode never becomes ready”
+### “The camera waits above the landing area”
 
-Ground needs an active patch at level ≥ 16 under the camera. Check the terrain
+Landing needs an active patch at level ≥ 17 under the camera. Check the terrain
 diagnostic (`resident`, `max_level`, `pending`) and wait for refinement. At Max,
 ground refinement is intentionally suspended.
 
@@ -223,8 +223,8 @@ unless you need to diagnose a corrupted build.
 ## 8. Captures and reproducibility
 
 - Fix seed, age, frequency, camera pose, viewport, sun and quality flags.
-- Use `--diagnostic-maximized` or `--diagnostic-fullscreen` for native-size
-  captures; capture runs force scale factor 1.0 unless native-size.
+- Use the default maximized window for native-size captures. Record both
+  dimensions from the [lab log](05-rendering-app.md) for paired comparisons.
 - Prefer lab fixtures over ad-hoc mouse poses for comparisons.
 - Keep small previews and fixture manifests in Git; keep large PNGs, logs and
   binaries under ignored `build/`.
@@ -260,14 +260,13 @@ cross-crate.
 ## 10. Repository hygiene and current state
 
 - `b082b50` contains the Phase 01–10 landscape and appearance implementation.
-- The P0–P5 visual sharpness changes are **uncommitted** in the working tree.
+- The P0–P5 visual sharpness changes are committed in `9a32374`.
 - `REBUILD-RESULTS.md` was deleted in `b082b50`; its content is preserved in Git
   history.
 - Legacy Kotlin source is preserved in Git history (`f79fc43`) and is not active;
   `src/` is an empty directory shell.
 - `build/`, `target/`, `.gradle/`, `.kotlin/` are ignored.
-- The active visual sharpness plan is the root `PLAN.md`; evidence is in
-  `PLAN-RESULTS.md`.
+- The [planet roadmap](../PLAN.md) includes its planning session result.
 
 Before committing a phase, make sure the working tree contains the intended
 results note, the fixture manifest, and all new source files, and that the four

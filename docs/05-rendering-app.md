@@ -44,14 +44,16 @@ value read at startup:
 `--solar-time`, `--game-light`, `--clouds`, `--no-clouds`, `--only-terrain`, `--only-water`,
 `--only-cover`, `--only-sky`.
 
-The default window is windowed and sized to 95% of the primary monitor in each
-dimension, then centred; it is not fullscreen and leaves a visible border. This
-rule applies to every launch, including capture, lab, replay and benchmark runs,
-so those drivers also open large and force a scale factor of 1.0 so their pixels
-follow the window. An explicit `--viewport WIDTHxHEIGHT` keeps that exact size,
-and diagnostic runs with `--diagnostic-maximized` or `--diagnostic-fullscreen`
-keep their native-size mode. Capture and lab screenshots therefore follow the
-current window rather than a fixed 1080×760 frame.
+Terra requests a maximized window at native display scale on every launch,
+including the lab, captures, replays and benchmarks. The operating system
+reserves space for its menu bar and dock. F11 toggles fullscreen.
+`--diagnostic-fullscreen` starts borderless fullscreen on the primary display.
+`--diagnostic-maximized` remains accepted for existing commands.
+
+A lab `--viewport` controls the offscreen image, LOD and ray audit independently
+of the desktop window. Without it the lab follows the physical window size.
+The settled lab log reports both sizes. Outside the lab, an explicit viewport
+sets the requested restore size while the window still starts maximized.
 
 ### Plugins and scene
 
@@ -114,55 +116,36 @@ clears the selected point when the world ID changes.
 
 ## 3. Camera and navigation
 
-`crates/terra-app/src/camera.rs` implements a spherical rig with three modes.
+One first-person rig stores an absolute eye position and a transported local
+horizon. Its opening view is 12,000 km above the marker. Right-click captures
+the mouse. Escape or a second right-click releases it without moving the rig.
+The [README](../README.md) lists the controls.
 
-| Mode | Start altitude | Start angle from nadir | Notes |
-| --- | ---: | ---: | --- |
-| Orbit | 12,000 km | 0 | Left-drag pans; scroll zooms |
-| Aircraft | 10 km | ~67° | Mouse looks; `Esc` → Orbit |
-| Ground | 1.68 m eye height | ~85° | Walk with `WASD` |
+WASD follows the view in flight and blends to motion along the local ground
+near touchdown. E and Q apply radial ascent or descent. Travel speed scales
+with clearance, with Shift for boost, Control for precision and scroll for
+speed adjustment. The walker follows the canonical surface at 1.68 m eye
+height. Water, steep slopes, visible trunks and the shelter block steps.
+Above water, flight can skim to 3 m. An unrefined approach holds at about 38 m
+until a level-17 patch is resident. The landing cut prioritizes that patch
+within the ground budget. During straight radial descents, the pilot requests
+this support from 750 km down, using the same 460-patch budget and temporarily
+suspending the spacing target. Lateral flight uses the usual transit policy.
+An early request never grants permission to walk. At Max the clearance
+reserve remains in effect.
 
-- FOV is 54°; near plane is 0.03 m on the ground and scales with altitude in the
-  air; far plane is 80,000 km.
-- Orbit drag preserves screen-up through the poles by rotating with the
-  direction change.
-- Aircraft mouse look has 0.004 rad/pixel sensitivity and clamps tilt to
-  `[0, 1.70]`; right-drag looks in Orbit/Ground.
-- `WASD` speed is 3.5 m/s on the ground and `max(altitude × 0.8, 60)` m/s in the
-  air.
-- Ground movement is rejected when the destination is water, inside the
-  shelter, blocked by a visible trunk, or has a ground normal less than 0.5 with
-  the movement direction.
-- The camera eye is kept above the local drawn surface by at least 12 m in the
-  air, blending from survey altitude to refined terrain at low clearance.
-- A moving `Origin` keeps render coordinates near zero. The rebase interval is
-  4,096 m in the air and 128 m on the ground. The marker, shelter, clouds,
-  terrain and vegetation all consume the same `Origin`.
+FOV is 54°. The near plane scales with clearance, with a 0.03 m minimum.
+The far plane is 80,000 km. The render origin stays camera-relative, with
+128 m rebases below 180 m of clearance and 4,096 m rebases higher up.
 
-`CameraRig::terrain_view()` creates the LOD request:
-
-| Setting | Orbit | Aircraft | Ground |
-| --- | ---: | ---: | ---: |
-| Target screen error | 4.0 px | 4.0 px | 1.8 px |
-| Max level (normal) | adaptive `[8, 15]` (11 floor in the mid-orbit band) | adaptive `[8, 15]` | 17 focus |
-| Patch budget | 2,000 below 500 km; 10,000 from 500 km to 5,000 km; 4,000 whenever viewport height ≥ 2,000 px | 3,000 | 360 |
-| Vertex spacing target | 5.5 px | 9 px | off |
-
-`maximum_level` comes from `detail_level(altitude, viewport_y)`: it solves for a
-level whose `2R / (2^level · SEGMENTS)` vertex spacing is at most about 2.5
-pixels at nadir and clamps the helper to `[4, 15]`. Air modes then raise the
-result to at least 8, and to 11 between 500 km and 5,000 km, so the P2 shoreline
-term can reach its stop. The helper alone gives 5 at 12,000 km, 11 at 290 km and
-15 at 10 km. Below 500 m the focus level rises toward 17 and `refine_at` pins the
-patch under the camera to it. Below 2,000 km the air modes also set
-`target_vertex_pixels`, so the cut splits on projected vertex spacing even where
-radial relief is already under target; the values above are the measured fit
-inside the Orbit and Flight budgets. The 500 km–5,000 km band raises the budget
-to 10,000 because a level-11 coastline (the 1,880 km silhouette) needs ~9,100
-patches with `budget_limited == 0`. The 12,000 km survey leaves the spacing term
-off; its coast patches refine on the horizontal shore error instead, and the rest
-of the cut still stops near level 1 on radial error. A high-DPI viewport raises
-the orbit budget to 4,000 before the altitude bands are considered.
+The terrain cut combines projected radial and shoreline error with a
+distance-dependent vertex-spacing target. Local terrain below 38 m reserves
+a level-19 ring, surrounded by successively coarser tiles in all directions.
+Settled patch budgets grow from 460 near ground to 2,800 in the air and taper
+to 1,900 for the wide globe. Rapid travel caps new cuts at 700 patches and
+relaxes the screen-error target. Slowing down restores the settled budget.
+The coarse cut remains visible until the next entire balanced cut is resident.
+Legacy lab pose labels are retained in manifests for fixture reproduction.
 
 ## 4. Terrain streaming
 
@@ -172,15 +155,22 @@ uploads.
 ### Workers and cadence
 
 - A dedicated `"Terra landscape"` thread receives jobs through a mutex/condvar
-  pair. Jobs are cancellable; results publish only if the whole request
-  completes and was not cancelled.
+  pair. For refined batches of at least 32 tile requests the coordinator
+  distributes geometry and colour work across up to six threads including
+  itself, allowing two logical processors for other work where possible.
+  It reads the prepared cache as a snapshot, restores request order before
+  recording cache accesses and publishes only a complete, uncancelled batch.
+  Small batches and Max roots stay serial.
 - LOD selection runs at most every ~90 ms.
 - Field-only refreshes run every 500 ms, or 1,250 ms while a refined atlas
   exists and the simulation is not paused.
-- Stale batches are cancelled after 120 s. The settled 10 km flight cut takes
-  ~17 s, the 290 km cut ~33–40 s, and the level-11 1,880 km cut ~113 s to build;
-  the older 5 s and 80 s deadlines cancelled the coast batch before it could
-  publish.
+- A slow high-resolution cut yields if the camera moves far enough to request a
+  transit cut or approaches landing. A lateral diversion beyond 120 m cancels
+  a pending landing target. Above 30 km, a fast climb can discard a low cut
+  once the radial climb exceeds 80% of current clearance. Other short transit
+  batches can finish in motion. The watchdog cancels stalled batches after 120 s.
+- Nearby poses reuse the previous selection until translation, look angle,
+  viewport or refinement policy changes enough to justify another cut.
 - Uploads stage at most 4 MiB or 32 tiles per frame. Entities stay hidden until
   the render asset is actually resident.
 
@@ -252,13 +242,25 @@ The atlas corrects each mip's edge-texel centres before blending adjacent mips.
 It uses `min(sqrt(fx · fy), 2 · min(fx, fy))` for the angular footprint. Live and
 photo cameras both use HDR, AgX and 4× MSAA.
 
+### Ground materials
+
+At walking distances, the terrain shader adds a repeatable material array
+baked at startup. Four procedural substrates represent exposed stone,
+turf and litter, bare soil and gravel, and frozen ground. Their eight
+512×512 layers contain colour and cavity, plus relief gradient and
+roughness. Mips filter the heights before calculating gradients. A
+planet-fixed triplanar projection uses two scales to break up repetition
+and explicit texture derivatives to retain definition along the surface.
+The ground material blends out between 90 and 340 m from the camera.
+Wide views and Max reuse the coarser terrain material.
+
 ### Orbital atlas
 
 `orbital.rs` bakes a six-face cube texture array:
 
-- `COARSE = 64`, `REFINED = 512`, and a `LARGE = 1024` atlas while the camera is
-  between 500 km and 5,000 km altitude, where the water shoreline is the largest
-  screen-space feature;
+- `COARSE = 64`, `REFINED = 512` and `LARGE = 1024`. The large atlas is prepared
+  for settled views between 500 km and 5,000 km on viewports at least 2,000
+  pixels high. A compatible large atlas is retained across altitude changes;
 - 12 array layers: six land (linear RGB + squared roughness) and six water
   (linear RGB + sea-ice fraction);
 - sRGB encoding for colour and linear alpha/coverage;
@@ -268,10 +270,10 @@ photo cameras both use HDR, AgX and 4× MSAA.
 
 A refined atlas is 16 MiB including mips; a coarse atlas is 256 KiB. Atlas bakes
 are cancelled when a new cut supersedes them. The 1024 face costs 64 MiB, ~2.76 s
-bake and ~0.95 s upload, so it is used only in the 500 km–5,000 km band where the
-water shoreline is the largest screen-space feature. At 12,000 km it changed the
+bake and ~0.95 s upload in the original measurement. The intermediate band
+is where the extra texels are most visible on high-DPI displays. At 12,000 km it changed the
 frame by a mean of 0.2 levels, so the global 512 atlas remains the default there
-(see `PLAN-RESULTS.md` P3).
+(see `9a32374:PLAN-RESULTS.md` P3).
 
 The P3 regional clipmap is a second, 2-D land texture (`REGION = 128`, 87 KiB
 with mips) over a face-aligned square window of `clamp(altitude × 8, 100 km,
@@ -282,10 +284,10 @@ so the clipmap adds no sharpness there and can be softer than the atlas; it
 matters only below roughly 300 km, where its texel is smaller than the atlas
 texel. The shader uses binding 103
 (reusing the atlas sampler) only inside the window and on the chosen face;
-elsewhere, on water, and when no clipmap was committed it falls back to the
-global atlas. The clipmap metadata is published only with the `REFINED` atlas;
-`LARGE`, `COARSE` and Max therefore use the global atlas even if a region was
-baked. 512/1024 regional textures sampled white on the test Metal backend, so
+it fades back to the global atlas from 140 km to 420 km of view distance.
+Water always uses the global atlas. Clipmap metadata and both texture bindings
+are published together and survive mesh-only commits. Only `REFINED` uses the
+clipmap. 512/1024 regional textures sampled white on the test Metal backend, so
 128 is the verified size.
 
 ### Sky and atmosphere shaders
@@ -327,7 +329,7 @@ Sun modes:
 - scales the aerial LUT distance with altitude;
 - computes ambient `sky_fill` from sun incidence, with a twilight shoulder and
   altitude fade;
-- enables 42 km aircraft shadow cascades in Flight mode below 60 km when shadows
+- enables 42 km shadow cascades between the near-ground band and 60 km when shadows
   and long shadows are on and not at Max; the band is asymmetric (enters at
   1.8 km, leaves at 1.2 km) so it does not flicker at the boundary;
 - anchors shadow cascades to planet texels, preventing shadow swimming under
@@ -381,15 +383,25 @@ medium or a precipitation simulation.
 - 10 shared meshes: 3 tree variants × 3 detail levels + 1 grass mesh.
 - Tree detail changes at projected sizes (100/18/22 px thresholds with
   hysteresis); grass appears within 76 m. Visibility tapers by each plant’s rank
-  instead of ending on a hard ring: grass `76 − 16·rank` m, ground trees
-  `350 − 60·rank` m, airborne trees `range × (1 − 0.28·rank)`.
+  by plant rank. Grass uses `76 − 16·rank` m and trees use
+  `range × (1 − 0.28·rank)`.
 - Trees beyond 80 m are visually offset toward the drawable terrain, reaching the
   full drawn-cut offset at 200 m, while their canonical anchors and collision
   stay on the committed surface.
-- Range is capped at 1,770 m; Ground mode further reduces it.
+- Range grows smoothly from the surface and is capped at 1,770 m.
 - Vegetation is disabled under `--nearest`, diagnostic overlays, `Max`, below a
   level-8 cut, and within 60 m of missing terrain.
 - At Max, plant entities are evicted and aggregate canopy colour is used.
+
+### Ground cover stream
+
+Within 18 m of refined dry terrain, the renderer batches small stones and understorey clumps by level-19 tile.
+It keeps three rings around the walker and prepares one tile at a time
+on a cancellable worker. Cover fractions, wetness and exposure select
+candidates; canonical ground supplies their height and normal. The
+meshes are decorative, draw only in Natural ground views, and are
+suspended at Max. Only the closest five tiles cast shadows. The lab
+waits for their settlement before taking ground captures.
 
 ### Collision and local objects
 
@@ -398,8 +410,8 @@ step in geographic coordinates. Trunk radius is `0.37 × size × width + 0.24 m`
 Shelter collision is a local box around the shelter; water and steep slopes block
 walking separately.
 
-The survey marker and shelter are shown only in Ground mode after ground
-refinement, never at Max. The marker respects its durable `deployed` flag. The
+The survey marker and shelter are shown near the surface after ground
+refinement, and are suspended at Max. The marker respects its durable `deployed` flag. The
 shelter sits 4.5 m east and 3.5 m north of the marker.
 
 ## 9. UI and inspection
@@ -407,7 +419,7 @@ shelter sits 4.5 m east and 3.5 m north of the marker.
 `ui.rs` builds the egui atlas:
 
 - simulation time and, when different, the visible terrain time;
-- Orbit/Aircraft/Ground selector;
+- eye clearance, travel speed, and contextual control hints;
 - time speed and achieved years/s;
 - 21 map layers with legends;
 - day/night lighting toggle (Game sun mode only);
@@ -419,13 +431,28 @@ shelter sits 4.5 m east and 3.5 m north of the marker.
 - frame time, patch count, snapshot time, terrain busy/ready state;
 - an inspection window for the selected point.
 
-Shift-click casts a camera ray through the current displayed cut. The inspection
-panel shows latitude/longitude, displayed solid height, water kind/level/depth,
-canonical basin/reach and inferred discharge, plate/boundary, crust thickness and
-age, annual climate, runoff, ice and river discharge.
+Tab folds the windows into a non-interactive clock. It reports the displayed
+terrain time separately during lag and labels a previous planet during a world
+change. The flight header reports base travel speed and scroll multiplier.
+Its control hint fades during keyboard entry and while a selection is active.
 
-Keyboard shortcuts are disabled while egui wants keyboard input, so typing in a
-path field does not pause the world.
+After 0.35 seconds of continuous rejected input in the pilot integration,
+the camera reports the reason from the same decision that stopped motion.
+Unresolved support takes precedence over provisional water. At Max the
+remedy for missing detail is to pause. On resolved ground the step can be
+blocked by water, slope, shelter or a tree. Releasing the input, changing
+obstacle or moving freely resets the timer. The folded clock also shows
+these remedies. The photo camera omits egui.
+
+Shift-click with the mouse free or F with it captured casts a ray through
+the displayed cut. Inspection separates the displayed elevation and water
+from the physical cell fields. Water depth requires both displayed surfaces.
+Missing elevation or depth is marked unavailable. Reach and basin identifiers
+are optional independently. Cell fields include plate, boundary, crust,
+annual climate, runoff, ice and discharge at the visible time.
+
+Keyboard focus suppresses movement, scroll speed changes, new mouse capture
+and shortcuts. The shortcuts also require a focused desktop window.
 
 ## 10. Capture, replay and visual lab
 
@@ -443,7 +470,7 @@ Eight stages at fixed seconds after the first terrain tile is resident:
 1. orbit screenshot + diagnostics;
 2. switch to Flight, choose glacier/alpine/mountain site;
 3. flight screenshot, optional `--audit` ray reprojection;
-4. switch to Ground, 960 × 640;
+4. place the diagnostic camera at walking height;
 5. ground screenshot;
 6. force origin rebase;
 7. rebased screenshot;
@@ -478,7 +505,7 @@ regenerates a world, and requires the new cut to settle within 120 s.
 - write `events.log` and `fixture.toml`, a `<name>.png` still, an
   `<name>-rays.csv` audit (11 × 15 screen grid plus `--probe` points) and, for
   `forest-*`, `sparse-*` and `glacier` only, an `<name>-plants.csv` inventory;
-- apply a 90 s watchdog per stage; a timed-out stage or missing screenshot exits
+- apply a 180 s watchdog per stage; a timed-out stage or missing screenshot exits
   with an error.
 
 An explicit `--viewport WxH` is kept as the fixture/LOD/capture size even if the
@@ -490,7 +517,7 @@ Fixture families:
 
 | Family | Names |
 | --- | --- |
-| Core | `flight`, `mountains`, `orbit`, `orbit-polar`, `orbit-route`, `orbit-zoom`, `orbit-local`, `orbit-roundtrip`, `ground`, `ground-route`, `glacier`, `snowline`, `horizon-pan`, `coast-route` |
+| Core | `flight`, `mountains`, `world-descent`, `orbit`, `orbit-polar`, `orbit-route`, `orbit-zoom`, `orbit-local`, `orbit-roundtrip`, `ground`, `ground-route`, `glacier`, `glacier-ground`, `snowline`, `horizon-pan`, `coast-route` |
 | Forest | `forest-orbit`, `forest-10km`, `forest-1km`, `forest-100m`, `forest-ground`, `forest-edge`, `forest-roundtrip` |
 | Shared valley | `valley-orbit`, `valley-aircraft`, `valley-low`, `valley-ground`, `valley-flythrough`, `valley-walk`, `valley-mouth`, `valley-shore` |
 | Sparse comparison | `sparse-orbit`, `sparse-aircraft`, `sparse-low`, `sparse-ground` |
@@ -516,6 +543,13 @@ PGM height rasters; `lab/phase02.rs` is a frozen comparison DEM.
 - ground refinement and local objects suspended;
 - publication still at ~150 ms so the globe can be inspected.
 
+The `world-descent` lab logs a `pilot_sample` per active descent, walk and
+ascent frame in `events.log`. It records real frame interval, clearance, speed,
+landing flags, local patch level, publication, streaming status, photo state,
+absolute eye and render origin. Include photo intervals when diagnosing visible
+stalls and separate them for timing comparisons. The existing motion summary
+skips frames waiting on photo readback.
+
 The diagnostics line from `TerrainView::diagnostic()` reports commit/generation,
 time, revision keys, overlay, resident count, deepest level, mesh-set hash,
 pending work, build counters, atlas timing/bytes, LOD budget/level, cache
@@ -536,19 +570,10 @@ report GPU and display numbers separately.
 - Displayed terrain can lag the simulation; the UI shows both times.
 - The prepared cache is 128 MiB. Large traversals can still evict and rebuild
   tiles.
-- Low air below ~500 m is level-capped at 15/16. At 100 m and 38 m the 4 px
-  target would need level 21/22, beyond `MAX_LEVEL = 19`; `sparse-low` would need
-  level 18 and ~64× its patch count. This is a deliberate cost limit.
-- The 1,880 km transition shoreline is refined to level 11 for mixed shore
-  patches, and the 10,000-patch budget reaches `budget_limited == 0`
-  (`lod_px 3.999`, ~113 s at 1600×1580). The moving orbit-zoom frame is smooth at
-  that level. The wide settled frame still shows patch-scale white/blue steps:
-  probes report full level-8–10 solid and water meshes at mixed adjacent levels,
-  while a scanline puts the visible boundary at ~level 7. The water polygon is
-  therefore coarser than the solid at the coast, not a missing mesh. Removing the
-  steps needs sub-patch water and sea-level clipping at one level for both sides
-  in mesh generation; further cut selection or apron work has not changed it.
-  Details and the failed buffer experiments are in `PLAN-RESULTS.md` P5.
+- Terrain detail is bounded by the active cut and viewport. During fast transit,
+  the coast and distant relief use fewer vertices until the camera slows.
+- The intermediate-orbit waterline can still show polygon stepping. The P5
+  experiments and original 1,880 km measurements are recorded in the results.
 - The worker command channel can reject commands when full.
 - GPU adapter availability is environment-dependent on macOS sandboxes.
 - `--check-gpu` exists because the rendering path expects R32Float texture

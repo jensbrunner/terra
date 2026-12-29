@@ -210,7 +210,7 @@ readability:
 ## 5. Current limitations
 
 These are the honest open issues at the end of Phase 10. The later visual
-sharpness programme (P0–P5 in the root `PLAN.md` and `PLAN-RESULTS.md`) changed
+sharpness programme (P0–P5 in `9a32374:PLAN.md` and `9a32374:PLAN-RESULTS.md`) changed
 the LOD budgets, buffers and cache described in [Landscape](04-landscape.md) and
 [Desktop application](05-rendering-app.md); its remaining open defect is the
 1,880 km shoreline steps recorded there.
@@ -252,7 +252,7 @@ the LOD budgets, buffers and cache described in [Landscape](04-landscape.md) and
 - The prepared terrain cache is 128 MiB after the sharpness work and can still
   thrash on long traversals.
 - Phase 01–10 is committed in `b082b50`; the P0–P5 visual sharpness changes
-  remain uncommitted in the working tree.
+  are committed in `9a32374`.
 
 ## 6. Next scientific workstream
 

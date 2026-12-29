@@ -45,10 +45,37 @@ impl Shape {
         (mesh, triangles, bytes)
     }
 
-    fn vertex(&mut self, position: Vec3, normal: Vec3, color: Vec3) {
+    pub(super) fn vertex(&mut self, position: Vec3, normal: Vec3, color: Vec3) {
         self.position.push(position.to_array());
         self.normal.push(normal.to_array());
         self.color.push(color.extend(1.0).to_array());
+    }
+
+    pub(super) fn instance(
+        &mut self,
+        source: &Self,
+        offset: Vec3,
+        rotation: Quat,
+        scale: f32,
+        tint: Vec3,
+    ) {
+        let start = self.position.len() as u32;
+        for ((position, normal), color) in source
+            .position
+            .iter()
+            .zip(&source.normal)
+            .zip(&source.color)
+        {
+            let p = offset + rotation * Vec3::from_array(*position) * scale;
+            let n = rotation * Vec3::from_array(*normal);
+            self.vertex(p, n, Vec4::from_array(*color).truncate() * tint);
+        }
+        self.indices
+            .extend(source.indices.iter().map(|&i| start + i));
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.indices.is_empty()
     }
 
     /// Append a closed tube of `sides` around each row, with radii per length
@@ -222,17 +249,17 @@ pub(super) fn tree(variant: usize, detail: usize) -> Shape {
     shape
 }
 
-/// Build the single grass clump: seventeen narrow blades in a deterministic golden-
+/// Build the single grass clump: twenty-five narrow blades in a deterministic golden-
 /// angle fan, with a brighter lit tip per blade. Opaque triangles, not alpha cards,
 /// so it needs no sorting and casts no shadow (the renderer adds
 /// `NotShadowCaster`).
 pub(super) fn grass() -> Shape {
     let mut shape = Shape::default();
-    for i in 0..17 {
+    for i in 0..25 {
         let angle = i as f32 * 2.39996;
         let out = Vec3::new(angle.cos(), 0.0, angle.sin());
         let across = out.cross(Vec3::Y);
-        let base = out * (0.050 * (i % 5) as f32);
+        let base = out * (0.090 * (i % 5) as f32);
         let h = 0.27 + 0.08 * (i % 4) as f32;
         let color = Vec3::new(0.155, 0.227, 0.056).lerp(
             Vec3::new(0.24, 0.198, 0.071),
@@ -267,4 +294,60 @@ pub(super) fn grass() -> Shape {
         ]);
     }
     shape
+}
+
+/// Weathered clasts with a buried base and irregular top facets. The three
+/// nominal shapes keep the same scale as the stems in the surface stream.
+pub(super) fn stone(variant: usize) -> Shape {
+    let mut shell = Shape::default();
+    let sides = [7, 9, 8][variant];
+    let height = [0.31, 0.43, 0.25][variant];
+    let spread = [
+        Vec2::new(0.52, 0.34),
+        Vec2::new(0.36, 0.46),
+        Vec2::new(0.49, 0.44),
+    ][variant];
+    let tint = [
+        Vec3::new(0.26, 0.22, 0.17),
+        Vec3::new(0.21, 0.22, 0.21),
+        Vec3::new(0.30, 0.25, 0.20),
+    ][variant];
+    shell.rings(sides, 4, |side, row| {
+        let angle = std::f32::consts::TAU * (side as f32 + 0.24 * row as f32) / sides as f32;
+        let irregular = (angle * 3.0 + variant as f32).cos() + 0.38 * (angle * 5.0).sin();
+        let r = [0.70, 1.0, 0.76, 0.13][row as usize] * (1.0 + 0.18 * irregular);
+        (
+            Vec3::new(
+                r * spread.x * angle.cos() + 0.075 * row as f32,
+                [-0.22, 0.04, height * 0.70, height][row as usize] + 0.044 * irregular,
+                r * spread.y * angle.sin(),
+            ),
+            Vec3::Y,
+            tint * (0.91 + 0.19 * irregular),
+        )
+    });
+    let top = (3 * sides) as usize;
+    for side in 1..sides - 1 {
+        shell
+            .indices
+            .extend([top as u32, top as u32 + side + 1, top as u32 + side]);
+    }
+
+    let mut facets = Shape::default();
+    for &[a, b, c] in shell.indices.as_chunks::<3>().0 {
+        let [p, q, r] = [a, b, c].map(|i| Vec3::from_array(shell.position[i as usize]));
+        let normal = (q - p).cross(r - p).normalize_or_zero();
+        let offset = facets.position.len() as u32;
+        for i in [a, b, c] {
+            let color = Vec4::from_array(shell.color[i as usize]).truncate();
+            let smooth = Vec3::from_array(shell.position[i as usize]) - Vec3::Y * height * 0.42;
+            facets.vertex(
+                Vec3::from_array(shell.position[i as usize]),
+                (normal + 0.37 * smooth.normalize_or_zero()).normalize_or_zero(),
+                color,
+            );
+        }
+        facets.indices.extend([offset, offset + 1, offset + 2]);
+    }
+    facets
 }

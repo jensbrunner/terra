@@ -54,8 +54,9 @@ use glam::DVec3;
 use terra_core::{PLANET_RADIUS_M, time::MILLIS_PER_YEAR};
 
 use crate::{
-    Atlas, CameraRig, Mode,
+    Atlas, CameraRig,
     invocation::Args,
+    lab::{Mode, Pose},
     mountain_flight_start,
     photo::Photo,
     terrain_render::TerrainView,
@@ -179,13 +180,15 @@ pub fn drive(
             Run::Max(mode) => mode,
             Run::Stress => Mode::Flight,
         };
-        rig.mode = mode;
         if mode == Mode::Flight {
             let position = mountain_flight_start(world);
             replay.start_direction = position;
             replay.east = crate::camera::tangent(position).0;
             replay.latitude_deg = position.z.asin().to_degrees();
-            rig.direction = position;
+            rig.hold_pose(Pose::approach(position));
+        } else {
+            let pose = Pose::globe(rig.direction);
+            rig.hold_pose(pose);
         }
         if matches!(replay.run, Run::Max(_)) {
             input
@@ -208,8 +211,11 @@ pub fn drive(
             let t = ((elapsed - 3.0) / out_seconds).clamp(0.0, 2.0);
             let distance_m = (1.0 - (1.0 - t).abs()) * 220_000.0;
             let angle = distance_m / PLANET_RADIUS_M;
-            rig.direction = replay.start_direction * angle.cos() + replay.east * angle.sin();
-            rig.heading = 0.19;
+            let direction = replay.start_direction * angle.cos() + replay.east * angle.sin();
+            rig.hold_pose(Pose {
+                heading: 0.19,
+                ..Pose::approach(direction)
+            });
             // One PNG per quarter of the profile (five waypoints, 0..=2 → 0..=4).
             let checkpoint = (t * 2.0).floor() as usize;
             if checkpoint != replay.last_stop && (elapsed > 2.7 && elapsed < 20.0) {

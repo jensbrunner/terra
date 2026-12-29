@@ -92,7 +92,7 @@ a cloned `Latest` containing `Arc<WorldSnapshot>`, publication timestamps,
 `Revisions`, generation counter, speed, achieved years/second and status text.
 
 The terrain pipeline is a second asynchronous stage. It computes an LOD cut from
-the camera, builds missing tiles on a worker thread, stages uploads in bounded
+the camera, builds missing tiles under a single coordinator, stages uploads in bounded
 chunks, and keeps the previous compatible cut visible until a replacement is
 ready. See [Desktop application](05-rendering-app.md).
 
@@ -220,7 +220,7 @@ run on 8 Myr and 4 Myr schedules respectively.
 | --- | --- |
 | `main` | App setup, flags, sun, capture, local objects |
 | `worker` | Simulation thread and command channel |
-| `camera` | Orbit/aircraft/ground rig, input, origin rebasing |
+| `camera` | Continuous first-person rig, input, origin rebasing |
 | `terrain_render` | Cut requests, tile build cache, staged uploads, orbital atlas |
 | `material` | `GroundSurface` material extension and shader uniforms |
 | `lighting` | Atmosphere medium, cascades, sky fill, inspection lighting |

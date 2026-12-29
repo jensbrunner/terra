@@ -13,7 +13,8 @@
 //! * **select** computes an LOD cut from `CameraRig::terrain_view()` through
 //!   `terra_landscape::cut`, then diffs it against the resident cut using the
 //!   `SolidKey`/`WaterKey`/`AppearanceKey` revision hierarchy.
-//! * **build** runs on one thread that owns the `Landscape` and `BuildCache`. A job
+//! * **build** has one coordinator owning the `Landscape` and `BuildCache`. It
+//!   distributes independent tiles among up to six scoped workers. A job
 //!   is replaceable and cancellable: a newer batch overwrites the input slot, and a
 //!   result is published only when every requested tile finished and no cancel flag
 //!   was set. A failed, cancelled or expired batch leaves the previous cut intact.
@@ -41,8 +42,8 @@
 //! authoritative until commit. `Uploads` holds the batch id and asset ids;
 //! `note_uploaded` flips `ready` once `RenderAssets<RenderMesh>` and
 //! `RenderAssets<GpuImage>` can resolve all of them. A tile therefore never appears
-//! as an empty or half-textured patch. Ground mode and vegetation separately wait
-//! for a committed patch before they trust the location.
+//! as an empty or half-textured patch. Landing and vegetation wait for a committed
+//! patch before using its surface.
 //!
 //! # Origin
 //!
@@ -195,6 +196,7 @@ fn setup_materials(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     options: Res<crate::RenderOptions>,
 ) {
     let solid = StandardMaterial {
@@ -217,10 +219,14 @@ fn setup_materials(
         cull_mode: None,
         ..default()
     };
+    let mut ground = GroundSurface::new(*options, false);
+    if options.detail {
+        crate::material::prepare_ground_detail(&mut ground, &mut images);
+    }
     commands.insert_resource(Materials {
         natural_solid: terrain_materials.add(TerrainMaterial {
             base: solid.clone(),
-            extension: GroundSurface::new(*options, false),
+            extension: ground,
         }),
         natural_water: terrain_materials.add(TerrainMaterial {
             base: water.clone(),
@@ -340,19 +346,19 @@ impl BuildCache {
         }
     }
 
-    /// Fetch or build a tile, charging its buffer size against the cache budget.
-    ///
-    /// A tile larger than the whole budget is returned without being cached, so a
-    /// single huge patch can never empty the cache.
-    fn tile(&mut self, landscape: &Landscape, patch: Patch) -> Tile {
+    /// Apply accesses in cut order, irrespective of worker completion order.
+    fn record(&mut self, tile: &Tile, hit: bool) {
         self.clock += 1;
-        if let Some((tile, _, used)) = self.tiles.get_mut(&patch) {
-            *used = self.clock;
+        let patch = tile.patch;
+        if hit {
             self.hits += 1;
-            return tile.clone();
+        } else {
+            self.misses += 1;
         }
-        self.misses += 1;
-        let tile = landscape.tile(patch);
+        if let Some((_, _, used)) = self.tiles.get_mut(&patch) {
+            *used = self.clock;
+            return;
+        }
         let bytes = tile.buffer_bytes();
         if bytes <= PREPARED_BYTES {
             while self.bytes + bytes > PREPARED_BYTES {
@@ -366,7 +372,6 @@ impl BuildCache {
             self.tiles.insert(patch, (tile.clone(), bytes, self.clock));
             self.bytes += bytes;
         }
-        tile
     }
 }
 
@@ -385,6 +390,128 @@ struct TileRequest {
 struct BakedTile {
     tile: Tile,
     colors: TileColors,
+}
+
+/// Bake independent tiles against a read-only snapshot and cache. Workers
+/// never publish partial cuts or mutate the LRU. Keep tiny updates serial.
+fn bake_tiles(
+    job: &Batch,
+    source: &Landscape,
+    cache: &mut BuildCache,
+    refine: bool,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Vec<BakedTile> {
+    let bake = |request: &TileRequest| {
+        let cached = if refine && request.reusable.is_none() {
+            cache.tiles.get(&request.patch)
+        } else {
+            None
+        };
+        let tile = if let Some(mut tile) = request.reusable.clone() {
+            if request.refresh_water {
+                source.update_water(&mut tile);
+            }
+            tile
+        } else if let Some((tile, _, _)) = cached {
+            tile.clone()
+        } else {
+            source.tile(request.patch)
+        };
+        let recipe = (job.overlay, job.options.nearest, job.options.detail);
+        let solid = request.recolor_solid || request.reusable.is_none();
+        let water = job.options.water
+            && (request.refresh_water
+                || request.reusable.is_none()
+                || request.overlay_changed
+                || (request.recolor_solid && job.overlay != Overlay::Natural));
+        let colors = if job.overlay == Overlay::Revision {
+            let color = job.revisions.diagnostic_rgb();
+            TileColors {
+                material_detail: Default::default(),
+                terrain: vec![
+                    color;
+                    if solid {
+                        tile.terrain.position.len()
+                    } else {
+                        0
+                    }
+                ],
+                water: vec![color; if water { tile.water.position.len() } else { 0 }],
+                cover: Vec::new(),
+            }
+        } else {
+            let (terrain, material_detail, cover) = if solid {
+                source.paint_solid(
+                    &tile,
+                    recipe.0,
+                    recipe.1,
+                    recipe.2,
+                    job.options.orbital_view == orbital::AtlasView::Natural,
+                )
+            } else {
+                Default::default()
+            };
+            TileColors {
+                terrain,
+                material_detail,
+                cover,
+                water: if water {
+                    source.water_colors(&tile, recipe.0, recipe.1, recipe.2)
+                } else {
+                    Vec::new()
+                },
+            }
+        };
+        (BakedTile { tile, colors }, cached.is_some())
+    };
+    let count = job.request.len();
+    let lanes = if refine && count >= 32 {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_sub(2)
+            .clamp(1, 6)
+    } else {
+        1
+    };
+    // Requests are sorted by face and level. Stripe the expensive regional
+    // tiles across workers, then restore request order before updating the LRU.
+    let mut ready: Vec<_> = (0..count).map(|_| None).collect();
+    let run = |lane: usize| {
+        job.request
+            .iter()
+            .enumerate()
+            .skip(lane)
+            .step_by(lanes)
+            .take_while(|_| !cancelled())
+            .map(|(index, request)| (index, bake(request)))
+            .collect::<Vec<_>>()
+    };
+    thread::scope(|scope| {
+        let handles: Vec<_> = (1..lanes)
+            .map(|lane| scope.spawn(move || run(lane)))
+            .collect();
+        for (index, tile) in run(0).into_iter().chain(
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap()),
+        ) {
+            ready[index] = Some(tile);
+        }
+    });
+    if cancelled() {
+        return Vec::new();
+    }
+    ready
+        .into_iter()
+        .zip(&job.request)
+        .map(|(result, request)| {
+            let (baked, hit) = result.expect("uncancelled tile");
+            if refine && request.reusable.is_none() {
+                cache.record(&baked.tile, hit);
+            }
+            baked
+        })
+        .collect()
 }
 
 /// The single input/output slot shared with the terrain thread.
@@ -479,71 +606,7 @@ impl TerrainWorker {
                         job.request = selection.requests(&cut.patches);
                         job.cut = cut.patches;
                     }
-                    let mut ready = Vec::with_capacity(job.request.len());
-                    for request in &job.request {
-                        if cancelled() {
-                            break;
-                        }
-                        let tile = if let Some(mut tile) = request.reusable.clone() {
-                            if request.refresh_water {
-                                source.update_water(&mut tile);
-                            }
-                            tile
-                        } else if refine {
-                            cache.tile(source, request.patch)
-                        } else {
-                            source.tile(request.patch)
-                        };
-                        let recipe = (job.overlay, job.options.nearest, job.options.detail);
-                        let solid = request.recolor_solid || request.reusable.is_none();
-                        let water = job.options.water
-                            && (request.refresh_water
-                                || request.reusable.is_none()
-                                || request.overlay_changed
-                                || (request.recolor_solid && job.overlay != Overlay::Natural));
-                        let colors = if job.overlay == Overlay::Revision {
-                            let color = job.revisions.diagnostic_rgb();
-                            TileColors {
-                                material_detail: Default::default(),
-                                terrain: vec![
-                                    color;
-                                    if solid {
-                                        tile.terrain.position.len()
-                                    } else {
-                                        0
-                                    }
-                                ],
-                                water: vec![
-                                    color;
-                                    if water { tile.water.position.len() } else { 0 }
-                                ],
-                                cover: Vec::new(),
-                            }
-                        } else {
-                            let (terrain, material_detail, cover) = if solid {
-                                source.paint_solid(
-                                    &tile,
-                                    recipe.0,
-                                    recipe.1,
-                                    recipe.2,
-                                    job.options.orbital_view == orbital::AtlasView::Natural,
-                                )
-                            } else {
-                                Default::default()
-                            };
-                            TileColors {
-                                terrain,
-                                material_detail,
-                                cover,
-                                water: if water {
-                                    source.water_colors(&tile, recipe.0, recipe.1, recipe.2)
-                                } else {
-                                    Vec::new()
-                                },
-                            }
-                        };
-                        ready.push(BakedTile { tile, colors });
-                    }
+                    let ready = bake_tiles(&job, source, &mut cache, refine, &cancelled);
                     let atlas = job.atlas_size.and_then(|size| {
                         (!cancelled())
                             .then(|| {
@@ -1077,6 +1140,53 @@ const LIVE_REFINED_REFRESH: Duration = Duration::from_millis(1250);
 /// until it does.
 const BATCH_DEADLINE: Duration = Duration::from_secs(120);
 
+/// Close camera poses share a cut. Compare with the submitted pose so many
+/// small moves eventually trigger a refresh.
+fn similar_view(old: cut::View, new: cut::View, clearance_m: f64) -> bool {
+    old.eye_m.distance(new.eye_m) < (0.45 + clearance_m * 0.002)
+        && old.forward.dot(new.forward) > 0.9995
+        && old.maximum_level == new.maximum_level
+        && old.budget == new.budget
+        && old.focal_pixels == new.focal_pixels
+        && old.half_angle == new.half_angle
+        && old.refine_at.map(|(_, level)| level) == new.refine_at.map(|(_, level)| level)
+}
+
+/// Abandon a slow cut after departing its region or entering landing range.
+/// A short transit batch can finish while travelling so motion keeps publishing.
+fn superseded_view(batch: &Batch, current: cut::View, clearance_m: f64) -> bool {
+    let Some(selection) = &batch.selection else {
+        return false;
+    };
+    obsolete_flight_target(selection.view, current, clearance_m)
+}
+
+fn obsolete_flight_target(requested: cut::View, current: cut::View, clearance_m: f64) -> bool {
+    let landing = |view: cut::View| {
+        view.refine_at
+            .is_some_and(|(_, level)| level >= crate::camera::GROUND_READY_LEVEL)
+    };
+    // Never cancel a vertical approach just because its eye moved. Abandon
+    // the prediction if the pilot diverts beyond its local neighbourhood,
+    // or climbs back out of a low-altitude cut at transit speed.
+    let diverted = landing(requested)
+        && requested
+            .eye_m
+            .normalize()
+            .distance(current.eye_m.normalize())
+            * terra_core::PLANET_RADIUS_M
+            > 120.0;
+    let climbing = current.budget <= 700
+        && clearance_m > 30_000.0
+        && current.eye_m.length() - requested.eye_m.length() > 0.8 * clearance_m;
+    diverted
+        || climbing
+        || (landing(current) && !landing(requested))
+        || (requested.budget > 900
+            && current.budget <= 700
+            && requested.eye_m.distance(current.eye_m) > (120.0_f64).max(0.16 * clearance_m))
+}
+
 /// Drive the display cut: cancel stale work, drain staging, commit when resident,
 /// and at most every 90 ms start the next selection.
 ///
@@ -1105,12 +1215,14 @@ pub fn update_terrain(
     let generation = atlas.latest.generation;
     let draining = atlas.latest.speed == Speed::Max;
     let now = Instant::now();
+    let requested_view = camera.terrain_view();
     // `relevant` is the cancel test: same world, same generation, same overlay, and
     // at Max only a root-only batch is still wanted.
     let relevant = |batch: &Batch| {
         batch.generation == generation
             && batch.snapshot.world_id == world.world_id
             && batch.overlay == overlay
+            && !superseded_view(batch, requested_view, camera.altitude_m)
             && (!draining
                 || (batch.selection.is_none()
                     && !matches!(batch.atlas_size, Some(orbital::REFINED | orbital::LARGE))
@@ -1251,9 +1363,12 @@ pub fn update_terrain(
     let color_matches =
         !overlay_changed && active_keys.is_some_and(|active| active.appearance == keys.appearance);
     let selection = if cut.is_empty() {
-        let view = camera.terrain_view();
-        // Same request as last time with unchanged revisions: nothing to do at all.
-        if terrain.last_view == Some(view) && active_keys == Some(keys) {
+        let view = requested_view;
+        if terrain
+            .last_view
+            .is_some_and(|last| similar_view(last, view, camera.altitude_m))
+            && active_keys == Some(keys)
+        {
             return;
         }
         terrain.last_view = Some(view);
@@ -1319,7 +1434,11 @@ pub fn update_terrain(
         let had_compatible_bed = active_atlas.is_some_and(|a| a.key.solid.bed == keys.solid.bed);
         let size = if draining || emergency_coarse || !had_compatible_bed {
             orbital::COARSE
-        } else if (500_000.0..5_000_000.0).contains(&camera.altitude_m) {
+        } else if active_atlas.is_some_and(|a| a.size == orbital::LARGE)
+            || (camera.viewport.y >= 2000.0
+                && requested_view.budget > 900
+                && (500_000.0..5_000_000.0).contains(&camera.altitude_m))
+        {
             orbital::LARGE
         } else {
             orbital::REFINED
@@ -1406,29 +1525,25 @@ fn commit(
     // Swap the atlas into both natural materials before anything becomes visible, so
     // the first drawn frame already samples the new bake.
     if let Some(mut atlas) = uploading.atlas {
+        let region = uploading.region.as_ref();
         for handle in [
             &resources.materials.natural_solid,
             &resources.materials.natural_water,
         ] {
-            resources.natural.get_mut(handle).unwrap().extension.atlas = Some(atlas.handle.clone());
+            let mut material = resources.natural.get_mut(handle).unwrap();
+            material.extension.atlas = Some(atlas.handle.clone());
+            material.extension.region = region.map(|staged| staged.handle.clone());
         }
         atlas.publication.upload = atlas.submitted.elapsed();
         atlas.publication.latency = uploading.batch.submitted.elapsed();
+        if let Some(region) = region
+            && let Some(publication) = &mut atlas.publication.region
+        {
+            publication.upload = region.submitted.elapsed();
+        }
+        // Mesh-only commits leave both image bindings and their metadata intact.
         active.atlas = Some(atlas.publication);
         terrain.atlas_uploads += 1;
-    }
-    for handle in [
-        &resources.materials.natural_solid,
-        &resources.materials.natural_water,
-    ] {
-        let extension = &mut resources.natural.get_mut(handle).unwrap().extension;
-        extension.region = uploading.region.as_ref().map(|r| r.handle.clone());
-    }
-    if let Some(region) = uploading.region
-        && let Some(publication) = active.atlas.as_mut()
-        && let Some(region_publication) = &mut publication.region
-    {
-        region_publication.upload = region.submitted.elapsed();
     }
     // Drop resident tiles that left the cut. The staged replacements are still
     // hidden at this point, so this is the only moment the patch set can shrink.
@@ -1800,6 +1915,100 @@ pub fn move_origin(
     if origin.is_changed() {
         for (anchor, mut transform) in &mut query {
             transform.translation = (anchor.0 - origin.0).as_vec3();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terra_core::{
+        PLANET_RADIUS_M,
+        simulation::{Simulation, WorldSettings},
+    };
+
+    #[test]
+    fn a_dive_keeps_its_target_until_diversion_or_departure() {
+        let mut dive = CameraRig::default().terrain_view();
+        dive.eye_m = DVec3::X * (PLANET_RADIUS_M + 500_000.0);
+        dive.refine_at = Some((DVec3::X, crate::camera::GROUND_READY_LEVEL));
+        dive.budget = 460;
+        let mut low = dive;
+        low.eye_m = DVec3::X * (PLANET_RADIUS_M + 50.0);
+        assert!(!obsolete_flight_target(dive, low, 50.0));
+        low.eye_m.y = 300.0;
+        assert!(obsolete_flight_target(dive, low, 50.0));
+        let mut departure = dive;
+        departure.refine_at = None;
+        departure.budget = 700;
+        assert!(obsolete_flight_target(low, departure, 500_000.0));
+        assert!(obsolete_flight_target(departure, dive, 500_000.0));
+    }
+
+    #[test]
+    fn concurrent_tiles_keep_request_order_and_cancel_without_cache_changes() {
+        let snapshot = Arc::new(
+            Simulation::new(WorldSettings {
+                frequency: 2,
+                ..default()
+            })
+            .unwrap()
+            .snapshot(),
+        );
+        let source = Landscape::new(Arc::clone(&snapshot));
+        let request = Face::ALL
+            .into_iter()
+            .flat_map(|face| TileKey::root(face).children())
+            .flat_map(TileKey::children)
+            .take(37)
+            .map(|key| TileRequest {
+                patch: Patch::unstitched(key),
+                reusable: None,
+                refresh_water: true,
+                recolor_solid: true,
+                overlay_changed: false,
+            })
+            .collect();
+        let batch = Batch {
+            generation: 0,
+            revisions: Revisions::of(&snapshot),
+            snapshot,
+            overlay: Overlay::Natural,
+            options: crate::RenderOptions::parse(&crate::Args::default()),
+            cut: Vec::new(),
+            selection: None,
+            cut_stats: (0.0, 0, 0),
+            cache_stats: (0, 0, 0),
+            source: None,
+            request,
+            atlas_size: None,
+            region_spec: None,
+            submitted: Instant::now(),
+            published_at: Instant::now(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        let mut cache = BuildCache::default();
+        cache.scope(batch.revisions);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || calls.fetch_add(1, Ordering::Relaxed) >= 3;
+        assert!(bake_tiles(&batch, &source, &mut cache, true, &cancelled).is_empty());
+        assert_eq!((cache.bytes, cache.clock), (0, 0));
+        let serial = bake_tiles(&batch, &source, &mut cache, false, &|| false);
+        for _ in 0..2 {
+            let baked = bake_tiles(&batch, &source, &mut cache, true, &|| false);
+            assert_eq!(baked.len(), 37);
+            for (a, b) in baked.iter().zip(&serial) {
+                assert_eq!(a.tile.patch, b.tile.patch);
+                assert_eq!(a.tile.terrain.position, b.tile.terrain.position);
+                assert_eq!(a.tile.terrain.normal, b.tile.terrain.normal);
+                assert_eq!(a.tile.water.indices, b.tile.water.indices);
+                assert_eq!(a.colors.terrain, b.colors.terrain);
+                assert_eq!(a.colors.water, b.colors.water);
+            }
+        }
+        assert_eq!((cache.hits, cache.misses), (37, 37));
+        for (i, request) in batch.request.iter().enumerate() {
+            assert_eq!(cache.tiles[&request.patch].2, 38 + i);
         }
     }
 }

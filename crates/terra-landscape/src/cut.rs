@@ -176,6 +176,10 @@ pub fn select_coastal(
             && TileKey::at(anchor, key.level()) == key
         {
             1e12 + f64::from(level - key.level())
+        } else if let Some((anchor, MAX_LEVEL)) = view.refine_at
+            && let Some(distance) = foot_detail_distance(key, anchor)
+        {
+            1e10 - distance
         } else {
             projected
         };
@@ -394,6 +398,21 @@ fn cover(mut key: TileKey, leaves: &BTreeSet<TileKey>) -> Option<TileKey> {
     }
 }
 
+/// Keep a walkable neighbourhood refined in all directions. Each radius is
+/// measured to a conservative bound of the candidate rather than to its centre.
+fn foot_detail_distance(key: TileKey, anchor: DVec3) -> Option<f64> {
+    let radius = match key.level() {
+        0..=15 => 108.0,
+        16 => 84.0,
+        17 => 41.0,
+        18 => 17.0,
+        _ => return None,
+    };
+    let metres = key.center().distance(anchor) * PLANET_RADIUS_M;
+    let bound = 1.42 * PLANET_RADIUS_M / f64::from(1_u32 << key.level());
+    (metres - bound < radius).then_some(metres)
+}
+
 impl View {
     /// Whether a tile is inside the view cone and above the horizon.
     fn sees(&self, key: TileKey) -> bool {
@@ -447,15 +466,11 @@ impl View {
             min_radius_m,
             max_radius_m,
         } = error_m(key);
-        // In the mid-orbit band the coastline is a silhouette, so force every
-        // mixed shore patch to level 11. The 10,000 budget covers the measured
-        // ~9,100-tile cut with `budget_limited == 0`.
-        // In the mid-orbit band the coastline is a silhouette, so force every
-        // mixed shore patch to level 11. The 10,000 budget covers the measured
-        // ~9,200-tile cut with `budget_limited == 0`.
+        // The forced coast treatment is reserved for explicitly large cuts.
+        // A bounded navigation cut ranks shores and relief in screen pixels.
         let intermediate =
             (500_000.0..5_000_000.0).contains(&(view.eye_m.length() - PLANET_RADIUS_M));
-        if intermediate && shore_error_m > 0.0 && key.level() < 11 {
+        if view.budget >= 8_000 && intermediate && shore_error_m > 0.0 && key.level() < 11 {
             return 1e12 + f64::from(11 - key.level());
         }
         // Shore displacement is a silhouette problem at orbital range; below
@@ -657,6 +672,52 @@ mod tests {
         assert_eq!(cut.patches.iter().map(|p| p.key.level()).max(), Some(11));
         // Without the buffer the flat view stays at the six roots.
         assert_eq!(select(&view, &BTreeSet::new(), flat).patches.len(), 6);
+    }
+
+    #[test]
+    fn walking_neighbourhood_refines_flat_ground_even_behind_the_camera() {
+        let direction = DVec3::new(1.0, 1.0, 0.007).normalize();
+        let cut = select(
+            &View {
+                eye_m: direction * (PLANET_RADIUS_M + 1.68),
+                forward: DVec3::Z,
+                focal_pixels: 900.0,
+                half_angle: 0.65,
+                target_error_pixels: 1.8,
+                maximum_level: MAX_LEVEL,
+                minimum_level: 1,
+                budget: 460,
+                refine_at: Some((direction, MAX_LEVEL)),
+                target_vertex_pixels: None,
+            },
+            &BTreeSet::new(),
+            |_| Deviation {
+                error_m: 0.0,
+                shore_error_m: 0.0,
+                min_radius_m: PLANET_RADIUS_M,
+                max_radius_m: PLANET_RADIUS_M,
+            },
+        );
+        assert!(cut.patches.len() <= 460);
+        let leaves = cut.patches.iter().map(|p| p.key).collect();
+        let east = DVec3::Z.cross(direction).normalize();
+        let north = direction.cross(east);
+        for offset in [east, -east, north, -north] {
+            let near = (direction + offset * (10.0 / PLANET_RADIUS_M)).normalize();
+            assert_eq!(
+                cover(TileKey::at(near, MAX_LEVEL), &leaves)
+                    .unwrap()
+                    .level(),
+                MAX_LEVEL
+            );
+            let away = (direction + offset * (65.0 / PLANET_RADIUS_M)).normalize();
+            assert!(
+                cover(TileKey::at(away, MAX_LEVEL), &leaves)
+                    .unwrap()
+                    .level()
+                    >= MAX_LEVEL - 2
+            );
+        }
     }
 
     #[test]
