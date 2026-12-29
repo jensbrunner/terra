@@ -36,6 +36,12 @@ pub enum Site {
     Open,
     /// Woods that lose their leaves.
     Temperate,
+    /// The snout of a glacier among mountains.
+    Glacier,
+    /// A valley that ice has left.
+    Trough,
+    /// The same, drowned by the sea.
+    Fjord,
     /// A sizeable river through wooded lowland.
     River,
 }
@@ -122,6 +128,9 @@ impl Shot {
             "beach" => Site::Beach,
             "open" => Site::Open,
             "temperate" => Site::Temperate,
+            "glacier" => Site::Glacier,
+            "trough" => Site::Trough,
+            "fjord" => Site::Fjord,
             other => panic!("unknown site {other}"),
         };
         let n: Vec<f64> = numbers
@@ -149,7 +158,8 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                 };
                 let i = at(0, 0);
                 let h = bake.height[i];
-                let [temperature, rain, drained, relief] = bake.climate[i];
+                let [temperature, rain, shaped, relief] = bake.climate[i];
+                let drained = bake.drained[i];
                 let [trees, _, ice, _] = bake.ground[i];
                 let ring =
                     [(3, 0), (-3, 0), (0, 3), (0, -3)].map(|(dx, dy)| bake.height[at(dx, dy)]);
@@ -168,6 +178,16 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                         if h > 60.0 && h < 700.0 && (9.0..12.0).contains(&temperature) =>
                     {
                         trees * 900.0 + (high - low).min(600.0)
+                    }
+                    Site::Glacier if (60.0..500.0).contains(&ice) && relief > 0.3 => {
+                        relief * 900.0 - (ice - 200.0).abs() + (high - low).min(1500.0)
+                            - (temperature + 4.0).abs() * 60.0
+                    }
+                    Site::Trough if h > 20.0 && ice < 1.0 && relief > 0.3 => {
+                        shaped * 1500.0 + (high - low).min(1500.0) + temperature.min(6.0) * 60.0
+                    }
+                    Site::Fjord if h < -20.0 && dry >= 3 && ice < 1.0 && relief > 0.2 => {
+                        shaped * 1500.0 + high.min(1500.0)
                     }
                     Site::Forest if h > 80.0 && h < 900.0 => {
                         trees * 1500.0 + (high - low).min(700.0) + relief * 300.0

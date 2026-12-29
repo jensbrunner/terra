@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 14;
+const CACHE_VERSION: u32 = 17;
 /// Baked worlds kept on disk.
 const KEPT: usize = 5;
 
@@ -94,6 +94,7 @@ fn write(path: &Path, bake: &Bake) -> io::Result<()> {
     file.write_all(bytemuck::cast_slice(&bake.height))?;
     file.write_all(bytemuck::cast_slice(&bake.climate))?;
     file.write_all(bytemuck::cast_slice(&bake.ground))?;
+    file.write_all(bytemuck::cast_slice(&bake.drained))?;
     let rivers = &bake.rivers;
     for count in [rivers.reaches.len(), rivers.lists.len()] {
         file.write_all(&(count as u64).to_le_bytes())?;
@@ -113,11 +114,13 @@ fn read(path: &Path, size: usize) -> io::Result<Bake> {
         height: vec![0.0; count],
         climate: vec![[0.0; 4]; count],
         ground: vec![[0.0; 4]; count],
+        drained: vec![0.0; count],
         rivers: Rivers::default(),
     };
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.height))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.climate))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.ground))?;
+    file.read_exact(bytemuck::cast_slice_mut(&mut bake.drained))?;
     let mut counts = [0; 2];
     for count in &mut counts {
         let mut bytes = [0; 8];

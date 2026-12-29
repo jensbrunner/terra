@@ -56,7 +56,7 @@ pub fn debug_map(bake: &Bake, path: &Path, center: DVec2, span: f64, width: u32)
             let dx = bake.height[at(lon + e / lat.cos(), lat)] - h;
             let dy = bake.height[at(lon, lat + e)] - h;
             let shade = (0.75 + (-dx + dy) / 2500.0).clamp(0.15, 1.3);
-            let river = bake.climate[i][2];
+            let river = bake.drained[i];
             let mut c = if h <= 0.0 {
                 let t = (-h / 5000.0).clamp(0.0, 1.0);
                 [70.0 - 50.0 * t, 130.0 - 70.0 * t, 170.0 - 60.0 * t]

@@ -133,9 +133,12 @@ fn fragment(in: Vertex) -> Gbuffer {
     var total = 0.0;
     var top = 0.0;
     let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
-    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, snow * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5);
+    let weights = array<f32, 7>(rock, c.scree, 0.35 + 0.65 * (1.0 - grassy), grassy * 1.2, max(c.shore, max(c.bank, c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, max(snow, c.iced) * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5);
+    // Where snow has melted off a glacier its ice is grey-blue, and streaked with rubble.
+    let streak = smoothstep(0.05, 0.35, patches + small * 0.6);
+    let bare_ice = mix(vec3f(0.40, 0.50, 0.58), vec3f(0.20, 0.20, 0.19), streak * 0.6);
     // Crowns shade each other, so a wood seen from above is darker than its leaves.
-    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), vec3f(0.80, 0.84, 0.88), c.leaves * CANOPY_SHADE);
+    let colors = array<vec3f, 7>(c.stone, c.stone * 0.95, floor_color, c.turf, mix(vec3f(0.40, 0.33, 0.22), c.earth, 0.35 * c.dry), mix(bare_ice, vec3f(0.80, 0.84, 0.88), snow), c.leaves * CANOPY_SHADE);
     var tint = 0.0;
     for (var m = 0u; m < 7u; m++) {
         if (weights[m] < 0.02) { continue; }
@@ -170,7 +173,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let proud = mix(1.0, 3.5, smoothstep(1200.0, 8000.0, t.texel));
     let raised = normalize(up * dot(n, up) + (n - up * dot(n, up)) * proud);
     let shaded = normalize(raised + (bump - n * dot(bump, n)) * (1.0 - smoothstep(60e3, 250e3, distance)));
-    let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, crease), 0.02, 1.0);
+    let hollow = clamp(0.35 + 0.65 * smoothstep(-1.1, 0.3, min(crease, 1.0)), 0.02, 1.0);
     // Lit like the trees it stands for. From space a forest is one dark, matt surface.
     let space = smoothstep(60e3, 250e3, distance);
     let leafy = select(0.9, 2.0, canopy * (1.0 - space) > dither * 0.98 + 0.01);

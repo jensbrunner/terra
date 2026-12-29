@@ -46,6 +46,11 @@ pub struct Rivers {
     pub lists: Vec<u32>,
 }
 
+/// How wide a lake of a given depth is drawn, metres.
+fn lake_m(depth: f32) -> f32 {
+    (depth * 34.0).min(3600.0)
+}
+
 fn width_m(flow: f32) -> f32 {
     // About twice nature's proportions, so rivers still read from the air.
     // Streams start as a trickle, not as a full channel.
@@ -85,6 +90,14 @@ struct Knot {
     at: DVec3,
     level: f32,
     flow: f32,
+    /// Least width, metres: that of the lake it runs through.
+    lake: f32,
+}
+
+impl Knot {
+    fn width(self) -> f32 {
+        width_m(self.flow).max(self.lake)
+    }
 }
 
 /// How a river swings at a point: loops since the mouth, and how far to each side.
@@ -109,17 +122,13 @@ impl Knot {
             at: (self.at + other.at) * 0.5,
             level: (self.level + other.level) * 0.5,
             flow: (self.flow + other.flow) * 0.5,
+            lake: (self.lake + other.lake) * 0.5,
         }
     }
 }
 
-/// Drained area, scaled down where a planet is so wet that it would be all rivers. While the first
-/// steam still hangs over dry rock there are none: the rain has no sea to run to.
+/// Drained area, scaled down where a planet is so wet that it would be all rivers.
 fn thin_out(height: &[f32], drained: &[f32]) -> Vec<f32> {
-    let sea = height.par_iter().filter(|h| **h <= 0.0).count();
-    if sea < height.len() / 20 {
-        return vec![0.0; height.len()];
-    }
     let mut most: Vec<f32> = (0..height.len())
         .into_par_iter()
         .filter(|&i| height[i] > 0.0 && drained[i] > SPRING)
@@ -133,9 +142,17 @@ fn thin_out(height: &[f32], drained: &[f32]) -> Vec<f32> {
     drained.par_iter().map(|d| d * ease).collect()
 }
 
-pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> Rivers {
+pub(crate) fn trace(
+    size: usize,
+    height: &[f32],
+    surface: &Map,
+    flow: &Flow,
+    ice: &[f32],
+    lakes: &[f32],
+) -> Rivers {
     let drained = thin_out(height, &flow.drained);
-    let wet = |i: usize| height[i] > 0.0 && drained[i] > SPRING;
+    // Under ice water runs unseen, and a river begins at the snout.
+    let wet = |i: usize| height[i] > 0.0 && drained[i] > SPRING && ice[i] < 30.0;
     // Rivers wander inside their cell instead of joining cell centres.
     let place = |i: usize| {
         let d = direction_of(size, i);
@@ -182,6 +199,7 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
         at: place(i),
         level: if height[i] > 0.0 { level[i] } else { 0.0 },
         flow: drained[i],
+        lake: lake_m(lakes[i]),
     };
     let course = |i: usize| {
         let here = knot(i);
@@ -279,6 +297,7 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
             // Sink into hollows between knots where that still runs downhill.
             level: level.min(surface.sample(at) - 1.5).max(c.level.min(level)),
             flow: mix(a.flow, b.flow, c.flow),
+            lake: mix(a.lake, b.lake, c.lake),
         }
     };
     // A point of the river as drawn, `share` of its swing kept.
@@ -340,8 +359,8 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
                         level_a: a.level,
                         b: at(b),
                         level_b: b.level.min(a.level),
-                        width: [width_m(a.flow), width_m(b.flow)],
-                        valley: valley_m(a.flow),
+                        width: [a.width(), b.width()],
+                        valley: valley_m(a.flow) + a.lake * 0.5,
                         spare: 0.0,
                     }
                 })

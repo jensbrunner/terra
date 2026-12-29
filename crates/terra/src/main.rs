@@ -8,6 +8,7 @@ mod ear;
 mod film;
 mod flora;
 mod gpu;
+mod ice;
 mod image;
 mod life;
 mod massif;

@@ -238,7 +238,7 @@ struct River {
     width: f32,
 };
 
-fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> River {
+fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shaped: f32) -> River {
     var r = River(land, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
     let size = i32(patches[p].bake);
     let cell = clamp(l.base + vec2<i32>(l.f + 0.5), vec2(0), vec2(size - 1));
@@ -287,18 +287,19 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> R
         let valley = clamp(select(gap * 2.1, 1e5, gap < 0.0), reach.valley * 0.22, reach.valley);
         let x = max(bank, 0.0) / valley;
         if (x < 1.0) {
-            let floor_part = mix(0.16, 0.015, rugged);
+            // Ice leaves a broad floor between walls that steepen all the way up.
+            let floor_part = mix(mix(0.16, 0.015, rugged), 0.20, shaped * rugged);
             let u = max(0.0, x - floor_part) / (1.0 - floor_part);
             // Broad and flat in lowlands, V-shaped in mountains.
             let smooth_u = u * u * (3.0 - 2.0 * u);
             let steep_u = 1.0 - pow(1.0 - u, 1.6);
-            let s = mix(smooth_u, steep_u, rugged * 0.8);
+            let s = mix(mix(smooth_u, steep_u, rugged * 0.8), u * u, shaped * rugged);
             r.blend = min(r.blend, s);
             if (gap > 0.0) {
                 open = min(open, s);
                 if (gap * (1.0 - s) > cut) {
                     cut = gap * (1.0 - s);
-                    let ds = mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8);
+                    let ds = mix(mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8), 2.0 * u, shaped * rugged);
                     r.pull = away / max(distance, 1.0) * ds / valley * step(floor_part, x) * gap;
                 }
             } else {
@@ -359,7 +360,9 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Hills and ranges. Amplitude follows baked relief and fades across the shoreline.
     let dry = smoothstep(-80.0, 160.0, base.x);
-    let icy = smoothstep(150.0, 900.0, ground.z);
+    let thick = select(0.0, ground.z, base.x > -500.0);
+    let icy = smoothstep(150.0, 900.0, thick);
+    let shaped = clamp(climate.z, 0.0, 1.0);
     let rugged = clamp(relief * 1.25 - 0.05, 0.0, 1.0);
     // Broad swells keep the plains from being flat.
     for (var o = 0u; o < 3u; o++) {
@@ -374,7 +377,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     var river = River(h, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
     if (base.x > -40.0) {
-        river = river_at(p, q, up, l, h, rugged);
+        river = river_at(p, q, up, l, h, rugged, shaped);
         h = river.height;
         slope = slope * river.blend + river.pull - up * dot(river.pull, up);
         fine *= river.blend;
@@ -383,16 +386,34 @@ fn surface(index: u32, d: vec2f) -> Surface {
     let calm = smoothstep(0.0, 0.25, river.blend);
 
     // Mountains stand on that base, so their valleys never sink below the rivers.
-    let relief_m = relief_at(p, q, spacing);
-    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * mix(1.0, 0.45, icy) * river.clear;
+    let floor_m = h;
+    var relief_m = relief_at(p, q, spacing);
+    // Glaciers dig their valleys broad and leave the crests between them sharp.
+    let dug = 380.0 * shaped;
+    let m2 = relief_m.height * relief_m.height;
+    let c2 = relief_m.coarse * relief_m.coarse;
+    let d2 = dug * dug + 1e-3;
+    relief_m.slope *= m2 * (m2 + 3.0 * d2) / ((m2 + d2) * (m2 + d2));
+    relief_m.height *= m2 / (m2 + d2);
+    relief_m.coarse *= c2 / (c2 + d2);
+    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * river.clear;
     h += relief_m.height * scale;
     slope += (relief_m.slope - up * dot(relief_m.slope, up)) * scale;
     coarse += (relief_m.coarse - relief_m.height) * scale;
     let flow = relief_m.flow;
 
+    // Ice fills the valleys from their floors up; what stands higher stays rock.
+    let ice_top = floor_m + thick;
+    let bury = 6.0 + thick * 0.06;
+    let iced = smoothstep(-bury, bury, ice_top - h) * smoothstep(8.0, 30.0, thick);
+    coarse += (ice_top - h) * (smoothstep(-bury, bury, ice_top - (h + coarse)) * smoothstep(8.0, 30.0, thick) - iced) * step(1e-3, iced);
+    h = mix(h, ice_top, iced);
+    slope *= 1.0 - iced * 0.9;
+    fine *= 1.0 - iced;
+
     // Erosion: each octave cuts gullies down the slope left by the previous ones.
     var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
-    var strength = 0.11 * mix(0.6, 1.0, ground.w) * mix(0.1, 1.0, dry) * mix(1.0, 0.3, icy) * calm;
+    var strength = 0.11 * mix(0.6, 1.0, ground.w) * mix(0.1, 1.0, dry) * calm * (1.0 - iced);
     for (var o = 6u; o < 11u; o++) {
         let wave = COARSEST * exp2(-f32(o));
         if (wave < 3.0 * spacing) { break; }
@@ -417,7 +438,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
     let steep = length(slope);
     let rocky = smoothstep(0.45, 0.85, steep);
     var rough = mix(0.012, 0.085, rocky) * mix(0.3, 1.0, dry)
-        * mix(0.25, 1.0, calm) * mix(1.0, 0.3, icy);
+        * mix(0.25, 1.0, calm) * mix(1.0, 0.35, iced);
     for (var o = 7u; o < OCTAVES; o++) {
         let wave = COARSEST * exp2(-f32(o));
         if (wave < 3.0 * spacing) { break; }
@@ -427,6 +448,8 @@ fn surface(index: u32, d: vec2f) -> Surface {
         fine += v * rough * wave * smoothstep(3.0, 6.0, wave / spacing);
         coarse += v * rough * wave * smoothstep(3.0, 6.0, wave / (2.0 * spacing));
     }
+    // Beyond any crease of the ground: this is ice.
+    crease = mix(crease, 3.0, iced);
     let own = channel(h + fine, river, spacing);
     let above = channel(h + coarse, river, 2.0 * spacing);
     return Surface(own.x, above.x, crease, own.y);

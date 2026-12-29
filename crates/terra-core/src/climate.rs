@@ -10,6 +10,32 @@ use rayon::prelude::*;
 
 use crate::{cube, grid::Grid, noise, tape::Tape};
 
+/// Degrees lost for every metre up.
+pub const LAPSE: f32 = 0.0062;
+
+/// Degrees an ice age `chill` degrees deep takes away at a place whose latitude has the sine `slant`.
+/// `season.wgsl` has the same rule.
+pub fn chill_at(chill: f32, slant: f32) -> f32 {
+    chill * (0.5 + 0.8 * slant.abs())
+}
+
+/// Snow that falls in a year less what melts, in metres, where the yearly mean is `mean` and `rain`
+/// metres fall. All ice on the planet grows and shrinks by this. Summers are warmest far from the
+/// equator, so ice needs a much lower mean there.
+pub fn snow_left(mean: f32, rain: f32, slant: f32) -> f32 {
+    use std::f32::consts::PI;
+    let swing = 3.0 + 10.0 * slant.abs();
+    let x = (mean / swing).clamp(-1.0, 1.0);
+    // The share of the year below freezing, and the degrees above it added up over the days.
+    let frost = x.acos() / PI;
+    let thaw = if mean >= swing {
+        365.0 * mean
+    } else {
+        365.0 / PI * (mean * (-x).acos() + swing * (1.0 - x * x).sqrt()).max(0.0)
+    };
+    rain * frost - 0.006 * thaw
+}
+
 pub struct Climate {
     /// °C, m of water a year, share of ground 0..1, and metres of ice.
     pub warmth: Vec<f32>,
@@ -140,15 +166,10 @@ impl Climate {
             .par_iter()
             .enumerate()
             .map(|(i, &old)| {
-                // High ground near the equator has cold nights and a fierce sun: snow, but no sheet.
-                let low = if height[i] > 0.0 {
-                    1.0 - grid.out[i].z.abs()
-                } else {
-                    0.0
-                };
-                let cold = -warmth[i] - 14.0 * low;
+                let cold = -warmth[i];
                 let goal = if height[i] > 0.0 {
-                    ((cold - 5.0) * 190.0).clamp(0.0, 3200.0) * smoothstep(0.0, 0.03, rain[i])
+                    let gain = snow_left(warmth[i], rain[i], grid.out[i].z);
+                    3200.0 * smoothstep(0.0, 0.5, gain)
                 } else {
                     ((cold - 9.0) / 2.0).clamp(0.0, 1.0) * 60.0
                 };

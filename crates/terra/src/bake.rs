@@ -1,17 +1,20 @@
 //! Turns one instant of the film into the world one can land on.
 //!
 //! The film resolves about 10 km and knows nothing of rivers. The bake starts from the same land and
-//! lets rainfall-weighted rivers cut it with an implicit stream-power solver, coarse to fine.
+//! lets rainfall-weighted rivers cut it with an implicit stream-power solver, coarse to fine. Then
+//! an ice age passes over it (`ice.rs`), and water finds its way over what that leaves.
 //! Everything the GPU later adds below 10 km hangs off these drainage networks.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
-use terra_core::{PLANET_RADIUS_M, cube};
+use terra_core::{PLANET_RADIUS_M, climate, cube};
 
 use crate::{
     film::Fields,
+    ice::{Glaciers, SHAPED},
+    pace,
     rivers::{self, Rivers},
 };
 
@@ -22,10 +25,12 @@ pub const GUTTER: usize = 2;
 pub struct Bake {
     /// Interior texels per face edge.
     pub size: usize,
-    /// Eroded bed height in metres above sea level, with gutter.
+    /// Eroded bed height in metres above sea level, with gutter. Lakes are filled to the brim.
     pub height: Vec<f32>,
-    /// `[temperature °C, precipitation m/yr, log2(1 + drained km²), relief 0..1]`.
+    /// `[temperature °C, precipitation m/yr, how far ice has shaped it 0..1, relief 0..1]`.
     pub climate: Vec<[f32; 4]>,
+    /// log2(1 + drained km²).
+    pub drained: Vec<f32>,
     /// `[tree cover, grass cover, ice thickness m, rock hardness 0..1]`.
     pub ground: Vec<[f32; 4]>,
     pub rivers: Rivers,
@@ -40,6 +45,7 @@ impl Bake {
             size,
             height: vec![-4000.0; count],
             climate: vec![[10.0, 0.7, 0.0, 0.0]; count],
+            drained: vec![0.0; count],
             ground: vec![[0.0; 4]; count],
             rivers: Rivers {
                 bins: vec![0; 6 * size * size + 1],
@@ -131,7 +137,7 @@ const OFFSETS: [(isize, isize); 8] = [
     (1, -1),
 ];
 
-fn neighbor(size: usize, index: usize, k: usize) -> usize {
+pub(crate) fn neighbor(size: usize, index: usize, k: usize) -> usize {
     let (x, y, face) = (
         (index % size) as isize + OFFSETS[k].0,
         (index / size % size) as isize + OFFSETS[k].1,
@@ -152,6 +158,8 @@ pub(crate) struct Flow {
     pub receiver: Vec<u32>,
     /// Rain-weighted upstream area in km².
     pub drained: Vec<f32>,
+    /// Height with every hollow full of water.
+    pub filled: Vec<f32>,
 }
 
 /// Fill every hollow to its brim, one cell after the other from the coast up. Returns the filled
@@ -237,6 +245,7 @@ fn route(size: usize, height: &[f32], rain: &[f32], carved: bool) -> Flow {
         order,
         receiver: steepest,
         drained,
+        filled,
     }
 }
 
@@ -303,7 +312,6 @@ pub fn bake(land: &Fields) -> Bake {
         levels.push(next);
     }
     let mut height: Vec<f32> = Vec::new();
-    let mut flow = None;
     for (level, [target, hardness, rain]) in levels.iter().enumerate().rev() {
         let n = size >> level;
         height = if height.is_empty() {
@@ -336,10 +344,65 @@ pub fn bake(land: &Fields) -> Bake {
                 let cut = k * f.drained[i].sqrt() / km * 6.0;
                 height[i] = ((target[i].max(2.0) + cut * base) / (1.0 + cut)).max(base + 0.05);
             }
-            flow = Some(f);
         }
     }
-    let flow = flow.expect("at least one level");
+    let cell_m = (PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2 / size as f64) as f32;
+    let warmth: Vec<f32> = (0..height.len())
+        .into_par_iter()
+        .map(|i| {
+            land.climate[i][0] - climate::LAPSE * (height[i].max(0.0) - land.height[i].max(0.0))
+        })
+        .collect();
+    let mut glaciers = Glaciers::new(
+        size,
+        height,
+        &warmth,
+        channel(&land.climate, 1),
+        channel(&land.ground, 3),
+    );
+    // The last ice age, from one mild spell to the next.
+    const STEPS: u32 = 40;
+    for k in 0..STEPS {
+        let share = (f64::from(k) + 0.5) / f64::from(STEPS);
+        let years = pace::ICE_AGE / f64::from(STEPS);
+        glaciers.step(pace::chill(share) as f32, years as f32, cell_m);
+    }
+    glaciers.settle_sea();
+    finish(
+        &glaciers,
+        [
+            channel(&land.climate, 3),
+            channel(&land.ground, 0),
+            channel(&land.ground, 1),
+        ],
+    )
+}
+
+/// Let water run over the land as the ice has left it, and draw up its maps.
+fn finish(land: &Glaciers, [relief, trees, grass]: [Vec<f32>; 3]) -> Bake {
+    let size = land.size;
+    let count = land.bed.len();
+    // Water runs over the ice as over the ground.
+    let top: Vec<f32> = (0..count)
+        .into_par_iter()
+        .map(|i| land.bed[i] + land.ice[i] - land.sea)
+        .collect();
+    let flow = route(size, &top, &land.rain, false);
+    let lakes: Vec<f32> = (0..count)
+        .into_par_iter()
+        .map(|i| {
+            let deep = flow.filled[i] - top[i];
+            if top[i] > 0.0 && land.ice[i] < 1.0 && deep > 2.0 {
+                deep
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let height: Vec<f32> = (0..count)
+        .into_par_iter()
+        .map(|i| land.bed[i] - land.sea + lakes[i])
+        .collect();
     let logs: Vec<f32> = flow
         .drained
         .par_iter()
@@ -347,11 +410,16 @@ pub fn bake(land: &Fields) -> Bake {
         .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
         .collect();
     let bed = with_gutter(size, &height);
-    let rivers = rivers::trace(size, &height, &bed, &flow);
+    let rivers = rivers::trace(size, &height, &bed, &flow, &land.ice, &lakes);
     // The valleys are lower, and so warmer, than the land they were cut into.
-    let warmth: Vec<f32> = (0..height.len())
+    let warmth: Vec<f32> = (0..count)
         .into_par_iter()
-        .map(|i| land.climate[i][0] - 0.0062 * (height[i].max(0.0) - land.height[i].max(0.0)))
+        .map(|i| land.warmth[i] - climate::LAPSE * height[i].max(0.0))
+        .collect();
+    let shaped = land
+        .worn
+        .par_iter()
+        .map(|w| (w / SHAPED).min(1.0))
         .collect();
     let join = |parts: [Vec<f32>; 4]| -> Vec<[f32; 4]> {
         let maps = parts.map(|p| with_gutter(size, &p).data);
@@ -362,13 +430,9 @@ pub fn bake(land: &Fields) -> Bake {
     };
     Bake {
         size,
-        climate: join([
-            warmth,
-            channel(&land.climate, 1),
-            logs,
-            channel(&land.climate, 3),
-        ]),
-        ground: join([0, 1, 2, 3].map(|k| channel(&land.ground, k))),
+        climate: join([warmth, land.rain.clone(), shaped, relief]),
+        drained: with_gutter(size, &logs).data,
+        ground: join([trees, grass, land.ice.clone(), land.hardness.clone()]),
         height: bed.data,
         rivers,
     }
