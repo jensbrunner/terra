@@ -228,7 +228,7 @@ fn compose(context: &egui::Context, state: &mut State) {
         text(
             screen.center_bottom() - egui::vec2(0.0, 80.0),
             Align2::CENTER_BOTTOM,
-            "Click to look around   ·   W A S D to move   ·   Q down, E up   ·   Tab for time and world",
+            "Click to look around   ·   W A S D to move   ·   Q down, E up (or look up and go)   ·   Tab for time and world",
             16.0,
             state.hint,
         );

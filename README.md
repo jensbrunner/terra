@@ -15,7 +15,7 @@ start simulates the world for about 20 seconds; later starts read it from `build
 | --- | --- |
 | Look | Click to capture the mouse, click again to release |
 | Fly or walk | W A S D |
-| Rise, descend | E, Q |
+| Rise, descend | E or Space, Q |
 | Faster, slower | Shift, Ctrl; scroll changes cruising speed |
 | Move the sun | [ and ] |
 | Let time pass | T |
@@ -23,7 +23,7 @@ start simulates the world for about 20 seconds; later starts read it from `build
 | Photo, fullscreen, quit | F12, F11, Esc |
 
 Speed follows height, so hold Q to land from anywhere. Near the ground you settle to
-walking height; E lifts off again.
+walking height. To lift off, hold E or Space, or look up and move forward.
 
 Another world: press Tab, or `cargo run --release -- --seed 60821 --age 80` (age in millions of years).
 

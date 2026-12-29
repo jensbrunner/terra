@@ -293,7 +293,7 @@ impl App {
         let input = Input {
             thrust: DVec3::new(
                 self.held(KeyCode::KeyD) - self.held(KeyCode::KeyA),
-                self.held(KeyCode::KeyE) - self.held(KeyCode::KeyQ),
+                self.held(KeyCode::KeyE).max(self.held(KeyCode::Space)) - self.held(KeyCode::KeyQ),
                 self.held(KeyCode::KeyW) - self.held(KeyCode::KeyS),
             ),
             fast: self.keys.contains(&KeyCode::ShiftLeft),
@@ -451,12 +451,28 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // While the mouse steers the camera, or Tab is pressed, the panel hears nothing.
-        let tab = matches!(&event, WindowEvent::KeyboardInput { event, .. }
-            if event.physical_key == PhysicalKey::Code(KeyCode::Tab));
+        // The panel hears the mouse unless it steers the camera, and keys only while a number is
+        // being typed. It never hides the release of a key, or that key would stay held.
+        let ours = match &event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                event.state == ElementState::Released
+                    || event.physical_key == PhysicalKey::Code(KeyCode::Tab)
+                    || !self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.overlay.context.text_edit_focused())
+            }
+            _ => false,
+        };
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && event.state == ElementState::Released
+            && let PhysicalKey::Code(key) = event.physical_key
+        {
+            self.keys.retain(|k| *k != key);
+        }
         if let Some(session) = &mut self.session
             && !self.captured
-            && !tab
+            && !ours
             && session
                 .input
                 .on_window_event(&session.window, &event)
@@ -489,8 +505,7 @@ impl ApplicationHandler for App {
                             self.keys.push(key);
                             self.press(events, key);
                         }
-                        ElementState::Released => self.keys.retain(|k| *k != key),
-                        ElementState::Pressed => {}
+                        _ => {}
                     }
                 }
             }

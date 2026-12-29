@@ -8,6 +8,8 @@ use crate::{camera::Camera, cube};
 pub const EYE_M: f64 = 1.7;
 /// Highest distance from the ground, metres.
 const CEILING_M: f64 = 40_000_000.0;
+/// Looking up this far while moving forward lifts off, radians.
+const TAKE_OFF: f64 = 0.35;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -99,7 +101,14 @@ impl Pilot {
         let camera = self.camera();
         let right = camera.forward.cross(camera.up);
         // Near the ground "forward" means along it, so looking down does not dig in.
-        let airborne = ((clearance - 3.0) / 30.0).clamp(0.0, 1.0);
+        // Looking up and pushing forward takes off.
+        let soaring = input.thrust.z > 0.0 && input.thrust.y == 0.0 && self.pitch > TAKE_OFF;
+        let leaving = soaring || input.thrust.y > 0.0;
+        let airborne = if soaring {
+            1.0
+        } else {
+            ((clearance - 3.0) / 30.0).clamp(0.0, 1.0)
+        };
         let forward = self.heading.lerp(camera.forward, airborne).normalize();
         let gear = if input.fast { 5.0 } else { 1.0 } * if input.slow { 0.2 } else { 1.0 };
         // The last metre brakes a descent instead of digging in.
@@ -107,10 +116,14 @@ impl Pilot {
             .thrust
             .y
             .max(-((clearance - EYE_M) / 2.0).clamp(0.0, 1.0));
+        let mut speed = self.cruise(clearance) * gear;
+        if leaving {
+            // However slow the cruise was set, leaving the ground takes a moment, not minutes.
+            speed = speed.max(6.0);
+        }
         let wish = (right * input.thrust.x + up * sink + forward * input.thrust.z)
             .clamp_length_max(1.0)
-            * self.cruise(clearance)
-            * gear;
+            * speed;
         // Quick to start, quicker to stop.
         let rate = if wish == DVec3::ZERO { 9.0 } else { 6.0 };
         self.velocity = self.velocity.lerp(wish, 1.0 - (-rate * dt).exp());
@@ -126,7 +139,7 @@ impl Pilot {
         if height < EYE_M {
             // Step up quickly but not instantly.
             altitude = floor + EYE_M + (height - EYE_M).max(-1.0) * (-18.0 * dt).exp();
-        } else if height < 3.2 && input.thrust.y <= 0.0 {
+        } else if height < 3.2 && !leaving {
             // Within reach of the ground: settle and walk.
             altitude = floor + EYE_M + (height - EYE_M) * (-7.0 * dt).exp();
         }
@@ -167,6 +180,22 @@ mod tests {
         assert!((pilot.clearance(FLAT) - EYE_M).abs() < 0.01);
         fly(&mut pilot, DVec3::Y, 30.0, 60.0);
         assert!(pilot.clearance(FLAT) > 1_000_000.0);
+    }
+
+    #[test]
+    fn takes_off_by_looking_up_and_at_the_slowest_cruise() {
+        for (pitch, throttle, thrust) in [
+            (45.0, 1.0, DVec3::Z),
+            (30.0, 0.05, DVec3::Z),
+            (-60.0, 0.05, DVec3::Y),
+            (-60.0, 1.0, DVec3::new(0.0, 1.0, 1.0)),
+        ] {
+            let mut pilot = Pilot::new(DVec3::X, 120.0 + EYE_M, 0.0, pitch);
+            pilot.throttle = throttle;
+            fly(&mut pilot, thrust, 5.0, 120.0);
+            let up = pilot.clearance(FLAT);
+            assert!(up > 8.0, "pitch {pitch}, throttle {throttle}: {up} m up");
+        }
     }
 
     #[test]
