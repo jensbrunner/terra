@@ -11,6 +11,7 @@ mod image;
 mod massif;
 mod materials;
 mod noise;
+mod ocean;
 mod pilot;
 mod planet;
 mod plants;

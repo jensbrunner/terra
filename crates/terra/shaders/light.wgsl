@@ -2,11 +2,14 @@
 //!include cloud
 //!include noise
 //!include sunlight
+//!include sea
+//!include dome
 @group(1) @binding(1) var gbuffer_albedo: texture_2d<f32>;
 @group(1) @binding(2) var gbuffer_normal: texture_2d<f32>;
 @group(1) @binding(3) var depth: texture_depth_2d;
 @group(1) @binding(4) var cloud_light: texture_2d<f32>;
 @group(1) @binding(5) var cloud_place: texture_2d<f32>;
+@group(1) @binding(10) var mirror: texture_2d<f32>;
 
 // The half-size cloud sheet, taking only texels whose background is as far away as ours.
 struct Cloud { light: vec4f, place: f32 };
@@ -34,22 +37,6 @@ fn cloud_over(position: vec2f, scene: f32) -> Cloud {
 
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Screen { return screen_triangle(i); }
 
-fn wave_normal(at: vec3f, up: vec3f, distance: f32) -> vec3f {
-    let p = frame.origin + at;
-    var g = vec3f(0.0);
-    for (var o = 0u; o < 7u; o++) {
-        let wave = 64.0 * exp2(-f32(o));
-        let fade = 1.0 - smoothstep(60.0, 250.0, distance / wave);
-        if (fade <= 0.0) { continue; }
-        let speed = sqrt(9.81 * wave / 6.283) * 0.8;
-        let q = (p + frame.wind * speed * frame.time) / wave;
-        let cell = floor(q);
-        let m = 1024.0 / wave;
-        let c = vec3<i32>(cell - floor(cell / m) * m);
-        g += noised(c, q - cell).yzw * 0.045 * fade;
-    }
-    return normalize(up - (g - up * dot(g, up)));
-}
 
 fn ggx(n: vec3f, h: vec3f, a: f32) -> f32 {
     let c = max(dot(n, h), 0.0);
@@ -57,29 +44,150 @@ fn ggx(n: vec3f, h: vec3f, a: f32) -> f32 {
     return a * a / (PI * d * d);
 }
 
-// Light leaving a water surface. `below` is the lit bed, `path` metres of water in front of it.
-fn water(at: vec3f, up: vec3f, ray: vec3f, below: vec3f, path: f32, shadow: f32, murk: f32, rough_min: f32, calm: f32) -> vec3f {
-    let distance = length(at);
-    let n = normalize(mix(wave_normal(at, up, distance), up, calm));
-    let v = -ray;
-    let cosine = clamp(dot(n, v), 0.02, 1.0);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0) * 0.8;
+fn point_at(uv: vec2f, z: f32) -> vec3f {
+    let clip = frame.view_from_clip * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+    return clip.xyz / clip.w;
+}
+
+struct Light { sun: vec3f, sky: vec3f, shadow: f32, up: vec3f, sun_mu: f32 };
+
+fn light_at(at: vec3f, n: vec3f, dither: f32) -> Light {
+    let up = normalize(frame.up * (RADIUS + frame.altitude) + at);
+    let height = level_of(at);
     let sun_mu = dot(up, frame.sun);
-    let height = (length(frame.up * (RADIUS + frame.altitude) + at) - RADIUS) * 0.001;
-    let sun = SUN_LIGHT * sun_through(height, sun_mu) * shadow;
-    let sky = SUN_LIGHT * sky_irradiance(height, sun_mu);
-    let absorb = mix(vec3f(0.33, 0.062, 0.040), vec3f(0.55, 0.32, 0.45), murk);
-    let clear = exp(-absorb * path);
-    let glow = mix(vec3f(0.0020, 0.0090, 0.0165), vec3f(0.020, 0.024, 0.013), murk);
-    let body = (sun * max(sun_mu, 0.0) + sky) * glow * (1.0 - exp(-path * mix(0.09, 0.5, murk)));
-    var bounce = reflect(ray, n);
-    bounce = normalize(bounce + up * max(0.0, 0.03 - dot(bounce, up)));
-    let rough = max(rough_min, mix(0.10, 0.30, smoothstep(200.0, 20000.0, distance)));
+    let sun = SUN_LIGHT * sun_through(height * 0.001, sun_mu);
+    var open = 1.0;
+    if (sun_mu > -0.05) { open = cloud_shadow(at, height, up); }
+    // Under cloud the light turns soft and grey instead of vanishing.
+    let sky = SUN_LIGHT * sky_irradiance(height * 0.001, sun_mu) * mix(0.55, 1.0, open)
+        + sun * max(sun_mu, 0.0) * 0.30 * (1.0 - open);
+    return Light(sun, sky, sun_visibility(at, n, dither) * open, up, sun_mu);
+}
+
+// Light leaving the solid surface in one pixel. `sunk` is metres of water above it, or negative.
+fn solid_light(pixel: vec2<i32>, at: vec3f, ray: vec3f, sunk: f32, dither: f32) -> vec3f {
+    let surface = textureLoad(gbuffer_albedo, pixel, 0);
+    let packed = textureLoad(gbuffer_normal, pixel, 0);
+    let n = packed.xyz;
+    let leafy = packed.w > 1.5;
+    let l = light_at(at, select(n, frame.sun, leafy), dither);
+    if (surface.a == 0.0) { return river(at, ray, n, -packed.w, l, dither); }
+    var albedo = surface.rgb;
+    var sun = l.sun * l.shadow;
+    var gloss = 0.0;
+    if (sunk > 0.0) {
+        // Waves gather sunlight into a moving net on the bed.
+        let q = on_sea(at) + sea.here.xy + on_sea(frame.sun) * sunk;
+        let texel = length(at) / frame.focal;
+        let lod = log2(max(texel * 512.0 / 11.0, 1.0));
+        let drift = vec2f(sea.time * 0.22, sea.time * 0.13);
+        let net = min(textureSampleLevel(lace, repeat, (q + drift) / 11.0, 0, lod).y,
+            textureSampleLevel(lace, repeat, (q.yx - drift.yx * 1.3) / 8.7, 0, lod).y);
+        sun *= mix(1.0, 0.72 + net * 2.6, smoothstep(0.05, 0.5, sunk) * exp(-sunk * 0.22));
+        albedo *= 0.62;
+    } else if (length(at) < SURF_REACH && level_of(at) < 1.6 && !leafy) {
+        // Sand stays dark and shiny where the last waves have been.
+        let s = shore_at(at);
+        let reach = 0.50 * smoothstep(60.0, 190.0, s.open);
+        let wet = (1.0 - smoothstep(reach * 0.62, reach, level_of(at) + (textureSampleLevel(lace, repeat, (on_sea(at) + sea.here.xy) / 64.0, 0, 2.0).z - 0.5) * 0.12)) * smoothstep(-60.0, -30.0, s.off);
+        albedo *= mix(1.0, 0.48, wet);
+        gloss = wet * smoothstep(reach * 0.75, reach * 0.35, level_of(at));
+    }
+    let facing = 0.5 + 0.5 * dot(n, l.up);
+    let bounce = (l.sun * max(l.sun_mu, 0.0) + l.sky) * 0.15 * (1.0 - facing);
+    // Light among leaves has been filtered by other leaves.
+    let around = select(l.sky, mix(l.sky, vec3f(dot(l.sky, vec3f(0.25, 0.6, 0.15))), 0.5) * 1.5, leafy);
+    let facing_sun = dot(n, frame.sun);
+    // Leaves scatter light around the edge and glow when lit from behind.
+    let soft = max(0.0, (facing_sun + 0.35) / 1.35) * 0.85
+        + 0.22 * pow(max(dot(ray, frame.sun), 0.0), 3.0) * (0.4 + 0.6 * max(-facing_sun, 0.0));
+    var color = albedo / PI * (sun * select(max(0.0, facing_sun), soft, leafy)
+        + (around * facing + bounce) * surface.a);
+    if (gloss > 0.0) {
+        let m = normalize(mix(n, l.up, 0.7));
+        let c = max(dot(m, -ray), 0.02);
+        color += gloss * (0.02 + 0.6 * pow(1.0 - c, 5.0)) * reflection(at, reflect(ray, m), l.up, 0.05, dither);
+    }
+    return color;
+}
+
+// What a ray leaving the water sees: whatever stands on the shore, else the sky.
+fn reflection(at: vec3f, toward: vec3f, up: vec3f, rough: f32, dither: f32) -> vec3f {
+    let climb = dot(toward, up);
+    let dir = normalize(toward + up * max(0.0, 0.015 - climb) * 2.0);
+    let sky = textureSampleLevel(mirror, linear, dome_uv(dir), 0.0).rgb;
+    let distance = length(at);
+    if (distance > 6000.0 || climb > 0.6) { return sky; }
+    var t = 0.02 * distance + 0.5;
+    for (var i = 0; i < 14; i++) {
+        t *= 1.42;
+        let p = at + dir * t * mix(0.72, 1.0, dither);
+        let clip = frame.clip_from_view * vec4f(p, 1.0);
+        if (clip.w <= 0.0) { break; }
+        let uv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
+        if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { break; }
+        let c = vec2<i32>(uv * frame.size);
+        let z = textureLoad(depth, c, 0);
+        if (z <= 0.0) { continue; }
+        let there = length(point_at(uv, z));
+        let gap = length(p) - there;
+        if (gap > 0.0 && gap < t * 0.9 + 4.0) {
+            let a = textureLoad(gbuffer_albedo, c, 0);
+            if (a.a == 0.0) { continue; }
+            let n = textureLoad(gbuffer_normal, c, 0).xyz;
+            let sun_mu = dot(up, frame.sun);
+            let lit = SUN_LIGHT * (sun_through(0.0, sun_mu) * max(dot(n, frame.sun), 0.0) * 0.55 + sky_irradiance(0.0, sun_mu) * 0.8);
+            let edge = smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+            return mix(sky, a.rgb / PI * lit, edge);
+        }
+    }
+    return sky;
+}
+
+struct Look { absorb: vec3f, glow: vec3f };
+
+// `below` is the lit bed, `path` metres of water in front of it, `lost` slope variance finer than a pixel.
+fn water(at: vec3f, ray: vec3f, n: vec3f, below: vec3f, path: f32, look: Look, lost: f32, crest: f32, l: Light, dither: f32) -> vec3f {
+    let v = -ray;
+    let cosine = clamp(dot(n, v), 0.03, 1.0);
+    let spread = sqrt(lost);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0 * exp(-2.69 * spread)) / (1.0 + 22.7 * pow(spread, 1.5));
+    let sun = l.sun * l.shadow;
+    let deep = 1.0 - exp(-path * dot(look.glow, vec3f(6.0)) - path * 0.05);
+    var body = (sun * max(l.sun_mu, 0.0) + l.sky) * look.glow * deep;
+    // Thin crests light up green when the sun stands behind them.
+    let behind = pow(max(dot(ray, normalize(frame.sun + l.up * 0.15)), 0.0), 3.0);
+    body += sun * vec3f(0.006, 0.040, 0.030) * max(crest, 0.0) * (0.25 + 1.6 * behind) * pow(1.0 - abs(dot(ray, l.up)), 2.0);
+    // Light falls through a steep face of water from behind and above.
+    let lean = smoothstep(0.12, 0.7, 1.0 - dot(n, l.up)) + 0.5 * smoothstep(0.25, 1.1, crest);
+    body += (sun * 0.45 + l.sky) * vec3f(0.012, 0.050, 0.042) * lean;
+    let color = below * exp(-look.absorb * path) + body;
+    // Facets seen at a slant lean toward the eye, so they mirror higher, brighter sky.
+    let whirl = dither * 6.2831853 * 7.0;
+    let scatter = sqrt(fract(dither * 13.7)) * spread * 0.9;
+    let m = normalize(n + v * spread * 0.9 + (sea.east * cos(whirl) + sea.north * sin(whirl)) * scatter);
+    let mirrored = reflection(at, reflect(ray, m), l.up, spread, dither);
     let h = normalize(v + frame.sun);
-    let glint = sun * ggx(n, h, rough * rough + 0.004) * 0.25 / max(cosine, 0.1) * smoothstep(-0.02, 0.05, sun_mu);
-    let mirror = sky / PI * (0.75 + 1.1 * pow(1.0 - max(dot(bounce, up), 0.0), 3.0));
-    let color = below * clear + body;
-    return color * (1.0 - fresnel) + fresnel * mirror + glint * fresnel;
+    let a = sqrt(2.0 * lost + 0.00035);
+    let glint = sun * min(ggx(n, h, a), 400.0) * 0.25 / max(cosine, 0.12) * smoothstep(-0.02, 0.05, l.sun_mu)
+        * (0.02 + 0.98 * pow(1.0 - max(dot(h, v), 0.0), 5.0));
+    return color * (1.0 - fresnel) + fresnel * mirrored * mix(0.75, 1.0, l.shadow) + glint;
+}
+
+const SALT: Look = Look(vec3f(0.36, 0.075, 0.048), vec3f(0.0022, 0.0105, 0.0150));
+const FRESH: Look = Look(vec3f(0.62, 0.34, 0.50), vec3f(0.0125, 0.0165, 0.0085));
+
+fn river(at: vec3f, ray: vec3f, bed: vec3f, depth_: f32, l: Light, dither: f32) -> vec3f {
+    let distance = length(at);
+    let q = on_sea(at);
+    let texel = distance / frame.focal * 1.5;
+    let ripple = sheet_at(q, 2, texel);
+    let lod = log2(max(texel * 256.0 / sea.sheets[2].z, 1.0));
+    let slope = ripple.yz * 0.40;
+    let n = normalize(l.up - sea.east * slope.x - sea.north * slope.y);
+    let floor_ = vec3f(0.13, 0.105, 0.07) / PI * (l.sun * l.shadow * max(l.sun_mu, 0.0) + l.sky);
+    let path = depth_ * (1.0 + 0.6 / max(dot(l.up, -ray), 0.3));
+    return water(at, ray, n, floor_, path, FRESH, 0.0012 + 0.0025 * smoothstep(0.5, 6.0, lod), 0.0, l, dither);
 }
 
 @fragment
@@ -94,53 +202,63 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     var distance = 1e9;
     var color = vec3f(0.0);
     let solid = z > 0.0;
+    var at = vec3f(0.0);
     if (solid) {
-        let clip = frame.view_from_clip * vec4f(steady.x * 2.0 - 1.0, 1.0 - steady.y * 2.0, z, 1.0);
-        let at = clip.xyz / clip.w;
+        at = point_at(steady, z);
         distance = length(at);
-        let surface = textureLoad(gbuffer_albedo, pixel, 0);
-        let packed = textureLoad(gbuffer_normal, pixel, 0);
-        let n = packed.xyz;
-        let center = frame.up * (RADIUS + frame.altitude) + at;
-        let up = normalize(center);
-        let height = (length(center) - RADIUS) * 0.001;
-        let sun_mu = dot(up, frame.sun);
-        let sun = SUN_LIGHT * sun_through(height, sun_mu);
-        let leafy = packed.w > 1.5;
-        var shadow = sun_visibility(at, select(n, frame.sun, leafy), dither);
-        var open = 1.0;
-        if (sun_mu > -0.05) { open = cloud_shadow(at, height * 1000.0, up); }
-        shadow *= open;
-        // Under cloud the light turns soft and grey instead of vanishing.
-        let sky = SUN_LIGHT * sky_irradiance(height, sun_mu) * mix(0.55, 1.0, open)
-            + sun * max(sun_mu, 0.0) * 0.30 * (1.0 - open);
-        if (surface.a == 0.0) {
-            let bed = vec3f(0.16, 0.13, 0.09) / PI * (sun * shadow * max(sun_mu, 0.0) + sky);
-            color = water(at, up, ray, bed, -packed.w * 2.0, shadow, 0.45, 0.12, 0.6);
-        } else {
-            let facing = 0.5 + 0.5 * dot(n, up);
-            let bounce = (sun * max(sun_mu, 0.0) + sky) * 0.15 * (1.0 - facing);
-            // Light among leaves has been filtered by other leaves.
-            let around = select(sky, mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.5) * 1.5, leafy);
-            let facing_sun = dot(n, frame.sun);
-            // Leaves scatter light around the edge and glow when lit from behind.
-            let soft = max(0.0, (facing_sun + 0.35) / 1.35) * 0.85
-                + 0.22 * pow(max(dot(ray, frame.sun), 0.0), 3.0) * (0.4 + 0.6 * max(-facing_sun, 0.0));
-            color = surface.rgb / PI * (sun * shadow * select(max(0.0, facing_sun), soft, leafy)
-                + (around * facing + bounce) * surface.a);
-        }
     }
-
-    // The sea is the analytic sphere at sea level, tested against solid ground.
-    let sea = hit_level(altitude, mu, 0.0);
-    let sea_t = select(sea.x, sea.y, sea.x < 0.0) * 1000.0;
-    let deep = select(30000.0, distance - sea_t, solid);
-    if (sea_t > 0.0 && frame.altitude > 0.0 && deep > 0.0) {
-        let at = ray * sea_t;
-        let up = normalize(frame.up * (RADIUS + frame.altitude) + at);
-        let path = deep * (1.0 + 1.0 / max(dot(up, -ray), 0.15)) * 0.5;
-        color = water(at, up, ray, color, path, sun_visibility(at, up, dither) * cloud_shadow(at, 0.0, up), 0.0, 0.0, 0.0);
+    let still = hit_level(altitude, mu, 0.0);
+    let flat_ = select(still.x, still.y, still.x < 0.0) * 1000.0;
+    let sea_t = sea_hit(ray, flat_, distance, dither);
+    if (sea_t > 0.0 && frame.altitude > 0.0 && sea_t < min(distance, 1e8)) {
+        let on = ray * sea_t;
+        let texel = sea_t / frame.focal * 1.5 / sqrt(max(abs(mu), 0.08));
+        let near = sea_t < SURF_REACH && frame.altitude < 6000.0;
+        var w = Water(0.0, vec2f(0.0), 0.0, sea.sheets[0].w + sea.sheets[1].w + sea.sheets[2].w);
+        if (near) { w = sea_surface(on, texel); }
+        let l = light_at(on, normalize(frame.up + on / RADIUS), dither);
+        let n = normalize(l.up - sea.east * w.slope.x - sea.north * w.slope.y);
+        // The bed shifts with the surface it is seen through.
+        var place_ = pixel;
+        var path = select(30000.0, distance - sea_t, solid);
+        let bend = clamp(path * 0.25, 0.0, 1.0) * vec2f(dot(n - l.up, cross(ray, frame.up)), dot(n - l.up, frame.up + ray)) * 0.10;
+        let moved = clamp(vec2<i32>((in.uv + bend) * frame.size), vec2(0), vec2<i32>(frame.size) - 1);
+        let moved_z = textureLoad(depth, moved, 0);
+        if (solid && moved_z > 0.0) {
+            let other = point_at((vec2f(moved) + 0.5 - frame.jitter) / frame.size, moved_z);
+            if (length(other) > sea_t && level_of(other) < w.height) {
+                place_ = moved;
+                at = other;
+                path = length(other) - sea_t;
+            }
+        }
+        var below = vec3f(0.0);
+        var sunk = 1000.0;
+        if (solid && path < 120.0) {
+            sunk = max(w.height - level_of(at), 0.02);
+            below = solid_light(place_, at, ray, sunk, dither);
+        }
+        path *= mix(1.0, 0.75, smoothstep(0.0, 0.3, 1.0 - abs(mu)));
+        color = water(on, ray, n, below, path, SALT, w.lost, w.height, l, dither);
+        if (near) {
+            // Foam opens into lace as it ages; at the very edge a thin line of it is left.
+            let q = on_sea(on) + sea.here.xy;
+            let lod = max(texel * 512.0 / 14.0, 1.0);
+            let drift = vec2f(dot(w.slope, vec2f(0.6, 0.2)), dot(w.slope, vec2f(-0.2, 0.6)));
+            let a = textureSampleLevel(lace, repeat, (q + drift) / 14.0, 0, log2(lod)).x;
+            let b = textureSampleLevel(lace, repeat, (q.yx + drift) / 41.0, 0, log2(max(lod * 0.34, 1.0))).x;
+            let web = a * 0.62 + b * 0.38;
+            let line = (1.0 - smoothstep(0.02, 0.10, sunk)) * 0.75;
+            let amount = clamp(max(w.foam, line), 0.0, 1.0);
+            let soft = 0.10 + 0.25 * smoothstep(1.0, 6.0, log2(lod));
+            var cover = smoothstep(1.0 - amount - soft, 1.0 - amount + soft, web * 0.92) * smoothstep(0.0, 0.15, amount);
+            let relief = 0.72 + 0.55 * (a - 0.4);
+            let white = vec3f(0.90, 0.92, 0.92) * relief / PI * (l.sun * l.shadow * max(dot(n, frame.sun) * 0.75 + 0.2, 0.05) + l.sky * 0.9);
+            color = mix(color, white, cover * 0.93);
+        }
         distance = sea_t;
+    } else if (solid) {
+        color = solid_light(pixel, at, ray, -1.0, dither);
     }
     var a = air(ray, 0.0, distance * 0.001, 24, dither);
     // Thin the haze over the ground from space, as graded photographs do.

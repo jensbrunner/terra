@@ -132,7 +132,7 @@ fn fragment(in: Vertex) -> Gbuffer {
         } else { s = fractal(j, m); }
         // Taller texels win the boundary, so stones poke through soil.
         let w = weights[m] * exp2((s.height - 0.5) * 5.0);
-        let contrast = select(select(1.5, 0.35, m == SNOW), 2.7, m == CANOPY);
+        let contrast = select(select(select(1.5, 0.55, m == SAND), 0.35, m == SNOW), 2.7, m == CANOPY);
         albedo += colors[m] * max(1.0 + (s.tone - 0.5) * contrast, 0.12) * w;
         bump += s.bump * select(select(0.7, 0.25, m == SNOW || m == SAND || m == GRASS), 1.5, m == CANOPY) * w;
         total += w;

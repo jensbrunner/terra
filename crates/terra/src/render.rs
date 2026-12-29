@@ -15,6 +15,7 @@ use crate::{
     flora::Flora,
     gpu::{Gpu, Raster, Slot},
     massif, materials,
+    ocean::Ocean,
     pilot::Ground,
     planet::{Leaf, Patch, Planet, TileKey, frustum},
 };
@@ -103,6 +104,7 @@ struct Layouts {
     taa: BindGroupLayout,
     post: BindGroupLayout,
     cascade: BindGroupLayout,
+    nothing: BindGroupLayout,
 }
 
 struct Pipelines {
@@ -113,6 +115,7 @@ struct Pipelines {
     ground: RenderPipeline,
     shadow: RenderPipeline,
     light: RenderPipeline,
+    mirror: RenderPipeline,
     clouds: RenderPipeline,
     taa: RenderPipeline,
     expose: ComputePipeline,
@@ -141,6 +144,9 @@ pub struct Renderer {
     probe_out: Buffer,
     scene: BindGroup,
     flora: Flora,
+    ocean: Ocean,
+    mirror: TextureView,
+    nothing: BindGroup,
     shadow_map: TextureView,
     cascades: Vec<(TextureView, BindGroup)>,
     patch_group: BindGroup,
@@ -297,12 +303,18 @@ impl Renderer {
                 Slot::Depth,
                 Slot::Float,
                 Slot::Float,
+                Ocean::SLOTS[0],
+                Ocean::SLOTS[1],
+                Ocean::SLOTS[2],
+                Ocean::SLOTS[3],
+                Slot::Float,
             ]),
             clouds: gpu.layout(&[Slot::Depth]),
             expose: gpu.layout(&[Slot::Float, Slot::Write]),
             taa: gpu.layout(&[Slot::Float, Slot::Float, Slot::Read]),
             post: gpu.layout(&[Slot::Float, Slot::Read]),
             cascade: gpu.layout(&[Slot::Uniform]),
+            nothing: gpu.layout(&[]),
         };
         let tile_groups = [
             gpu.layout(&[
@@ -384,6 +396,16 @@ impl Renderer {
             ],
         );
         let flora = Flora::new(gpu, &layouts.scene, &scene, &[ALBEDO, HDR]);
+        let ocean = Ocean::new(gpu, &tile_groups[0]);
+        let mirror = gpu
+            .texture(
+                "sky mirror",
+                [256, 96, 1],
+                HDR,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default());
+        let nothing = gpu.bind(&layouts.nothing, &[]);
         let shadows = gpu.texture(
             "shadow map",
             [SHADOW_SIZE, SHADOW_SIZE, CASCADES as u32],
@@ -488,6 +510,9 @@ impl Renderer {
             probe_out,
             scene,
             flora,
+            ocean,
+            mirror,
+            nothing,
             shadow_map,
             cascades,
             patch_group,
@@ -534,6 +559,7 @@ impl Renderer {
             make("history b", HDR, output),
         ];
         let view = BindingResource::TextureView;
+        let [sea, waves, lace, charts] = self.ocean.resources();
         let exposure = || self.exposure.as_entire_binding();
         self.targets = Some(Targets {
             size,
@@ -547,6 +573,11 @@ impl Renderer {
                     view(&depth),
                     view(&cloud_light),
                     view(&cloud_place),
+                    sea,
+                    waves,
+                    lace,
+                    charts,
+                    view(&self.mirror),
                 ],
             ),
             clouds: gpu.bind(&self.layouts.clouds, &[view(&depth)]),
@@ -803,6 +834,15 @@ impl Renderer {
                 .extend(0.0)
                 .to_array(),
         };
+        self.ocean.update(
+            gpu,
+            &self.patches,
+            &self.patch_group,
+            self.planet.bake.size,
+            camera.position,
+            view.clearance,
+            view.time,
+        );
         gpu.queue
             .write_buffer(&self.frame, 0, bytemuck::bytes_of(&data));
         self.previous = Some((clip, camera.position));
@@ -893,6 +933,14 @@ impl Renderer {
             pass.set_bind_group(1, &targets.clouds, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.ocean.draw(&mut encoder, self.timer.compute("waves"));
+        self.screen(
+            &mut encoder,
+            "mirror",
+            &self.pipelines.mirror,
+            &self.nothing,
+            &self.mirror,
+        );
         self.screen(
             &mut encoder,
             "light",
@@ -1033,6 +1081,7 @@ impl Pipelines {
                     ..Default::default()
                 },
             ),
+            mirror: screen("mirror", &layouts.nothing, HDR),
             light: screen("light", &layouts.light, HDR),
             taa: screen("taa", &layouts.taa, HDR),
             expose: gpu.compute(

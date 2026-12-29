@@ -53,6 +53,54 @@ for single hitches of 30 to 160 ms when the new world is loaded. Baked worlds ar
 each, so only the latest five stay on disk.
 Next here: watch deep time as a sequence, sound, collision with trees.
 
-Still weak: you can walk through trees; tree shapes repeat, only four; no ferns, flowers or
-fallen wood; tree cards change to canopy texture visibly at 2 to 3 km; rivers run too
-straight in plains; no lakes yet; weather does not develop; a few stray beige stream ends.
+**4 · A living world, second part (29 December 2026).** Five complaints from looking at it.
+- *Water.* Replaced the painted sea by a moving surface: three tiling wave maps for the open
+  sea, and breakers steered by a map of distance to the shore, so waves line up with the beach,
+  rise, topple, leave lace and wash up the sand. The bed shows through, bent and lit by a net
+  of sunlight; the sky with its clouds and the near shore are mirrored.
+- *The tree circle.* The ground beyond 1.5 km rises to treetop height, so planted trees sink
+  into a wood as tall as they are.
+- *Clouds.* One model from orbit to the ground. Small clouds thin with distance but never
+  vanish, and tall ones stand up when seen from space.
+- *Rivers.* They swing in loops scaled to their width and start as trickles.
+- *Taking off.* Look up and press W, or hold E or Space.
+
+4K flight, two runs: median 8.20 ms · p95 9.76 · p99 11.69 · worst 12.22;
+median 8.45 ms · p95 9.87 · p99 10.38 · worst 11.92. The worst frame is over the 11 ms limit
+and the median is 1.4 ms above milestone 3. These times are processor and graphics card one
+after the other; the card alone stayed below 7 ms at every sampled frame of the flight, and
+reached 7.8 ms in the sea views.
+
+Still weak: low over the coast is the most expensive place and has little time to spare; dry
+sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
+field, so they cannot curl over; you can walk through trees; tree shapes repeat, only four; no
+ferns, flowers or fallen wood; no lakes yet; weather does not develop; plains covered in one
+kind of wood look even from high up; loading a new world still hitches for 30 to 160 ms.
+
+## Plan: watching plates move
+
+Verdict: viable from orbit, not on the ground. Measured with
+`cargo run --release -p terra-core --example pace` on this PC, seed 31742, per simulated step
+of 390,625 years:
+
+| Grid | Million years a second |
+| --- | --- |
+| 20 | 8.9 |
+| 35 (today, 24,500 cells) | 3.6 |
+| 50 | 1.07 |
+| 70 | 0.34 |
+
+A map for drawing takes about 0 s at 128, 1 s at 256, 2 s at 512 and 9 s at 1024 cells a side.
+So 200 million years play in about a minute at today's grid, with coarse maps drawn on the way.
+The full map, with rivers and valleys, is what cannot keep up.
+
+1. The simulation publishes every step from its own thread. A 128 map without rivers is baked
+   from it, uploaded, and the roughly 50 tiles seen from orbit are made again.
+2. The picture crossfades between the last two steps, so movement is smooth although steps are not.
+3. Every step is kept, for a time slider that runs back and forth, and plate outlines with
+   arrows can be laid over the globe.
+4. Stopping bakes the full map in the background. Descending is held at a few hundred
+   kilometres until it is ready.
+
+Open risk: coastlines on the coarse grid may jump between steps. Try step 1 and 2 on a recorded
+sequence first; if it flickers, blend heights over several steps before drawing.

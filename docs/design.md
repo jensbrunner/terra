@@ -40,7 +40,7 @@ tile.wgsl           256² samples per tile into texture arrays, plus height rang
    │                for the CPU quadtree (planet.rs)
 geometry.wgsl       tile grid that morphs continuously between levels
    │
-cull → shadow → ground → clouds → light → expose → taa → post      (render.rs)
+cull → shadow → ground → clouds → waves → mirror → light → expose → taa → post      (render.rs)
 ```
 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
@@ -54,6 +54,8 @@ cull → shadow → ground → clouds → light → expose → taa → post     
   open and the seams become divides. It only ever adds height to the baked valley floor.
 - **Rivers.** Each reach cuts, or raises, the land around it. The terms are combined with
   min and max so they are continuous; picking "the nearest river" once made cliffs.
+  `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
+  the distance to the bent line again; without that second step rivers break into pools.
 - **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
   before, and bare rock gets ledges.
 - **Materials.** `materials.wgsl` paints seven tileable textures at startup. The ground
@@ -63,17 +65,25 @@ cull → shadow → ground → clouds → light → expose → taa → post     
   `plant.wgsl` fills each once, on the drawn surface, using `cover.wgsl`, the same rules that
   colour the ground, so a wood and its floor always agree. `cull.wgsl` sorts them every
   frame into indirect draws: meshes to 240 m, then cards showing one of 64 captured views,
-  then only the ground's canopy colour past about 3 km. Models are grown in `plants.rs`.
+  then only the ground past about 3 km. From 1.5 km on `geometry.wgsl` lifts wooded ground to
+  treetop height with the same cover rules, so the trees sink into the wood and no edge shows.
+  The lift is drawn only: walking, planting and shadows use the bare ground. Models are grown in `plants.rs`.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
   height and its parent's, and slides between them with distance, so there are no seams or pops.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera
   and the exact noise cell of every octave, so detail is the same at any distance from
   the planet's centre.
 - **Sky.** One ray march through a multiple-scattering atmosphere serves every altitude.
-  The sea is the analytic sphere at sea level, shaded per pixel.
+- **Sea.** `ocean.rs` keeps three tiling wave maps (`waves.wgsl`) and three charts around the
+  camera with depth, distance to the shore and open water nearby (`shore.wgsl`, a jump flood).
+  `sea.wgsl` adds breakers whose phase is that distance, and finds the surface by marching a
+  thin slab around sea level, so there is no water mesh. Beyond 9 km or above 6 km it is the
+  still sphere. Waves smaller than a pixel become roughness instead of noise. Reflections come
+  from a small picture of the sky with its clouds (`mirror.wgsl`), then a short search on screen.
+  The two sides of a crest must use the same wave number, or a crack of dark specks appears.
 - **Clouds.** `weather.wgsl` paints a planet map of cover, height and ice cloud from
-  simulated rain, plus tileable 3D noise. `clouds.wgsl` marches it at half size with long
-  strides through clear air. Where a pixel is wider than the noise, density becomes a veil
+  simulated rain, plus tileable 3D noise. `march.wgsl` marches it, at half
+  size for the view and very small for reflections, with long strides through clear air. Where a pixel is wider than the noise, density becomes a veil
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.

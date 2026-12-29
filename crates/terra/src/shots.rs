@@ -26,6 +26,8 @@ pub enum Site {
     Forest,
     /// Dry, rugged land.
     Desert,
+    /// A gentle shore near the coast site. Headings are relative to the open sea.
+    Beach,
     /// A sizeable river through wooded lowland.
     River,
 }
@@ -42,6 +44,8 @@ pub struct Shot {
     pitch: f64,
     /// Sun elevation, and azimuth clockwise from the view heading, in degrees.
     sun: [f64; 2],
+    /// Seconds on the clock that moves waves and clouds.
+    time: f64,
 }
 
 /// Name, site, metres east and north of it, clearance, heading, pitch, sun elevation and azimuth.
@@ -64,8 +68,10 @@ const SHOTS: &[Row] = &[
     ("13-clouds-high", Site::Forest, [0.0, -300e3], 400e3, 0.0, -35.0, [25.0, -60.0]),
     ("14-river", Site::River, [0.0, -6000.0], 2600.0, 0.0, -20.0, [40.0, 120.0]),
     ("15-rivers-high", Site::River, [0.0, -30e3], 22e3, 0.0, -35.0, [45.0, 100.0]),
-    ("16-surf", Site::Coast, [0.0, 0.0], 1.7, 60.0, -6.0, [30.0, 70.0]),
-    ("17-bay", Site::Coast, [0.0, 0.0], 90.0, 60.0, -14.0, [42.0, 40.0]),
+    ("16-surf", Site::Beach, [0.0, 0.0], 1.7, 35.0, -5.0, [32.0, 60.0]),
+    ("17-bay", Site::Beach, [0.0, 0.0], 60.0, 55.0, -17.0, [38.0, 50.0]),
+    ("18-beach-high", Site::Beach, [0.0, 0.0], 700.0, 80.0, -28.0, [42.0, 100.0]),
+    ("19-surf-evening", Site::Beach, [0.0, 0.0], 2.4, 20.0, -4.0, [7.0, 15.0]),
 ];
 
 impl Shot {
@@ -78,6 +84,7 @@ impl Shot {
             heading,
             pitch,
             sun,
+            time: 100.0,
         }
     }
 
@@ -90,7 +97,8 @@ impl Shot {
             .collect()
     }
 
-    /// One free view: `site,east,north,clearance,heading,pitch,sun elevation,sun azimuth`.
+    /// One free view: `site,east,north,clearance,heading,pitch,sun elevation,sun azimuth`,
+    /// then optionally the seconds on the clock.
     pub fn free(text: &str) -> Self {
         let (site, numbers) = text.split_once(',').expect("--at expects site,numbers");
         let site = match site {
@@ -99,13 +107,17 @@ impl Shot {
             "forest" => Site::Forest,
             "desert" => Site::Desert,
             "river" => Site::River,
+            "beach" => Site::Beach,
             other => panic!("unknown site {other}"),
         };
         let n: Vec<f64> = numbers
             .split(',')
             .map(|n| n.parse().expect("--at expects numbers after the site"))
             .collect();
-        Self::from_row(&("free", site, [n[0], n[1]], n[2], n[3], n[4], [n[5], n[6]]))
+        let mut shot =
+            Self::from_row(&("free", site, [n[0], n[1]], n[2], n[3], n[4], [n[5], n[6]]));
+        shot.time = n.get(7).copied().unwrap_or(shot.time);
+        shot
     }
 }
 
@@ -131,7 +143,9 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                 let low = ring.into_iter().fold(f32::MAX, f32::min);
                 let score = match site {
                     Site::Peak if h > 0.0 && ice < 5.0 => h + (h - low) * 0.8,
-                    Site::Coast if h > 0.0 && h < 60.0 && low < 0.0 && temperature > 8.0 => {
+                    Site::Coast | Site::Beach
+                        if h > 0.0 && h < 60.0 && low < 0.0 && temperature > 8.0 =>
+                    {
                         high + rain * 300.0
                     }
                     Site::Forest if h > 80.0 && h < 900.0 => {
@@ -270,14 +284,19 @@ pub fn run(
         let (east, north) = cube::tangent(site);
         let offset = east * shot.offset[0] + north * shot.offset[1];
         let mut direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
-        if shot.clearance < 3.0 {
+        let mut heading = shot.heading;
+        if matches!(shot.site, Site::Beach) {
+            let (place, seaward) = beach(gpu, renderer, direction);
+            direction = place;
+            heading += seaward;
+        } else if shot.clearance < 3.0 {
             direction = foothold(gpu, renderer, direction, matches!(shot.site, Site::Coast));
         }
         let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
         let view = View {
-            camera: Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch),
-            sun: sun_for(direction, shot.heading, shot.sun),
-            time: 100.0,
+            camera: Camera::looking(direction, ground + shot.clearance, heading, shot.pitch),
+            sun: sun_for(direction, heading, shot.sun),
+            time: shot.time,
             delta: 1.0 / 60.0,
             clearance: shot.clearance,
             snap: true,
@@ -305,6 +324,40 @@ pub fn run(
             ),
         );
     }
+}
+
+/// A spot just above the waterline that looks out on open water, and the heading of that water.
+fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
+    for i in 0..6000 {
+        let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
+        let r = 9000.0 * (f64::from(i) / 6000.0).sqrt();
+        let step = |d: DVec3, x: f64, y: f64| {
+            let (east, north) = cube::tangent(d);
+            (d + (east * x + north * y) / terra_core::PLANET_RADIUS_M).normalize()
+        };
+        let here = step(from, c * r, s * r);
+        if !(0.8..2.2).contains(&renderer.probe(gpu, &[here])[0]) {
+            continue;
+        }
+        let ring = |r: f64| {
+            let points: Vec<_> = (0..8)
+                .map(|k| {
+                    let (s, c) = (f64::from(k) * 45.0_f64).to_radians().sin_cos();
+                    step(here, s * r, c * r)
+                })
+                .collect();
+            renderer.probe(gpu, &points)
+        };
+        let (near, far) = (ring(45.0), ring(400.0));
+        // Water ahead and to both sides of ahead.
+        for (k, &depth) in near.iter().enumerate() {
+            let ahead = [(k + 7) % 8, k, (k + 1) % 8];
+            if depth < -0.4 && ahead.iter().all(|&j| far[j] < -2.0) {
+                return (here, k as f64 * 45.0);
+            }
+        }
+    }
+    panic!("no beach within 9 km");
 }
 
 /// The gentlest dry ground within a kilometre and a half.
@@ -403,6 +456,13 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
             report(renderer, &format!("{frame:4} {clearance:9.0} m"));
         }
     }
+    let mut slow: Vec<_> = cpu.iter().copied().enumerate().collect();
+    slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let slow: Vec<_> = slow[..12]
+        .iter()
+        .map(|(frame, ms)| format!("{frame}: {ms:.1}"))
+        .collect();
+    println!("slowest frames, ms: {}", slow.join(", "));
     cpu.sort_by(f32::total_cmp);
     let at = |q: f32| cpu[((cpu.len() - 1) as f32 * q) as usize];
     println!(

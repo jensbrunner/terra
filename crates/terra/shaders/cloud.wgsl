@@ -61,10 +61,10 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     if (fine && over > 0.0 && blur < 260.0) {
         // Billows on top, wisps underneath, bitten out of the rim.
         let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, log2(max(blur / 8.0, 1.0))).g;
-        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.30 * (1.0 - smoothstep(60.0, 260.0, blur));
+        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.42 * (1.0 - smoothstep(60.0, 260.0, blur));
         if (blur < 30.0) {
             let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
-            eat += (1.0 - curl) * 0.11 * (1.0 - smoothstep(8.0, 30.0, blur));
+            eat += (1.0 - curl) * 0.17 * (1.0 - smoothstep(8.0, 30.0, blur));
         }
         over -= eat * (1.0 - smoothstep(0.0, 0.45, over));
     }
