@@ -74,6 +74,7 @@ const SHOTS: &[Row] = &[
     ("17-bay", Site::Beach, [0.0, 0.0], 60.0, 55.0, -17.0, [38.0, 50.0]),
     ("18-beach-high", Site::Beach, [0.0, 0.0], 700.0, 80.0, -28.0, [42.0, 100.0]),
     ("19-surf-evening", Site::Beach, [0.0, 0.0], 2.4, 20.0, -4.0, [7.0, 15.0]),
+    // After views from the ground on purpose: orbit once kept their shadows.
     ("20-ocean-orbit", Site::Coast, [0.0, 0.0], 6.0e6, 0.0, -90.0, [45.0, 0.0]),
     ("21-coast-orbit", Site::Coast, [0.0, 0.0], 1.5e6, 0.0, -70.0, [45.0, 0.0]),
     ("22-open-woodland", Site::Open, [0.0, 0.0], 900.0, 0.0, -20.0, [38.0, 110.0]),

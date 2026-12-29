@@ -803,6 +803,7 @@ impl Renderer {
         let shift = (camera.position - old_position).as_vec3();
         let up = camera.position.normalize();
         let (shadow_clip, extents, shadowed) = Self::fit_cascades(view);
+        let shadowed = shadowed && view.sun.dot(up) > -0.1;
         let data = FrameData {
             clip_from_view: Mat4::from_translation(offset) * clip,
             view_from_clip: clip.inverse(),
@@ -810,7 +811,13 @@ impl Renderer {
             shadow_clip: if shadowed {
                 shadow_clip
             } else {
-                [Mat4::ZERO; 4]
+                // Every point lands far outside the map. Zeros would put them all on one stale texel.
+                [Mat4::from_cols(
+                    glam::Vec4::ZERO,
+                    glam::Vec4::ZERO,
+                    glam::Vec4::ZERO,
+                    glam::vec4(1e6, 1e6, 2.0, 1.0),
+                ); 4]
             },
             shadow_range: extents.map(|e| e as f32),
             shadow_texel: extents.map(|e| (2.0 * e / f64::from(SHADOW_SIZE)) as f32),
@@ -874,7 +881,7 @@ impl Renderer {
             &mut encoder,
             self.timer.compute("cull"),
         );
-        if shadowed && view.sun.dot(up) > -0.1 {
+        if shadowed {
             for (c, (layer, group)) in self.cascades.iter().enumerate() {
                 let casters = runs(leaves, |center, radius| {
                     let p = shadow_clip[c] * center.extend(1.0);

@@ -71,6 +71,8 @@ Next here: watch deep time as a sequence, sound, collision with trees.
   form. The ground now runs the planting rule itself and paints the same trees in the same places
   out to about 8 km. That showed that groves stood in rows, 512 m apart; a pattern that never
   repeats now decides where they grow. Cloud tops no longer break into specks at eye level.
+- *Blue land from orbit.* Climbing past 300 km switches shadows off, but every point then read one
+  leftover spot of the last shadow map, and the planet could lose its sun. An old bug; fixed.
   4K flight after this: median 8.88 ms · p95 10.16 · p99 10.72 · worst 12.75, so speed comes next.
 
 4K flight, two runs: median 8.20 ms · p95 9.76 · p99 11.69 · worst 12.22;
