@@ -43,6 +43,11 @@ fn shaders_are_valid() {
             wgpu::naga::valid::Capabilities::all(),
         )
         .validate(&module)
-        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&Shaders::embedded().source(name))));
+        .unwrap_or_else(|e| {
+            panic!(
+                "{name}: {}",
+                e.emit_to_string(&Shaders::embedded().source(name))
+            )
+        });
     }
 }

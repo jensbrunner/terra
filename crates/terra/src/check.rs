@@ -73,8 +73,10 @@ pub fn run(gpu: &Gpu, renderer: &mut Renderer, keep: bool) -> io::Result<bool> {
         let (size, a) = image::read_png(&kept.join(&name))?;
         let (other, b) = image::read_png(&folder.join(&name))?;
         let differ = a
-            .chunks_exact(4)
-            .zip(b.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
         let share = differ as f64 / f64::from(size[0] * size[1]);

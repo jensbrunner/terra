@@ -434,7 +434,10 @@ mod tests {
             "tile",
             "Reach",
             size_of::<Reach>(),
-            &[("b", offset_of!(Reach, b)), ("width", offset_of!(Reach, width))],
+            &[
+                ("b", offset_of!(Reach, b)),
+                ("width", offset_of!(Reach, width)),
+            ],
         );
     }
 }
