@@ -6,10 +6,13 @@ mod camera;
 mod cube;
 mod gpu;
 mod image;
+mod massif;
+mod materials;
 mod noise;
 mod pilot;
 mod planet;
 mod render;
+mod rivers;
 #[cfg(test)]
 mod shader_check;
 mod shots;
@@ -45,6 +48,10 @@ fn main() {
             &out,
         )
         .expect("write sheet");
+        return;
+    }
+    if args.first().is_some_and(|a| a == "massif") {
+        massif::picture(std::path::Path::new("build/look/massif.png"));
         return;
     }
     let mut id = world::WorldId::default();
@@ -99,13 +106,16 @@ fn main() {
     if command == "flight" {
         shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0));
     } else {
-        let filter: Vec<&str> = value("--only").map_or(Vec::new(), |v| v.split(',').collect());
+        let wanted = match value("--at") {
+            Some(text) => vec![shots::Shot::free(text)],
+            None => shots::Shot::fixed(value("--only").map(String::as_str)),
+        };
         shots::run(
             &gpu,
             &mut renderer,
             &out,
             size,
-            &filter,
+            &wanted,
             scale.unwrap_or(1.0),
         );
     }

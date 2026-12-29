@@ -20,7 +20,7 @@ fn heights(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = vec2<i32>(id.xy);
     if (any(c >= vec2(259))) { return; }
     let s = surface(id.z, angle(id.z, c));
-    scratch[slot(id.z, c)] = vec4f(s.height, s.parent, s.crease, s.slope);
+    scratch[slot(id.z, c)] = vec4f(s.height, s.parent, s.crease, s.water);
     textureStore(heights_out, c, patches[id.z].layer, vec4f(s.height, s.parent, 0.0, 0.0));
 }
 
@@ -38,7 +38,8 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
     let hy = scratch[slot(id.z, vec2(c.x, hi.y))].x - scratch[slot(id.z, vec2(c.x, lo.y))].x;
     let radial = normalize(up + sphere_offset(p, angle(id.z, c)) / RADIUS);
     let n = normalize(cross(ex + radial * hx, ey + radial * hy));
-    textureStore(normals_out, c, patches[p].layer, vec4f(n, scratch[slot(id.z, c)].z));
+    let local = n * tangent_frame(radial, patches[p].u);
+    textureStore(normals_out, c, patches[p].layer, vec4f(local.xy, scratch[slot(id.z, c)].zw));
 }
 
 @group(1) @binding(3) var<storage, read_write> bounds: array<vec2f>;

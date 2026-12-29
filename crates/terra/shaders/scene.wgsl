@@ -40,6 +40,7 @@ struct Tile {
 @group(0) @binding(10) var linear: sampler;
 @group(0) @binding(11) var repeat: sampler;
 @group(0) @binding(12) var compare: sampler_comparison;
+@group(0) @binding(13) var materials: texture_2d_array<f32>;
 
 const SUN_LIGHT: vec3f = vec3f(20.0, 19.4, 18.6);
 const QUARTER_PI: f32 = 0.78539816339;

@@ -14,6 +14,7 @@ use terra_core::{PLANET_RADIUS_M, simulation::WorldSnapshot, tectonics::Boundary
 use crate::{
     cube,
     noise::{fbm, noise, ridged, warp},
+    rivers::{self, Rivers},
 };
 
 /// Texels outside each face edge, so filtered lookups never see a seam.
@@ -29,6 +30,7 @@ pub struct Bake {
     pub climate: Vec<[f32; 4]>,
     /// `[tree cover, grass cover, ice thickness m, rock hardness 0..1]`.
     pub ground: Vec<[f32; 4]>,
+    pub rivers: Rivers,
 }
 
 /// A cube-sphere scalar map with gutters.
@@ -48,7 +50,7 @@ impl Map {
     }
 
     /// Uniform cubic B-spline; smooth to the second derivative.
-    fn sample(&self, d: DVec3) -> f32 {
+    pub fn sample(&self, d: DVec3) -> f32 {
         let (face, uv) = cube::locate(d);
         let stride = self.size + 2 * GUTTER;
         let p = (uv * 0.5 + 0.5) * self.size as f64 - 0.5;
@@ -89,13 +91,13 @@ fn gutter_direction(size: usize, index: usize) -> DVec3 {
     cube::direction(face, DVec2::new(at(x), at(y)))
 }
 
-fn direction_of(size: usize, index: usize) -> DVec3 {
+pub(crate) fn direction_of(size: usize, index: usize) -> DVec3 {
     let (x, y, face) = (index % size, index / size % size, index / (size * size));
     let at = |i: usize| (i as f64 + 0.5) / size as f64 * 2.0 - 1.0;
     cube::direction(face, DVec2::new(at(x), at(y)))
 }
 
-fn index_of(size: usize, d: DVec3) -> usize {
+pub(crate) fn index_of(size: usize, d: DVec3) -> usize {
     let (face, uv) = cube::locate(d);
     let at = |t: f64| (((t * 0.5 + 0.5) * size as f64) as usize).min(size - 1);
     (face * size + at(uv.y)) * size + at(uv.x)
@@ -127,13 +129,12 @@ fn neighbor(size: usize, index: usize, k: usize) -> usize {
 }
 
 /// Flow routing over filled depressions.
-struct Flow {
+pub(crate) struct Flow {
     /// Land cells in ascending filled height; every receiver precedes its donors.
-    order: Vec<u32>,
-    receiver: Vec<u32>,
+    pub order: Vec<u32>,
+    pub receiver: Vec<u32>,
     /// Rain-weighted upstream area in km².
-    drained: Vec<f32>,
-    filled: Vec<f32>,
+    pub drained: Vec<f32>,
 }
 
 fn route(size: usize, height: &[f32], rain: &[f32]) -> Flow {
@@ -200,7 +201,6 @@ fn route(size: usize, height: &[f32], rain: &[f32]) -> Flow {
         order,
         receiver: steepest,
         drained,
-        filled,
     }
 }
 
@@ -391,8 +391,8 @@ pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
             .map(|(a, h)| if *h > 0.0 { (1.0 + a).log2() } else { 0.0 })
             .collect::<Vec<_>>(),
     );
-    let _ = &flow.filled;
     let bed = with_gutter(size, &height);
+    let rivers = rivers::trace(size, &height, &bed, &flow);
     let relief = with_gutter(size, &relief);
     let hardness = with_gutter(size, &hardness);
     let stride = size + 2 * GUTTER;
@@ -422,5 +422,6 @@ pub fn bake(world: &WorldSnapshot, size: usize) -> Bake {
         height: bed.data,
         climate: maps.iter().map(|m| m.0).collect(),
         ground: maps.iter().map(|m| m.1).collect(),
+        rivers,
     }
 }

@@ -199,7 +199,7 @@ impl App {
         };
         session
             .renderer
-            .stream(&session.gpu, &view.camera, view.clearance, 32);
+            .stream(&session.gpu, &view.camera, view.clearance, 10);
         let texture = match session.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {

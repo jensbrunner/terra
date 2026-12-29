@@ -48,3 +48,9 @@ fn noised(cell: vec3<i32>, f: vec3f) -> vec4f {
             + u.yzx * u.zxy * k4);
     return vec4f(v, d) * 1.15;
 }
+
+// Normals are stored as two components in a frame every pass can rebuild.
+fn tangent_frame(up: vec3f, u: vec3f) -> mat3x3f {
+    let x = normalize(u - up * dot(u, up));
+    return mat3x3f(x, cross(up, x), up);
+}

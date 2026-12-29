@@ -73,6 +73,9 @@ pub struct Patch {
     bake: f32,
     cells: [[i32; 4]; OCTAVES],
     fractions: [[f32; 4]; OCTAVES],
+    /// Centre on the sphere in metres, split so differences from river points stay exact.
+    center: [f32; 4],
+    center_low: [f32; 4],
 }
 
 impl Patch {
@@ -104,6 +107,11 @@ impl Patch {
             bake: bake as f32,
             cells,
             fractions,
+            center: point.as_vec3().extend(0.0).to_array(),
+            center_low: (point - point.as_vec3().as_dvec3())
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
         }
     }
 

@@ -15,7 +15,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-enum Site {
+pub enum Site {
     /// The most prominent high ground.
     Peak,
     /// Steep land beside the sea.
@@ -26,8 +26,9 @@ enum Site {
     Desert,
 }
 
-struct Shot {
-    name: &'static str,
+#[derive(Clone)]
+pub struct Shot {
+    name: String,
     site: Site,
     /// Metres east and north of the site.
     offset: [f64; 2],
@@ -39,116 +40,64 @@ struct Shot {
     sun: [f64; 2],
 }
 
-const SHOTS: &[Shot] = &[
-    Shot {
-        name: "01-orbit",
-        site: Site::Peak,
-        offset: [0.0, 0.0],
-        clearance: 11_000_000.0,
-        heading: 0.0,
-        pitch: -90.0,
-        sun: [40.0, 250.0],
-    },
-    Shot {
-        name: "02-crescent",
-        site: Site::Coast,
-        offset: [0.0, 0.0],
-        clearance: 14_000_000.0,
-        heading: 0.0,
-        pitch: -90.0,
-        sun: [-20.0, 60.0],
-    },
-    Shot {
-        name: "03-limb",
-        site: Site::Peak,
-        offset: [0.0, -900_000.0],
-        clearance: 380_000.0,
-        heading: 0.0,
-        pitch: -17.0,
-        sun: [22.0, -70.0],
-    },
-    Shot {
-        name: "04-aircraft",
-        site: Site::Peak,
-        offset: [0.0, -45_000.0],
-        clearance: 9_000.0,
-        heading: 0.0,
-        pitch: -14.0,
-        sun: [32.0, -75.0],
-    },
-    Shot {
-        name: "05-ridge",
-        site: Site::Peak,
-        offset: [2_000.0, -9_000.0],
-        clearance: 700.0,
-        heading: 0.0,
-        pitch: -4.0,
-        sun: [18.0, 80.0],
-    },
-    Shot {
-        name: "06-coast",
-        site: Site::Coast,
-        offset: [0.0, 0.0],
-        clearance: 1_200.0,
-        heading: 40.0,
-        pitch: -10.0,
-        sun: [35.0, 110.0],
-    },
-    Shot {
-        name: "07-sunset",
-        site: Site::Coast,
-        offset: [0.0, 0.0],
-        clearance: 260.0,
-        heading: 0.0,
-        pitch: -2.0,
-        sun: [3.0, 12.0],
-    },
-    Shot {
-        name: "08-forest",
-        site: Site::Forest,
-        offset: [0.0, 0.0],
-        clearance: 160.0,
-        heading: 20.0,
-        pitch: -9.0,
-        sun: [38.0, 130.0],
-    },
-    Shot {
-        name: "09-forest-ground",
-        site: Site::Forest,
-        offset: [0.0, 0.0],
-        clearance: 1.7,
-        heading: 20.0,
-        pitch: 0.0,
-        sun: [32.0, 70.0],
-    },
-    Shot {
-        name: "10-peak-ground",
-        site: Site::Peak,
-        offset: [2_000.0, -9_000.0],
-        clearance: 1.7,
-        heading: 0.0,
-        pitch: 3.0,
-        sun: [24.0, -80.0],
-    },
-    Shot {
-        name: "11-shore-ground",
-        site: Site::Coast,
-        offset: [0.0, 0.0],
-        clearance: 1.7,
-        heading: 0.0,
-        pitch: 0.0,
-        sun: [14.0, -60.0],
-    },
-    Shot {
-        name: "12-desert",
-        site: Site::Desert,
-        offset: [0.0, 0.0],
-        clearance: 300.0,
-        heading: 120.0,
-        pitch: -6.0,
-        sun: [12.0, 70.0],
-    },
+/// Name, site, metres east and north of it, clearance, heading, pitch, sun elevation and azimuth.
+type Row = (&'static str, Site, [f64; 2], f64, f64, f64, [f64; 2]);
+
+#[rustfmt::skip]
+const SHOTS: &[Row] = &[
+    ("01-orbit", Site::Peak, [0.0, 0.0], 11.0e6, 0.0, -90.0, [40.0, 250.0]),
+    ("02-crescent", Site::Coast, [0.0, 0.0], 14.0e6, 0.0, -90.0, [-20.0, 60.0]),
+    ("03-limb", Site::Peak, [0.0, -900e3], 380e3, 0.0, -17.0, [22.0, -70.0]),
+    ("04-aircraft", Site::Peak, [0.0, -45e3], 9000.0, 0.0, -14.0, [32.0, -75.0]),
+    ("05-ridge", Site::Peak, [2000.0, -9000.0], 700.0, 0.0, -4.0, [18.0, 80.0]),
+    ("06-coast", Site::Coast, [0.0, 0.0], 1200.0, 40.0, -10.0, [35.0, 110.0]),
+    ("07-sunset", Site::Coast, [0.0, 0.0], 260.0, 0.0, -2.0, [3.0, 12.0]),
+    ("08-forest", Site::Forest, [0.0, -3000.0], 2500.0, 20.0, -14.0, [38.0, 130.0]),
+    ("09-forest-ground", Site::Forest, [-3000.0, 6000.0], 1.7, 200.0, 2.0, [28.0, -60.0]),
+    ("10-peak-ground", Site::Peak, [2600.0, -9600.0], 1.7, 300.0, 4.0, [24.0, -80.0]),
+    ("11-shore-ground", Site::Coast, [0.0, 0.0], 1.7, 0.0, 0.0, [14.0, -60.0]),
+    ("12-desert", Site::Desert, [0.0, 0.0], 300.0, 120.0, -6.0, [12.0, 70.0]),
 ];
+
+impl Shot {
+    fn from_row(&(name, site, offset, clearance, heading, pitch, sun): &Row) -> Self {
+        Self {
+            name: name.to_owned(),
+            site,
+            offset,
+            clearance,
+            heading,
+            pitch,
+            sun,
+        }
+    }
+
+    /// The fixed views whose names contain any of the comma-separated `filter` words.
+    pub fn fixed(filter: Option<&str>) -> Vec<Self> {
+        SHOTS
+            .iter()
+            .filter(|row| filter.is_none_or(|f| f.split(',').any(|word| row.0.contains(word))))
+            .map(Self::from_row)
+            .collect()
+    }
+
+    /// One free view: `site,east,north,clearance,heading,pitch,sun elevation,sun azimuth`.
+    pub fn free(text: &str) -> Self {
+        let (site, numbers) = text.split_once(',').expect("--at expects site,numbers");
+        let site = match site {
+            "peak" => Site::Peak,
+            "coast" => Site::Coast,
+            "forest" => Site::Forest,
+            "desert" => Site::Desert,
+            other => panic!("unknown site {other}"),
+        };
+        let n: Vec<f64> = numbers
+            .split(',')
+            .map(|n| n.parse().expect("--at expects numbers after the site"))
+            .collect();
+        Self::from_row(&("free", site, [n[0], n[1]], n[2], n[3], n[4], [n[5], n[6]]))
+    }
+}
 
 fn find(bake: &Bake, site: Site) -> DVec3 {
     let n = bake.size;
@@ -300,15 +249,17 @@ pub fn run(
     renderer: &mut Renderer,
     out: &Path,
     size: [u32; 2],
-    filter: &[&str],
+    shots: &[Shot],
     scale: f32,
 ) {
-    let wanted = |s: &&Shot| filter.is_empty() || filter.iter().any(|f| s.name.contains(f));
-    for shot in SHOTS.iter().filter(wanted) {
+    for shot in shots {
         let site = find(&renderer.planet.bake, shot.site);
         let (east, north) = cube::tangent(site);
         let offset = east * shot.offset[0] + north * shot.offset[1];
-        let direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
+        let mut direction = (site + offset / terra_core::PLANET_RADIUS_M).normalize();
+        if shot.clearance < 3.0 {
+            direction = foothold(gpu, renderer, direction);
+        }
         let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
         let view = View {
             camera: Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch),
@@ -341,6 +292,35 @@ pub fn run(
             ),
         );
     }
+}
+
+/// The gentlest dry ground within a kilometre and a half.
+pub fn foothold(gpu: &Gpu, renderer: &Renderer, direction: DVec3) -> DVec3 {
+    const STEP: f64 = 12.0;
+    let (east, north) = cube::tangent(direction);
+    let at = |x: f64, y: f64| {
+        (direction + (east * x + north * y) / terra_core::PLANET_RADIUS_M).normalize()
+    };
+    let mut best = (f64::INFINITY, direction);
+    for ring in 0..24 {
+        for turn in 0..5 {
+            // Golden-angle spiral, so spots spread evenly.
+            let i = f64::from(ring * 5 + turn);
+            let (s, c) = (i * 2.399_963).sin_cos();
+            let r = 1500.0 * (i / 120.0).sqrt();
+            let (x, y) = (c * r, s * r);
+            let h = renderer.probe(gpu, &[at(x, y), at(x + STEP, y), at(x, y + STEP)]);
+            if h[0] < 1.5 {
+                continue;
+            }
+            let slope = (h[1] - h[0]).hypot(h[2] - h[0]) / STEP;
+            let score = slope.max(0.12) + r * 1e-5;
+            if score < best.0 {
+                best = (score, at(x, y));
+            }
+        }
+    }
+    best.1
 }
 
 fn report(renderer: &Renderer, label: &str) {
@@ -391,13 +371,13 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
             scale,
         };
         let started = Instant::now();
-        let missing = renderer.stream(gpu, &view.camera, clearance, 32);
+        let missing = renderer.stream(gpu, &view.camera, clearance, 10);
         renderer.render(gpu, &studio.view, size, &view);
         gpu.device
             .poll(PollType::wait_indefinitely())
             .expect("wait for frame");
         cpu.push(started.elapsed().as_secs_f32() * 1e3);
-        waiting += u32::from(missing > 32);
+        waiting += u32::from(missing > 10);
         if frame % 100 == 0 {
             studio.save(gpu, &out.join(format!("{frame:04}.png")));
             renderer.read_timings(gpu);

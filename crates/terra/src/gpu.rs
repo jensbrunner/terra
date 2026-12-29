@@ -298,6 +298,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "ground",
     "light",
     "luts",
+    "materials",
     "noise",
     "post",
     "probe",
@@ -370,7 +371,16 @@ pub fn instance() -> Instance {
 /// Shaders that compile on their own; the rest are includes.
 #[cfg(test)]
 pub const MODULES: &[&str] = &[
-    "expose", "ground", "light", "luts", "post", "probe", "shadow", "taa", "tile",
+    "expose",
+    "ground",
+    "light",
+    "luts",
+    "materials",
+    "post",
+    "probe",
+    "shadow",
+    "taa",
+    "tile",
 ];
 
 #[cfg(test)]

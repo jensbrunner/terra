@@ -16,14 +16,30 @@ struct Patch {
     fraction: vec2f, spacing: f32, bake: f32,
     cells: array<vec4<i32>, OCTAVES>,
     fractions: array<vec4f, OCTAVES>,
+    center: vec4f, center_low: vec4f,
+};
+
+struct Reach {
+    a: vec3f, level_a: f32,
+    b: vec3f, level_b: f32,
+    width: vec2f, valley: f32, spare: f32,
 };
 
 @group(0) @binding(0) var bake_height: texture_2d_array<f32>;
 @group(0) @binding(1) var bake_climate: texture_2d_array<f32>;
 @group(0) @binding(2) var bake_ground: texture_2d_array<f32>;
 @group(0) @binding(3) var<storage, read> patches: array<Patch>;
+@group(0) @binding(4) var<storage, read> reaches: array<Reach>;
+@group(0) @binding(5) var<storage, read> river_bins: array<u32>;
+@group(0) @binding(6) var<storage, read> river_lists: array<u32>;
+@group(0) @binding(7) var massif: texture_2d<f32>;
 
-struct Surface { height: f32, parent: f32, crease: f32, slope: f32 };
+struct Surface {
+    height: f32,                     // ground, or water where it lies above
+    parent: f32,                     // the same, as the next coarser level sees it
+    crease: f32,                     // gullies negative, crests positive
+    water: f32,                      // depth of river water, negative on land
+};
 
 // GPU sine is only accurate in absolute terms, so small angles use the series.
 fn small_sin(d: f32) -> f32 { return select(sin(d), d * (1.0 - d * d / 6.0), abs(d) < 0.02); }
@@ -118,6 +134,205 @@ fn gullies(cell: vec3<i32>, f: vec3f, across: vec3f) -> vec2f {
     return v / max(length(v), 0.35);
 }
 
+const MASSIF: f32 = 1024.0;           // cells along one edge of the massif
+const MASSIF_CELL: f32 = 48.0;       // metres
+const SHEET: f32 = 32768.0;          // spacing of massif sheets, metres
+const LEAN: f32 = 4800.0;            // how fast a sheet yields to its neighbours
+
+struct Relief { height: f32, coarse: f32, slope: vec3f, flow: f32 };
+
+// Height in x, slope per metre in yz, drained cells (log2) in w. `cell` is in level 0 cells.
+fn massif_at(whole: vec2f, part: vec2f, level: i32) -> vec4f {
+    let shrink = exp2(-f32(level));
+    let n = i32(MASSIF) >> u32(level);
+    let q = (whole + part + 0.5) * shrink - 0.5;
+    var base = floor(q);
+    var f = q - base;
+    if (level == 0) { base = whole + floor(part); f = part - floor(part); }
+    let b = vec2<i32>(base);
+    let wx = cubic(f.x); let wy = cubic(f.y);
+    let dx = cubic_derivative(f.x); let dy = cubic_derivative(f.y);
+    var r = vec4f(0.0);
+    for (var j = 0; j < 4; j++) {
+        var row = vec4f(0.0);
+        var flow = vec4f(0.0);
+        for (var i = 0; i < 4; i++) {
+            let c = b + vec2(i - 1, j - 1);
+            let t = textureLoad(massif, ((c % n) + n) % n, level).xy;
+            row[i] = t.x;
+            flow[i] = t.y;
+        }
+        let x = dot(row, wx);
+        r += vec4f(x * wy[j], dot(row, dx) * wy[j], x * dy[j], dot(flow, wx) * wy[j]);
+    }
+    let scale = shrink / MASSIF_CELL;
+    return vec4f(r.x, r.yz * scale, r.w);
+}
+
+// Turned copies of the massif, each around a jittered centre. The lower one wins,
+// so valleys stay open and the seams between copies become divides.
+fn relief_at(p: u32, q: vec3f, spacing: f32) -> Relief {
+    let home = patches[p].cells[0].xyz;
+    let f = (patches[p].fractions[0].xyz + vec3f(home & vec3(1)) + q / COARSEST) * 0.5;
+    let whole = floor(f);
+    let cell = (home >> vec3(1u)) + vec3<i32>(whole);
+    let part = f - whole;
+    let mid = (patches[p].fractions[0].xyz + vec3f(home & vec3(1))) * 0.5 - whole;
+    var cost: array<f32, 27>;
+    var least = 1e9;
+    for (var k = 0; k < 27; k++) {
+        let o = vec3(k % 3, (k / 3) % 3, k / 9) - 1;
+        let d = part - vec3f(o) - 0.5 - (hash3(cell + o + 901) - 0.5) * 0.8;
+        let l = length(d);
+        cost[k] = LEAN * l * l + 4000.0 * smoothstep(0.9, 1.1, l);
+        least = min(least, cost[k]);
+    }
+    let level = clamp(i32(round(log2(spacing / 24.0))), 0, 9);
+    let next = clamp(i32(round(log2(spacing / 24.0))) + 1, 0, 9);
+    let up = patch_up(p);
+    var found = array<vec4f, 27>();
+    var above = array<f32, 27>();
+    var axis_a = array<vec3f, 27>();
+    var axis_b = array<vec3f, 27>();
+    var low = 1e9;
+    var low_above = 1e9;
+    for (var k = 0; k < 27; k++) {
+        if (cost[k] - least > 2000.0) { continue; }
+        let o = vec3(k % 3, (k / 3) % 3, k / 9) - 1;
+        let h = hash3(cell + o + 901);
+        let turn = hash3(cell + o + 733);
+        // From the sheet's centre to the patch's centre, constant across the patch.
+        let r = (mid - vec3f(o) - 0.5 - (h - 0.5) * 0.8) * SHEET;
+        let pole = normalize(up * RADIUS - r);
+        var side = select(vec3f(1, 0, 0), vec3f(0, 0, 1), abs(pole.x) > 0.7);
+        side = normalize(cross(pole, side));
+        let ahead = cross(pole, side);
+        let angle = turn.x * 6.2831853;
+        let a = side * cos(angle) + ahead * sin(angle);
+        let b = (ahead * cos(angle) - side * sin(angle)) * select(-1.0, 1.0, turn.y > 0.5);
+        let at = vec2f(dot(r, a), dot(r, b)) / MASSIF_CELL + floor(turn.yz * 997.0);
+        let start = floor(at);
+        let m = (at - start) + vec2f(dot(q, a), dot(q, b)) / MASSIF_CELL;
+        found[k] = massif_at(start, m, level);
+        above[k] = found[k].x;
+        if (next != level) { above[k] = massif_at(start, m, next).x; }
+        axis_a[k] = a;
+        axis_b[k] = b;
+        low = min(low, found[k].x + cost[k] - least);
+        low_above = min(low_above, above[k] + cost[k] - least);
+    }
+    var r = Relief(0.0, 0.0, vec3f(0.0), 0.0);
+    var sum = vec2f(0.0);
+    for (var k = 0; k < 27; k++) {
+        if (cost[k] - least > 2000.0) { continue; }
+        let v = found[k].x + cost[k] - least;
+        let va = above[k] + cost[k] - least;
+        let w = exp((low - v) / 40.0);
+        let wa = exp((low_above - va) / 40.0);
+        r.height += v * w;
+        r.coarse += va * wa;
+        r.slope += (axis_a[k] * found[k].y + axis_b[k] * found[k].z) * w;
+        r.flow += found[k].w * w;
+        sum += vec2f(w, wa);
+    }
+    return Relief(r.height / sum.x, r.coarse / sum.y, r.slope / sum.x, r.flow / sum.x);
+}
+
+struct River {
+    height: f32,                     // the land with every valley cut into it
+    blend: f32,                      // 0 on a river, 1 outside its valley
+    pull: vec3f,                     // slope of the valley sides
+    clear: f32,                      // 0 on a valley floor, 1 where mountains stand free
+    bank: f32,                       // distance outside the nearest channel, metres
+    water: f32,                      // its water level
+    width: f32,
+};
+
+fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32) -> River {
+    var r = River(land, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
+    let size = i32(patches[p].bake);
+    let cell = clamp(l.base + vec2<i32>(l.f + 0.5), vec2(0), vec2(size - 1));
+    let bin = u32((i32(patches[p].face) * size + cell.y) * size + cell.x);
+    let begin = river_bins[bin];
+    let end = river_bins[bin + 1u];
+    if (begin == end) { return r; }
+    // Meanders: displace the lookup by the gradient of noise at three scales.
+    var at = q;
+    for (var o = 2u; o <= 6u; o += 2u) {
+        let wave = COARSEST * exp2(-f32(o));
+        let g = octave(p, o, q, 1.0, 501).yzw;
+        // Along the ground only, and gentle enough not to fold.
+        at += (g - up * dot(g, up)) * wave * wave * 0.036;
+    }
+    // Every term is continuous in position, whichever river happens to be nearest.
+    var cut = 0.0;
+    var open = 1.0;
+    var raise = 0.0;
+    for (var i = begin; i < end; i++) {
+        let reach = reaches[river_lists[i]];
+        let a = (reach.a - patches[p].center.xyz) - patches[p].center_low.xyz;
+        let run = reach.b - reach.a;
+        let t = clamp(dot(at - a, run) / max(dot(run, run), 1.0), 0.0, 1.0);
+        let away = at - a - run * t;
+        let distance = length(away);
+        let width = mix(reach.width.x, reach.width.y, t);
+        let level = mix(reach.level_a, reach.level_b, t);
+        let bank = distance - width * 0.5;
+        if (bank < r.bank) {
+            r.bank = bank;
+            r.water = level;
+            r.width = width;
+        }
+        // Valley walls keep to about thirty degrees.
+        let gap = land - level;
+        let valley = clamp(select(gap * 2.1, 1e5, gap < 0.0), reach.valley * 0.22, reach.valley);
+        let x = max(bank, 0.0) / valley;
+        if (x < 1.0) {
+            let floor_part = mix(0.16, 0.015, rugged);
+            let u = max(0.0, x - floor_part) / (1.0 - floor_part);
+            // Broad and flat in lowlands, V-shaped in mountains.
+            let smooth_u = u * u * (3.0 - 2.0 * u);
+            let steep_u = 1.0 - pow(1.0 - u, 1.6);
+            let s = mix(smooth_u, steep_u, rugged * 0.8);
+            r.blend = min(r.blend, s);
+            if (gap > 0.0) {
+                open = min(open, s);
+                if (gap * (1.0 - s) > cut) {
+                    cut = gap * (1.0 - s);
+                    let ds = mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8);
+                    r.pull = away / max(distance, 1.0) * ds / valley * step(floor_part, x) * gap;
+                }
+            } else {
+                // Ground lower than the river rises to meet it over the whole valley, not as a dike.
+                raise = max(raise, -gap * (1.0 - s));
+            }
+        }
+        let floor_width = 150.0 + width * 1.5;
+        r.clear = min(r.clear, smoothstep(floor_width, floor_width + 1500.0 + width * 2.0, bank));
+    }
+    r.height = land - cut + raise * open;
+    r.water = min(r.water, r.height);
+    return r;
+}
+
+// Height with its channel cut at one sample spacing. x: solid or water surface, y: water depth.
+fn channel(h: f32, r: River, spacing: f32) -> vec2f {
+    // Rivers thinner than a sample are widened a little, then fade out.
+    let shown = smoothstep(0.10, 0.28, r.width / spacing);
+    let half = max(r.width, 1.4 * spacing * shown) * 0.5;
+    let bank = r.bank + r.width * 0.5 - half;
+    let reach = half * 2.0 + 40.0;
+    if (bank > reach || shown <= 0.0) { return vec2f(h, -1.0); }
+    if (bank > 0.0) {
+        let shore = r.water + min(bank * 0.10, 2.5);
+        let g = mix(shore, max(h, shore * step(bank, reach * 0.5) + h * step(reach * 0.5, bank)), smoothstep(0.0, reach, bank));
+        return vec2f(g, -min(bank / 12.0, 1.0) - 0.001);
+    }
+    let across = clamp(1.0 + bank / half, 0.0, 1.0);
+    let depth = min(0.6 + half * 0.05, 14.0) * (1.0 - across * across) * shown;
+    return vec2f(r.water, depth);
+}
+
 fn surface(index: u32, d: vec2f) -> Surface {
     let p = index;
     let q = sphere_offset(p, d);
@@ -137,30 +352,47 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     let spacing = patches[p].spacing;
     var h = base.x;
-    var fine = base.x;
-    var coarse = base.x;
+    // Detail each level resolves, relative to the full height.
+    var fine = 0.0;
+    var coarse = 0.0;
 
-    // Hills. Amplitude follows baked relief and fades across the shoreline.
-    let dry = smoothstep(-60.0, 140.0, base.x);
-    let rugged = mix(0.05, 1.0, relief * relief) * mix(0.12, 1.0, dry);
-    var amplitude = 1500.0 * rugged;
-    for (var o = 0u; o < 4u; o++) {
+    // Hills and ranges. Amplitude follows baked relief and fades across the shoreline.
+    let dry = smoothstep(-80.0, 160.0, base.x);
+    let icy = smoothstep(150.0, 900.0, ground.z);
+    let rugged = clamp(relief * 1.25 - 0.05, 0.0, 1.0);
+    // Broad swells keep the plains from being flat.
+    for (var o = 0u; o < 3u; o++) {
         let n = octave(p, o, q, 1.0, 0);
-        let g = n.yzw - up * dot(n.yzw, up);
-        let damp = 1.0 / (1.0 + dot(slope, slope) * 3.0);
-        h += n.x * amplitude * damp;
-        slope += g * amplitude * damp;
+        let a = mix(45.0, 130.0, rugged) * mix(0.10, 1.0, dry) * mix(1.0, 0.45, icy) * exp2(-f32(o));
+        h += n.x * a;
+        slope += (n.yzw - up * dot(n.yzw, up)) * a;
         let wave = COARSEST * exp2(-f32(o));
-        fine += n.x * amplitude * damp * smoothstep(3.0, 6.0, wave / spacing);
-        coarse += n.x * amplitude * damp * smoothstep(3.0, 6.0, wave / (2.0 * spacing));
-        amplitude *= 0.46;
+        fine -= n.x * a * (1.0 - smoothstep(3.0, 6.0, wave / spacing));
+        coarse -= n.x * a * (1.0 - smoothstep(3.0, 6.0, wave / (2.0 * spacing)));
     }
 
+    var river = River(h, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
+    if (base.x > -40.0) {
+        river = river_at(p, q, up, l, h, rugged);
+        h = river.height;
+        slope = slope * river.blend + river.pull - up * dot(river.pull, up);
+        fine *= river.blend;
+        coarse *= river.blend;
+    }
+    let calm = smoothstep(0.0, 0.25, river.blend);
+
+    // Mountains stand on that base, so their valleys never sink below the rivers.
+    let relief_m = relief_at(p, q, spacing);
+    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * mix(1.0, 0.45, icy) * river.clear;
+    h += relief_m.height * scale;
+    slope += (relief_m.slope - up * dot(relief_m.slope, up)) * scale;
+    coarse += (relief_m.coarse - relief_m.height) * scale;
+    let flow = relief_m.flow;
+
     // Erosion: each octave cuts gullies down the slope left by the previous ones.
-    var crease = 0.0;
-    var weight = 0.0;
-    var strength = 0.125 * mix(0.55, 1.0, ground.w) * mix(0.1, 1.0, dry);
-    for (var o = 1u; o < 9u; o++) {
+    var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
+    var strength = 0.11 * mix(0.6, 1.0, ground.w) * mix(0.1, 1.0, dry) * mix(1.0, 0.3, icy) * calm;
+    for (var o = 6u; o < 11u; o++) {
         let wave = COARSEST * exp2(-f32(o));
         if (wave < 3.0 * spacing) { break; }
         let steep = length(slope);
@@ -168,28 +400,33 @@ fn surface(index: u32, d: vec2f) -> Surface {
         let f = patches[p].fractions[o].xyz + q / wave;
         let whole = floor(f);
         let g = gullies(patches[p].cells[o].xyz + vec3<i32>(whole) + 77, f - whole, across);
-        let fade = smoothstep(0.02, 0.45, steep) * (1.0 - 0.35 * smoothstep(0.9, 1.8, steep));
+        let fade = smoothstep(0.02, 0.5, steep) * (1.0 - 0.85 * smoothstep(0.6, 1.4, steep));
         // Broad gullies, sharp crests.
         let shape = 1.0 - 2.0 * sqrt(max(0.0, 0.5 - 0.5 * g.x + 0.004));
         let a = strength * wave * fade * 0.5;
         h += shape * a;
         slope += across * (-g.y * a * 6.2831853 / wave * 0.8);
-        fine += shape * a * smoothstep(3.0, 6.0, wave / spacing);
-        coarse += shape * a * smoothstep(3.0, 6.0, wave / (2.0 * spacing));
+        fine -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / spacing));
+        coarse -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / (2.0 * spacing)));
         crease = mix(crease, shape, 0.45 * fade);
-        weight += a;
-        strength *= 0.93;
+        strength *= 0.90;
     }
 
     // Soil and rock roughness.
     let steep = length(slope);
-    var rough = mix(0.012, 0.05, smoothstep(0.35, 0.9, steep)) * mix(0.3, 1.0, dry);
+    let rocky = smoothstep(0.45, 0.85, steep);
+    var rough = mix(0.012, 0.085, rocky) * mix(0.3, 1.0, dry)
+        * mix(0.25, 1.0, calm) * mix(1.0, 0.3, icy);
     for (var o = 7u; o < OCTAVES; o++) {
         let wave = COARSEST * exp2(-f32(o));
         if (wave < 3.0 * spacing) { break; }
-        let n = octave(p, o, q, 1.0, 1234);
-        fine += n.x * rough * wave * smoothstep(3.0, 6.0, wave / spacing);
-        coarse += n.x * rough * wave * smoothstep(3.0, 6.0, wave / (2.0 * spacing));
+        let n = octave(p, o, q, 1.0, 1234).x;
+        // Ledges and ribs where rock is bare.
+        let v = mix(n, 0.5 - abs(n) * 2.0, rocky * 0.8);
+        fine += v * rough * wave * smoothstep(3.0, 6.0, wave / spacing);
+        coarse += v * rough * wave * smoothstep(3.0, 6.0, wave / (2.0 * spacing));
     }
-    return Surface(fine, coarse, crease, steep);
+    let own = channel(h + fine, river, spacing);
+    let above = channel(h + coarse, river, 2.0 * spacing);
+    return Surface(own.x, above.x, crease, own.y);
 }

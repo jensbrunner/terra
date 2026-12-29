@@ -13,6 +13,7 @@ use crate::{
     camera::Camera,
     cube,
     gpu::{Gpu, Raster, Slot},
+    massif, materials,
     pilot::Ground,
     planet::{Leaf, Patch, Planet, TileKey, frustum},
 };
@@ -240,7 +241,7 @@ impl Renderer {
             lut("multiple scattering", 32, 32),
             lut("irradiance", 64, 32),
         ];
-        let sampler = |address, compare| {
+        let sampler = |address, compare: Option<CompareFunction>| {
             gpu.device.create_sampler(&SamplerDescriptor {
                 address_mode_u: address,
                 address_mode_v: address,
@@ -249,9 +250,11 @@ impl Renderer {
                 min_filter: FilterMode::Linear,
                 mipmap_filter: MipmapFilterMode::Linear,
                 compare,
+                anisotropy_clamp: if compare.is_none() { 8 } else { 1 },
                 ..Default::default()
             })
         };
+        let materials = materials::paint(gpu);
         let linear = sampler(AddressMode::ClampToEdge, None);
         let repeat = sampler(AddressMode::Repeat, None);
         let compare = sampler(
@@ -275,6 +278,7 @@ impl Renderer {
                 Slot::Sampler,
                 Slot::Sampler,
                 Slot::Compare,
+                Slot::FloatArray,
             ]),
             light: gpu.layout(&[Slot::DepthArray, Slot::Float, Slot::Float, Slot::Depth]),
             expose: gpu.layout(&[Slot::Float, Slot::Write]),
@@ -288,6 +292,10 @@ impl Renderer {
                 Slot::DataArray,
                 Slot::DataArray,
                 Slot::Read,
+                Slot::Read,
+                Slot::Read,
+                Slot::Read,
+                Slot::Float,
             ]),
             gpu.layout(&[
                 Slot::StoreArray(TextureFormat::Rg32Float),
@@ -352,6 +360,7 @@ impl Renderer {
                 BindingResource::Sampler(&linear),
                 BindingResource::Sampler(&repeat),
                 BindingResource::Sampler(&compare),
+                view(&materials),
             ],
         );
         let shadows = gpu.texture(
@@ -380,6 +389,40 @@ impl Renderer {
                 )
             })
             .collect();
+        let fixed = |label, bytes: &[u8]| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: BufferUsages::STORAGE,
+            })
+        };
+        let rivers = [
+            fixed("reaches", bytemuck::cast_slice(&bake.rivers.reaches)),
+            fixed("river bins", bytemuck::cast_slice(&bake.rivers.bins)),
+            fixed("river lists", bytemuck::cast_slice(&bake.rivers.lists)),
+        ];
+        let massif = gpu
+            .device
+            .create_texture_with_data(
+                &gpu.queue,
+                &TextureDescriptor {
+                    label: Some("massif"),
+                    size: Extent3d {
+                        width: massif::SIZE as u32,
+                        height: massif::SIZE as u32,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: massif::SIZE.ilog2() + 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rg32Float,
+                    usage: TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(&massif::mips(massif::load())),
+            )
+            .create_view(&Default::default());
         let patch_group = gpu.bind(
             &tile_groups[0],
             &[
@@ -387,6 +430,10 @@ impl Renderer {
                 view(&maps[1]),
                 view(&maps[2]),
                 patches.as_entire_binding(),
+                rivers[0].as_entire_binding(),
+                rivers[1].as_entire_binding(),
+                rivers[2].as_entire_binding(),
+                view(&massif),
             ],
         );
         let tile_out = gpu.bind(

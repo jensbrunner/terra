@@ -12,10 +12,13 @@ use terra_core::{
     time::PlanetTime,
 };
 
-use crate::bake::{self, Bake};
+use crate::{
+    bake::{self, Bake},
+    rivers::{Reach, Rivers},
+};
 
 /// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldId {
@@ -80,6 +83,13 @@ fn write(path: &Path, bake: &Bake) -> io::Result<()> {
     file.write_all(bytemuck::cast_slice(&bake.height))?;
     file.write_all(bytemuck::cast_slice(&bake.climate))?;
     file.write_all(bytemuck::cast_slice(&bake.ground))?;
+    let rivers = &bake.rivers;
+    for count in [rivers.reaches.len(), rivers.lists.len()] {
+        file.write_all(&(count as u64).to_le_bytes())?;
+    }
+    file.write_all(bytemuck::cast_slice(&rivers.reaches))?;
+    file.write_all(bytemuck::cast_slice(&rivers.bins))?;
+    file.write_all(bytemuck::cast_slice(&rivers.lists))?;
     file.into_inner()?.sync_all()?;
     fs::rename(partial, path)
 }
@@ -92,9 +102,23 @@ fn read(path: &Path, size: usize) -> io::Result<Bake> {
         height: vec![0.0; count],
         climate: vec![[0.0; 4]; count],
         ground: vec![[0.0; 4]; count],
+        rivers: Rivers::default(),
     };
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.height))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.climate))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut bake.ground))?;
+    let mut counts = [0; 2];
+    for count in &mut counts {
+        let mut bytes = [0; 8];
+        file.read_exact(&mut bytes)?;
+        *count = u64::from_le_bytes(bytes) as usize;
+    }
+    let rivers = &mut bake.rivers;
+    rivers.reaches = vec![Reach::default(); counts[0]];
+    rivers.bins = vec![0; 6 * size * size + 1];
+    rivers.lists = vec![0; counts[1]];
+    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.reaches))?;
+    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.bins))?;
+    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.lists))?;
     Ok(bake)
 }

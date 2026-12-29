@@ -31,7 +31,10 @@ terra-core          24,500 cells: plates, crust, climate, ice, rivers
    │ snapshot
 bake.rs             6 × 1024² cube-sphere maps (~10 km): ranges along plate boundaries,
    │                rain-fed rivers cutting valleys. 10–15 s once, cached on disk.
-terrain.wgsl        everything below 10 km: hills, erosion gullies, roughness
+rivers.rs           the drainage network as smooth curves, binned per map cell
+massif.rs           one 49 km mountain landscape, eroded once and tileable
+   │
+terrain.wgsl        everything below 10 km: river valleys, massif, gullies, roughness
    │
 tile.wgsl           256² samples per tile into texture arrays, plus height ranges
    │                for the CPU quadtree (planet.rs)
@@ -44,8 +47,17 @@ shadow → ground → light → expose → taa → post      (render.rs)
 - **Bake.** Land is pulled toward an uplift target (simulated bed plus ranges where plates
   converge) while an implicit stream-power solver cuts it toward each river's outlet, from
   coarse to fine. Rivers are weighted by simulated rainfall.
-- **Detail.** Noise supplies hills; then each octave of an erosion filter cuts gullies down
-  the slope left by the one before, so channels branch the way water would run.
+- **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
+  channel slopes follow drained area and whose hillsides stop at the angle of rest. The
+  shader lays turned copies around jittered points and keeps the lowest, so valleys stay
+  open and the seams become divides. It only ever adds height to the baked valley floor.
+- **Rivers.** Each reach cuts, or raises, the land around it. The terms are combined with
+  min and max so they are continuous; picking "the nearest river" once made cliffs.
+- **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
+  before, and bare rock gets ledges.
+- **Materials.** `materials.wgsl` paints seven tileable textures at startup. The ground
+  shader mixes them by slope, temperature, rain, ice and drainage, and repeats each at
+  4, 32 and 256 m so detail never runs out.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
   height and its parent's, and slides between them with distance, so there are no seams or pops.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera

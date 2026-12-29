@@ -5,5 +5,5 @@
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = surface(id.x, vec2f(0.0));
-    result[id.x] = vec4f(s.height, s.slope, s.crease, 0.0);
+    result[id.x] = vec4f(s.height, s.water, s.crease, 0.0);
 }
