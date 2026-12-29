@@ -39,7 +39,7 @@ fn spread(@builtin(global_invocation_id) step: vec3<u32>) {
 
 fn thick(d: vec2f, h: f32, b: u32) -> f32 {
     let layer = clamp((h - FLOOR) / high(b) * GLOW_LAYERS, 0.5, GLOW_LAYERS - 0.5) + f32(b) * GLOW_LAYERS;
-    return textureSampleLevel(thin, repeat, vec3f(wrapped(d, b), layer / (3.0 * GLOW_LAYERS)), 0.0).x;
+    return textureSampleLevel(thin, repeat, vec3f(wrapped(d, b), layer / (f32(LAST + 1u) * GLOW_LAYERS)), 0.0).x;
 }
 
 // Cloud from a place on, metres times extinction. Strides grow, and with them the box that is asked.
@@ -54,13 +54,43 @@ fn depth_to(d: vec2f, h: f32, toward: vec3f, own: u32, count: i32, grow: f32) ->
         let q = d + toward.xy * s;
         // The planet falls away below a level ray.
         let up = h + toward.z * s + s * s * (1.0 - toward.z * toward.z) / (2.0 * RADIUS);
-        if (up > FLOOR + high(2u) || up < FLOOR) { break; }
-        while (b < 2u && (stride > volumes.boxes[b].cell * 5.0 || up > FLOOR + high(b) || any(abs(q) > vec2f(wide(b) * 0.47)))) { b++; }
+        if (up > FLOOR + high(LAST) || up < FLOOR) { break; }
+        while (b < LAST && (stride > volumes.boxes[b].cell * 5.0 || up > FLOOR + high(b) || any(abs(q) > vec2f(wide(b) * 0.47)))) { b++; }
         sum += thick(q, up, b) * stride;
         t += stride;
         stride *= grow;
     }
     return sum;
+}
+
+// The shade on the ground: the share of sunlight left at the floor of the boxes, from the voxels themselves. Not
+// the cloud on the way, which between two cells leaps from none to plenty and gave shadows edges like knives.
+// a: the voxels
+@compute @workgroup_size(8, 8, 1)
+fn shade(@builtin(global_invocation_id) step: vec3<u32>) {
+    let id = vec2(step.x, step.y + turn.y);
+    let own = turn.x;
+    let from_ = from_eye(id, 512.0, own);
+    let mu = max(dot(frame.sun, frame.up), 0.06);
+    let sun = vec3f(dot(frame.sun, volumes.east), dot(frame.sun, volumes.north), mu);
+    // Clouds are lower than the boxes: where the sun is low, only their lower part counts.
+    let v = volumes.boxes[own];
+    let stride = min(high(own) / mu / 56.0, max(420.0, v.cell * 1.5));
+    var sum = 0.0;
+    var b = own;
+    for (var i = 0; i < 56; i++) {
+        let t = (f32(i) + 0.5) * stride;
+        let d = from_ + sun.xy * t;
+        let h = FLOOR + sun.z * t + t * t * (1.0 - mu * mu) / (2.0 * RADIUS);
+        while (b < LAST && (h > FLOOR + high(b) || any(abs(d) > vec2f(wide(b) * 0.47)))) { b++; }
+        if (h > FLOOR + high(b) || any(abs(d) > vec2f(wide(b) * 0.5))) { break; }
+        let w = volumes.boxes[b];
+        let layer = clamp((h - FLOOR) / w.rise, 0.5, w.tall - 0.5) + w.first;
+        let deep = textureSampleLevel(a, repeat, vec3f(wrapped(d, b), layer / LAYERS), 0.0).x * 3.0 - 1.0;
+        sum += filled(deep) * stride;
+        if (sum > 1500.0) { break; }
+    }
+    textureStore(far, vec3(id, own), vec4f(exp(-sum * THICK * SPREAD)));
 }
 
 fn place_of(id: vec3<u32>, b: u32) -> vec3f {
@@ -133,7 +163,7 @@ fn spill(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var k = 0u; k < 8u; k++) {
             let o = vec3f(vec3(k & 1u, (k >> 1u) & 1u, k >> 2u));
             let p = vec3f(vec2f(id.xy) + o.xy, clamp(f32(id.z) + o.z, 0.5, 31.5) + f32(turn.x) * 32.0);
-            any_ += textureSampleLevel(thin, repeat, p / vec3f(256.0, 256.0, 96.0), 0.0).x;
+            any_ += textureSampleLevel(thin, repeat, p / vec3f(256.0, 256.0, f32(LAST + 1u) * GLOW_LAYERS), 0.0).x;
         }
         if (any_ < THICK * DARK / 8.0) { textureStore(out, layer, vec4f(r.x, r.y, 0.0, 0.0)); return; }
         var sum = vec3f(0.0);

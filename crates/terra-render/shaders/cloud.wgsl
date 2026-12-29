@@ -1,4 +1,5 @@
-// The cloud layer, shared by the pass that draws it and by everything it shades.
+// What the sky holds: how much cloud, in what order, how tall. The one definition of it. `fill.wgsl` sets
+// single clouds by it near the eye; far away and from orbit it is drawn as it is.
 //!include scene
 
 @group(0) @binding(14) var weather_map: texture_2d_array<f32>;
@@ -9,7 +10,8 @@ const CLOUD_TOP: f32 = 9500.0;
 const CLOUD_THICK: f32 = 0.030;      // extinction per metre
 const BODY_SPREAD: f32 = 0.127;      // standard deviation of the noise that shapes clouds
 
-fn weather_at(place: vec3f) -> vec3f {
+// r: low cloud, g: how tall it builds, b: high ice cloud, a: what lies below; see `weather.wgsl`.
+fn weather_at(place: vec3f) -> vec4f {
     let turn = frame.show.zw;
     let d = vec3f(place.x * turn.y + place.y * turn.x, place.y * turn.y - place.x * turn.x, place.z);
     let a = abs(d);
@@ -25,9 +27,9 @@ fn weather_at(place: vec3f) -> vec3f {
         face = select(4u, 5u, d.z < 0.0);
         p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
     }
-    let w = textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0).rgb;
+    let w = textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0);
     // While millions of years rush by the sky is mostly clear.
-    return clamp(vec3f(w.r * frame.show.x, w.g, w.b * frame.show.x), vec3f(0.0), vec3f(1.0));
+    return clamp(vec4f(w.r * frame.show.x, w.g, w.b * frame.show.x, w.a), vec4f(0.0), vec4f(1.0));
 }
 
 // The grid of the noise lies along the axes of the planet and showed from above as a weave. This turns
@@ -40,7 +42,39 @@ fn askew(p: vec3f) -> vec3f {
 // `shift` moves the finer noise about, so that its repeats never line up into a weave.
 struct Column { cover: f32, tall: f32, shift: vec3f };
 
-fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
+// How broken cloud arranges itself: long rows along the wind over land and warm sea, honeycombs over open
+// sea, closed ones where it is cold and open ones where it is warm. x: gain in cover, about 1 on average;
+// y: how much order there is.
+fn arranged(p: vec3f, a: vec3f, w: vec4f, shift: vec3f, bent: vec3f, blur: f32) -> vec2f {
+    // Where the pattern is too small to be seen, only the cloud is left. Storms have their own order.
+    let broken = (1.0 - smoothstep(0.50, 0.75, w.r)) * (1.0 - smoothstep(500.0, 2200.0, blur));
+    if (broken <= 0.0) { return vec2f(1.0, 0.0); }
+    let sea = 1.0 - smoothstep(0.45, 0.70, w.a);
+    let cold = 1.0 - smoothstep(0.08, 0.36, w.a);
+    // Some regions have rows, others not.
+    let mood = sin(a.x * 2.0 + 1.9 * sin(a.y + 0.7)) + sin(a.z * 2.0 + 1.3 * sin(a.x * 2.0 + a.y));
+    let rows = broken * smoothstep(-0.7, 0.1, mood) * (1.0 - cold * sea);
+    let cells = broken * sea * (1.0 - rows);
+    var gain = 1.0;
+    if (rows > 0.01) {
+        // Both square to WIND, and whole, so that the pattern wraps: it is the same all along the wind.
+        let q = p + shift * 1500.0;
+        let across = vec3f(dot(q, vec3f(1.0, 1.0, -2.0)) * 4.0, dot(q, vec3f(1.0, 2.0, 3.0)) * 3.0, p.x);
+        let crest = textureSampleLevel(cloud_shape, repeat, across / CLOUD_PERIOD, log2(max(blur / 220.0, 1.0))).r;
+        gain *= mix(1.0, mix(0.02, 3.0, smoothstep(0.42, 0.64, crest)), rows);
+    }
+    if (cells > 0.01) {
+        let q = p + shift * 15000.0 + shift.zxy * shift.yzx * 9000.0 + bent * 14000.0;
+        let turned = vec3f(q.x + q.y, q.y - q.x, q.z + q.x);
+        let middle = textureSampleLevel(cloud_shape, repeat, turned / CLOUD_PERIOD, log2(max(blur / 1400.0, 1.0))).g;
+        let closed = mix(0.12, 3.0, smoothstep(0.20, 0.38, middle));
+        let open = mix(3.0, 0.02, smoothstep(0.24, 0.46, middle));
+        gain *= mix(1.0, mix(open, closed, cold), cells);
+    }
+    return vec2f(gain, max(rows, cells));
+}
+
+fn column_at(at: vec3f, w: vec4f, blur: f32) -> Column {
     if (w.r <= 0.01) { return Column(0.0, 0.0, vec3f(0.0)); }
     let p = frame.drift.xyz + at;
     // Clumps tens of kilometres and a few kilometres wide. The same ones from orbit and from below.
@@ -52,10 +86,11 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     let clump = textureSampleLevel(cloud_shape, repeat, askew(p.zxy + shift * 12000.0) / 262144.0, log2(max(blur / 292.0, 1.0))).r;
     let far = smoothstep(0.30, 0.72, wide);
     let b = smoothstep(0.28, 0.74, clump);
-    let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(0.42, 1.62, b), 0.0, 1.0);
+    let order = arranged(p, a, w, shift, vec3f(b, far, 1.0 - b) - 0.5, blur);
+    let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(mix(0.42, 1.62, b), 1.0, order.y * 0.30) * order.x, 0.0, 1.0);
     // Heaps pile up where cloud is dense; storms build towers.
     // Neighbours differ: mats, humps and turrets stand side by side.
-    let vigour = fract(b * 2.7 + far * 1.9);
+    let vigour = 0.5 - 0.5 * cos(6.2831853 * (b * 1.35 + far * 0.95));
     let heap = mix(400.0, 3600.0, cover * b * mix(0.45, 1.0, vigour));
     let tower = (CLOUD_TOP - CLOUD_BASE) * w.g * w.g * w.r * mix(0.35, 1.0, far * b);
     return Column(cover, clamp(max(heap, tower), 450.0, CLOUD_TOP - CLOUD_BASE), shift);
@@ -93,14 +128,6 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
         // bitten, small clouds vanished as one came closer and left their shadows behind.
         let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, log2(max(blur / 8.0, 1.0))).g;
         var eat = (mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) - 0.5) * 0.66 * (1.0 - smoothstep(60.0, 260.0, blur));
-        if (blur < 30.0) {
-            let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
-            eat += (0.5 - curl) * 0.30 * (1.0 - smoothstep(8.0, 30.0, blur));
-        }
-        if (blur < 9.0) {
-            let froth = textureSampleLevel(cloud_shape, repeat, p.yzx / 71.0, 0.0).g;
-            eat += (0.5 - froth) * 0.14 * (1.0 - smoothstep(2.0, 9.0, blur));
-        }
         over -= eat * (1.0 - smoothstep(0.05, 0.60, over));
     }
     let d = clamp(over / max(cover, 0.15) * 1.5, 0.0, 1.0);
@@ -116,25 +143,24 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     return mix(d, min(share, 1.0), far) * (1.0 - smoothstep(0.85, 1.0, rise));
 }
 
-fn cloud_density(at: vec3f, altitude: f32, w: vec3f, blur: f32, fine: bool) -> f32 {
-    if (altitude < CLOUD_BASE || altitude > CLOUD_TOP) { return 0.0; }
-    return column_density(at, altitude, column_at(at, w, blur), blur, fine);
-}
+// The same clouds with `share` of their cover: they shrink where others take their place.
+fn lessened(c: Column, share: f32) -> Column { return Column(c.cover * share, c.tall, c.shift); }
 
 // Direct sunlight left after the clouds, at a camera-relative point.
-fn cloud_shadow(at: vec3f, altitude: f32, up: vec3f) -> f32 {
+fn cloud_shadow(at: vec3f, altitude: f32, up: vec3f, share: f32) -> f32 {
     let mu = max(dot(up, frame.sun), 0.06);
-    var depth = 0.0;
-    var last = CLOUD_BASE;
-    let w = weather_at(normalize(up * RADIUS + frame.sun * max(2200.0 - altitude, 0.0) / mu));
+    let level = max(2300.0 - altitude, 0.0) / mu;
+    let w = weather_at(normalize(up * RADIUS + frame.sun * level));
     if (w.r <= 0.01) { return 1.0; }
     let blur = max(40.0, length(at) * 1.4 / frame.focal);
-    for (var i = 1; i <= 4; i++) {
-        let next = CLOUD_BASE + (CLOUD_TOP - CLOUD_BASE) * pow(f32(i) / 4.0, 2.2);
-        let h = mix(last, next, 0.45);
+    let column = lessened(column_at(at + frame.sun * level, w, blur), share);
+    var depth = 0.0;
+    var last = 0.0;
+    for (var i = 1; i <= 3; i++) {
+        let next = pow(f32(i) / 3.0, 1.4);
+        let h = CLOUD_BASE + column.tall * mix(last, next, 0.45);
         if (h > altitude) {
-            let q = at + frame.sun * (h - altitude) / mu;
-            depth += cloud_density(q, h, w, blur, false) * (next - last);
+            depth += column_density(at + frame.sun * (h - altitude) / mu, h, column, blur, false) * (next - last) * column.tall;
         }
         last = next;
     }

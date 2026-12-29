@@ -1,6 +1,10 @@
 //! Thin wgpu layer: device setup, shader includes, and bindings by the names the shaders give them.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use wgpu::{naga, util::DeviceExt, *};
 
@@ -12,6 +16,8 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub shaders: Shaders,
+    /// Held while something is worked out in the background.
+    background: Arc<Mutex<()>>,
 }
 
 impl Gpu {
@@ -45,6 +51,7 @@ impl Gpu {
             device,
             queue,
             shaders: Shaders::default(),
+            background: Arc::default(),
         }
     }
 
@@ -128,6 +135,17 @@ impl Gpu {
     }
 
     /// Record some work and hand it to the GPU.
+    /// Hold this over every portion of work in the background.
+    pub(crate) fn busy(&self) -> MutexGuard<'_, ()> {
+        self.background.lock().expect("the background thread")
+    }
+
+    /// Fit the window's images to it. That needs an idle GPU, so background work pauses.
+    pub fn configure(&self, surface: &Surface, config: &SurfaceConfiguration) {
+        let _held = self.busy();
+        surface.configure(&self.device, config);
+    }
+
     pub fn submit(&self, record: impl FnOnce(&mut CommandEncoder)) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         record(&mut encoder);
@@ -518,6 +536,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "shadow",
     "shore",
     "skin",
+    "stored",
     "sphere",
     "sunlight",
     "taa",
@@ -595,7 +614,6 @@ pub fn instance() -> Instance {
 /// Shaders that compile on their own; the rest are includes.
 #[cfg(test)]
 pub const MODULES: &[&str] = &[
-    "billows",
     "capture",
     "cards",
     "cull",

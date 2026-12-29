@@ -41,7 +41,7 @@ pub struct Light {
 }
 
 impl Light {
-    pub fn new(gpu: &Gpu, scene: &Layout) -> Self {
+    pub fn new(gpu: &Gpu, scene: &Layout, stored: &Layout) -> Self {
         let layout = gpu.layout(&[
             ("shadow_map", Slot::DepthArray),
             ("gbuffer_albedo", Slot::Float),
@@ -56,13 +56,13 @@ impl Light {
             ("mirror", Slot::Float),
         ]);
         Self {
-            pipeline: pipeline(gpu, scene, &layout),
+            pipeline: pipeline(gpu, [scene, &layout, stored]),
             layout,
         }
     }
 
-    pub fn reload(&mut self, gpu: &Gpu, scene: &Layout) {
-        self.pipeline = pipeline(gpu, scene, &self.layout);
+    pub fn reload(&mut self, gpu: &Gpu, scene: &Layout, stored: &Layout) {
+        self.pipeline = pipeline(gpu, [scene, &self.layout, stored]);
     }
 
     pub fn resize(
@@ -97,22 +97,28 @@ impl Light {
         }
     }
 
-    pub fn draw(&self, encoder: &mut CommandEncoder, timer: &Timer, scene: &BindGroup, lit: &Lit) {
+    pub fn draw(
+        &self,
+        encoder: &mut CommandEncoder,
+        timer: &Timer,
+        [scene, stored]: [&BindGroup; 2],
+        lit: &Lit,
+    ) {
         screen(
             encoder,
             timer,
             "light",
             &self.pipeline,
-            [scene, &lit.group],
+            &[scene, &lit.group, stored],
             &lit.hdr,
         );
     }
 }
 
-fn pipeline(gpu: &Gpu, scene: &Layout, layout: &Layout) -> RenderPipeline {
+fn pipeline(gpu: &Gpu, layouts: [&Layout; 3]) -> RenderPipeline {
     gpu.raster(
         &gpu.module("light"),
-        &[scene, layout],
+        &layouts,
         Raster {
             targets: &[HDR],
             ..Default::default()

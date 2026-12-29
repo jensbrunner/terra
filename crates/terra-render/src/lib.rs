@@ -88,7 +88,7 @@ pub struct Renderer {
     light: Light,
     post: Post,
     globe: Globe,
-    volumes: Option<Volumetric>,
+    stored: Volumetric,
     targets: Option<Targets>,
     previous: Option<(Mat4, DVec3)>,
     count: u32,
@@ -117,7 +117,7 @@ impl Renderer {
             size_of::<FrameData>() as u64,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
-        let weather = clouds::weather(gpu, &world.textures[1], &shared.linear);
+        let weather = clouds::weather(gpu, &world.textures, &shared.linear);
         // Weather painted for one instant would flicker as time runs: the globe keeps this one.
         let painter_textures = painter.textures.clone();
         let tiles = Tiles::new(gpu, &scene_layout, world);
@@ -132,10 +132,11 @@ impl Renderer {
         let flora = Flora::new(gpu, &scene_layout, &scene, &[ALBEDO, HDR]);
         let ocean = Ocean::new(gpu, tiles.terrain());
         let globe = Globe::new(gpu, &scene_layout, painter_scene, &painter.strata, output);
+        let stored = Volumetric::new(gpu, &scene_layout);
         Self {
             shadows: Shadows::new(gpu, &scene_layout),
-            sky: Sky::new(gpu, &scene_layout),
-            light: Light::new(gpu, &scene_layout),
+            sky: Sky::new(gpu, &scene_layout, &stored.layouts.draw),
+            light: Light::new(gpu, &scene_layout, &stored.layouts.draw),
             post: Post::new(gpu, &scene_layout, output),
             stats: Stats::default(),
             output,
@@ -148,7 +149,7 @@ impl Renderer {
             ocean,
             globe,
             tiles,
-            volumes: None,
+            stored,
             targets: None,
             previous: None,
             count: 0,
@@ -160,15 +161,13 @@ impl Renderer {
         let scene = &self.scene_layout;
         self.tiles.reload(gpu, scene);
         self.shadows.reload(gpu, scene);
-        self.sky.reload(gpu, scene);
-        self.light.reload(gpu, scene);
+        self.stored.reload(gpu, scene);
+        self.sky.reload(gpu, scene, &self.stored.layouts.draw);
+        self.light.reload(gpu, scene, &self.stored.layouts.draw);
         self.post.reload(gpu, scene);
         self.globe.reload(gpu, scene);
         self.flora.reload(gpu, scene, &[ALBEDO, HDR]);
         self.painter.reload(gpu);
-        if let Some(volumes) = &mut self.volumes {
-            volumes.reload(gpu, scene);
-        }
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
@@ -184,26 +183,14 @@ impl Renderer {
         self.tiles.tree.renew(world.maps);
     }
 
-    /// Which clouds to draw: `painted` by noise, the same `stored` in volumes around the eye, or in them
-    /// `grown` ones from the library; the steps of docs/clouds.md.
-    ///
-    /// # Panics
-    /// On any other word.
-    pub fn choose_clouds(&mut self, gpu: &Gpu, kind: &str) {
-        let grown = match kind {
-            "painted" => return self.volumes = None,
-            "stored" => false,
-            "grown" => true,
-            _ => panic!("--clouds can be painted, stored or grown, not {kind}"),
-        };
-        self.volumes = Some(Volumetric::new(gpu, &self.scene_layout, grown));
+    /// Clouds are grown once, in the background; pictures wait for them.
+    pub fn await_clouds(&mut self) {
+        self.stored.await_library();
     }
 
     fn bind_world(&mut self, gpu: &Gpu, world: &Uploaded) {
-        if let Some(volumes) = &mut self.volumes {
-            volumes.forget();
-        }
-        let weather = clouds::weather(gpu, &world.textures[1], &self.shared.linear);
+        self.stored.forget();
+        let weather = clouds::weather(gpu, &world.textures, &self.shared.linear);
         let bound = Bound {
             frame: &self.frame,
             tiles: &self.tiles.instances,
@@ -411,20 +398,15 @@ impl Renderer {
                 }
             }
         }
-        let stored = self
-            .volumes
-            .as_mut()
-            .is_some_and(|v| v.update(gpu, &mut encoder, &self.timer, scene, view));
-        if let Some(volumes) = self.volumes.as_ref().filter(|_| stored) {
-            volumes.draw(&mut encoder, &self.timer, scene, &targets.clouds);
-        } else {
-            self.sky
-                .draw_clouds(&mut encoder, &self.timer, scene, &targets.clouds);
-        }
+        self.stored
+            .update(gpu, &mut encoder, &self.timer, scene, view);
+        let sky = [scene, &self.stored.draw];
+        self.sky
+            .draw_clouds(&mut encoder, &self.timer, sky, &targets.clouds);
         self.ocean.draw(&mut encoder, self.timer.compute("waves"));
-        self.sky.draw_mirror(&mut encoder, &self.timer, scene);
+        self.sky.draw_mirror(&mut encoder, &self.timer, sky);
         self.light
-            .draw(&mut encoder, &self.timer, scene, &targets.lit);
+            .draw(&mut encoder, &self.timer, sky, &targets.lit);
         self.post.draw(
             &mut encoder,
             &self.timer,

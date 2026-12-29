@@ -109,20 +109,20 @@ pub struct Sky {
 }
 
 impl Sky {
-    pub fn new(gpu: &Gpu, scene: &Layout) -> Self {
+    pub fn new(gpu: &Gpu, scene: &Layout, stored: &Layout) -> Self {
         let clouds = gpu.layout(&[("depth", Slot::Depth)]);
         let nothing = gpu.layout(&[]);
         Self {
             mirror: target(gpu, "sky mirror", HDR, [256, 96]),
             empty: gpu.bind(&nothing, &[]),
-            pipelines: pipelines(gpu, scene, &clouds, &nothing),
+            pipelines: pipelines(gpu, [scene, &clouds, &nothing, stored]),
             clouds,
             nothing,
         }
     }
 
-    pub fn reload(&mut self, gpu: &Gpu, scene: &Layout) {
-        self.pipelines = pipelines(gpu, scene, &self.clouds, &self.nothing);
+    pub fn reload(&mut self, gpu: &Gpu, scene: &Layout, stored: &Layout) {
+        self.pipelines = pipelines(gpu, [scene, &self.clouds, &self.nothing, stored]);
     }
 
     /// Images for a picture of `size` with that depth.
@@ -142,7 +142,7 @@ impl Sky {
         &self,
         encoder: &mut CommandEncoder,
         timer: &Timer,
-        scene: &BindGroup,
+        [scene, stored]: [&BindGroup; 2],
         clouds: &Clouds,
     ) {
         let clear = Operations {
@@ -161,26 +161,32 @@ impl Sky {
         pass.set_pipeline(&self.pipelines.clouds);
         pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(1, &clouds.group, &[]);
+        pass.set_bind_group(2, stored, &[]);
         pass.draw(0..3, 0..1);
     }
 
-    pub fn draw_mirror(&self, encoder: &mut CommandEncoder, timer: &Timer, scene: &BindGroup) {
+    pub fn draw_mirror(
+        &self,
+        encoder: &mut CommandEncoder,
+        timer: &Timer,
+        [scene, stored]: [&BindGroup; 2],
+    ) {
         screen(
             encoder,
             timer,
             "mirror",
             &self.pipelines.mirror,
-            [scene, &self.empty],
+            &[scene, &self.empty, stored],
             &self.mirror,
         );
     }
 }
 
-fn pipelines(gpu: &Gpu, scene: &Layout, clouds: &Layout, nothing: &Layout) -> Pipelines {
+fn pipelines(gpu: &Gpu, [scene, clouds, nothing, stored]: [&Layout; 4]) -> Pipelines {
     Pipelines {
         clouds: gpu.raster(
             &gpu.module("clouds"),
-            &[scene, clouds],
+            &[scene, clouds, stored],
             Raster {
                 targets: &[HDR, HDR],
                 ..Default::default()
@@ -188,7 +194,7 @@ fn pipelines(gpu: &Gpu, scene: &Layout, clouds: &Layout, nothing: &Layout) -> Pi
         ),
         mirror: gpu.raster(
             &gpu.module("mirror"),
-            &[scene, nothing],
+            &[scene, nothing, stored],
             Raster {
                 targets: &[HDR],
                 ..Default::default()

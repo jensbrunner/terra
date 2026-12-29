@@ -19,6 +19,12 @@ pub fn wgsl() -> String {
         float("MASSIF", massif::SIZE as f64),
         float("MASSIF_CELL", f64::from(massif::CELL_M)),
         float("CLOUD_PERIOD", clouds::PERIOD_M),
+        format!(
+            "const WIND: vec3f = vec3f({:?}, {:?}, {:?});\n",
+            clouds::WIND.x,
+            clouds::WIND.y,
+            clouds::WIND.z
+        ),
         float("CELL", f64::from(library::CELL_M)),
         float("LIBRARY_EDGE", f64::from(library::EDGE_M)),
         float("LIBRARY_CELLS", f64::from(library::CELLS)),

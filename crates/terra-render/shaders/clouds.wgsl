@@ -1,10 +1,6 @@
 // The cloud layer at half resolution.
-//!include march
+//!include billows
 @group(1) @binding(0) var depth: texture_depth_2d;
-
-fn lit_at(at: vec3f, h: f32) -> f32 {
-    return cloud_shadow(at, h, normalize(frame.up * (RADIUS + frame.altitude) + at));
-}
 
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Screen { return screen_triangle(i); }
 
@@ -22,5 +18,5 @@ fn fragment(in: Screen) -> Sheet {
     }
     let sea = hit_level(frame.altitude * 0.001, dot(ray, frame.up), 0.0);
     if (sea.x > 0.0) { scene = min(scene, sea.x); }
-    return march(ray, scene, 2000.0 / frame.focal, interleaved(in.position.xy, frame.frame));
+    return sky(ray, scene, 2000.0 / frame.focal, interleaved(in.position.xy, frame.frame));
 }

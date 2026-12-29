@@ -5,6 +5,7 @@
 
 @group(0) @binding(0) var land_climate: texture_2d_array<f32>;
 @group(0) @binding(1) var linear: sampler;
+@group(0) @binding(3) var land_height: texture_2d_array<f32>;
 @group(0) @binding(2) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
 @group(2) @binding(0) var shape_out: texture_storage_3d<rgba8unorm, write>;
 
@@ -24,7 +25,19 @@ fn turn(p: vec3f, axis: vec3f, angle: f32) -> vec3f {
     return p * cos(angle) + cross(axis, p) * sin(angle) + axis * dot(axis, p) * (1.0 - cos(angle));
 }
 
-// r: low cloud, g: how tall it builds, b: high ice cloud.
+fn map_uv(d: vec3f) -> vec3f {
+    let at = locate(d);
+    let size = f32(textureDimensions(land_height).x);
+    return vec3f(((at.uv * 0.5 + 0.5) * (size - 2.0 * f32(GUTTER)) + f32(GUTTER)) / size, f32(at.face));
+}
+
+fn height_at(d: vec3f) -> f32 {
+    let at = map_uv(normalize(d));
+    return textureSampleLevel(land_height, linear, at.xy, u32(at.z), 0.0).x;
+}
+
+// r: low cloud, g: how tall it builds, b: high ice cloud, a: what lies below, from cold sea at 0 over warm
+// sea at 0.45 to land from 0.7, 1 being hot land.
 @compute @workgroup_size(8, 8)
 fn weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = f32(textureDimensions(weather_out).x);
@@ -32,7 +45,8 @@ fn weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = face_direction(id.z, uv * 2.0 - 1.0);
     let map = f32(textureDimensions(land_climate).x);
     let at = (uv * (map - 2.0 * f32(GUTTER)) + f32(GUTTER)) / map;
-    let rain = climate_of(textureSampleLevel(land_climate, linear, at, id.z, 0.0)).rain;
+    let climate = climate_of(textureSampleLevel(land_climate, linear, at, id.z, 0.0));
+    let rain = climate.rain;
 
     // Storms wind the pattern around their centres, opposite ways in each hemisphere.
     var q = d;
@@ -66,7 +80,21 @@ fn weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let tall = clamp(smoothstep(0.45, 0.85, n) * smoothstep(0.6, 2.2, rain) + storm * 0.6, 0.0, 1.0);
     let wisps = 0.5 + fbm(vec3f(q.xy * 7.0, q.z * 20.0) + bend * 2.0, 8, 61) * 0.95;
     let high = smoothstep(0.56, 0.95, wisps + storm * 0.12);
-    textureStore(weather_out, id.xy, id.z, vec4f(low, tall, high, 1.0));
+
+    // Wind that climbs a slope makes cloud; behind the crest the air sinks and clears.
+    let wind = WIND - d * dot(WIND, d);
+    let breeze = wind / max(length(wind), 1e-3) * min(length(wind) * 0.3, 1.0);
+    let here = height_at(d);
+    let ahead = max(height_at(d + breeze * 0.0030), 0.0);
+    let behind = max(height_at(d - breeze * 0.0030), 0.0);
+    let climb = smoothstep(150.0, 1500.0, ahead - behind);
+    let sink = smoothstep(200.0, 1800.0, behind - ahead);
+    // Warm land under air from the sea: islands and coasts wear clouds.
+    let land = smoothstep(-20.0, 60.0, here);
+    let shore = land * smoothstep(60.0, -20.0, height_at(d - breeze * 0.0060)) * smoothstep(5.0, 22.0, climate.warmth);
+    let lifted = clamp(low + climb * mix(0.20, 0.50, wet) + shore * 0.16 - sink * 0.40 * low, 0.0, 1.0);
+    let below = mix(0.45 * smoothstep(3.0, 21.0, climate.warmth), mix(0.70, 1.0, smoothstep(0.0, 24.0, climate.warmth)), land);
+    textureStore(weather_out, id.xy, id.z, vec4f(lifted, clamp(tall + climb * 0.25, 0.0, 1.0), high, below));
 }
 
 fn wrap(c: vec3<i32>, n: i32) -> vec3<i32> { return ((c % n) + n) % n; }

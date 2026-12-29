@@ -41,7 +41,7 @@ pub fn screen(
     timer: &Timer,
     label: &'static str,
     pipeline: &RenderPipeline,
-    groups: [&BindGroup; 2],
+    groups: &[&BindGroup],
     target: &TextureView,
 ) {
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -57,8 +57,9 @@ pub fn screen(
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, groups[0], &[]);
-    pass.set_bind_group(1, groups[1], &[]);
+    for (k, &group) in (0..).zip(groups) {
+        pass.set_bind_group(k, group, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 

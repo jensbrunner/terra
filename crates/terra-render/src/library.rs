@@ -1,7 +1,17 @@
 //! A library of clouds: warm air rising in a box, caught at some ages, once for ever.
 //! `grow.wgsl` is the air, `mould.wgsl` makes of it what `fill.wgsl` sets into the sky.
 
-use std::{fs, path::Path, time::Instant};
+use std::{
+    fs,
+    ops::Deref,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 
 use glam::Vec4;
 use wgpu::*;
@@ -33,13 +43,13 @@ const PACKED: TextureFormat = TextureFormat::Rg8Unorm;
 const LEVELS: u32 = 5;
 const SHELF: [u32; 3] = [CELLS * AGES.len() as u32, CELLS * SORTS.len() as u32, CELLS];
 
-fn volume(gpu: &Gpu, label: &str, size: u32, format: TextureFormat) -> TextureView {
+fn volume(gpu: &Grower, label: &str, size: u32, format: TextureFormat) -> TextureView {
     let usage = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING;
     gpu.mipped(label, [size; 3], 1, TextureDimension::D3, format, usage)
         .create_view(&Default::default())
 }
 
-fn sampler(gpu: &Gpu, sideways: AddressMode) -> Sampler {
+fn sampler(gpu: &Grower, sideways: AddressMode) -> Sampler {
     gpu.device.create_sampler(&SamplerDescriptor {
         address_mode_u: sideways,
         address_mode_v: sideways,
@@ -49,7 +59,7 @@ fn sampler(gpu: &Gpu, sideways: AddressMode) -> Sampler {
     })
 }
 
-fn uniform(gpu: &Gpu, v: Vec4) -> Buffer {
+fn uniform(gpu: &Grower, v: Vec4) -> Buffer {
     let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
     gpu.filled("now", bytemuck::bytes_of(&v), usage)
 }
@@ -60,18 +70,42 @@ fn run(pass: &mut ComputePass, pipeline: &ComputePipeline, group: &BindGroup, si
     pass.dispatch_workgroups(size[0] / 4, size[1] / 4, size[2] / 4);
 }
 
-fn compute(gpu: &Gpu, record: impl FnOnce(&mut ComputePass)) {
-    gpu.submit(|encoder| record(&mut encoder.begin_compute_pass(&Default::default())));
+/// The GPU for growing beside a window: in short portions with time for frames between them.
+struct Grower {
+    gpu: Gpu,
+    /// Somebody waits for the clouds.
+    hurry: Arc<AtomicBool>,
 }
 
-fn wait(gpu: &Gpu) {
+impl Deref for Grower {
+    type Target = Gpu;
+
+    fn deref(&self) -> &Gpu {
+        &self.gpu
+    }
+}
+
+/// Rest after each portion.
+const REST: Duration = Duration::from_millis(3);
+
+fn compute(gpu: &Grower, record: impl FnOnce(&mut ComputePass)) {
+    let held = gpu.busy();
+    gpu.submit(|encoder| record(&mut encoder.begin_compute_pass(&Default::default())));
+    wait(gpu);
+    drop(held);
+    if !gpu.hurry.load(Ordering::Relaxed) {
+        thread::sleep(REST);
+    }
+}
+
+fn wait(gpu: &Grower) {
     gpu.device
         .poll(PollType::wait_indefinitely())
         .expect("wait for the cloud");
 }
 
 /// Let warm air rise. Returns the field `mould.wgsl` starts from at each of `AGES`.
-fn grow(gpu: &Gpu, which: u32) -> [TextureView; 3] {
+fn grow(gpu: &Grower, which: u32) -> [TextureView; 3] {
     let layout = gpu.layout(&[
         ("a", Slot::Volume),
         ("b", Slot::Volume),
@@ -137,7 +171,6 @@ fn grow(gpu: &Gpu, which: u32) -> [TextureView; 3] {
         }
     });
     let mut time = 0.0_f32;
-    let mut count = 0;
     let caught = pipeline("yield_");
     for (age, field) in AGES.into_iter().zip(&fields) {
         while time < age {
@@ -147,16 +180,16 @@ fn grow(gpu: &Gpu, which: u32) -> [TextureView; 3] {
                 for (by, group) in &steps {
                     run(pass, by, group, size);
                 }
-                for k in 0..40 {
-                    run(pass, &press_by, &press[k % 2], size);
-                }
-                run(pass, &relieve_by, &relieve, size);
             });
-            time += 2.5;
-            count += 1;
-            if count % 16 == 0 {
-                wait(gpu);
+            for _ in 0..4 {
+                compute(gpu, |pass| {
+                    for group in press.iter().cycle().take(10) {
+                        run(pass, &press_by, group, size);
+                    }
+                });
             }
+            compute(gpu, |pass| run(pass, &relieve_by, &relieve, size));
+            time += 2.5;
         }
         compute(gpu, |pass| {
             let group = bind(&v0, &s0, n, field, &spare2, &small);
@@ -177,7 +210,7 @@ struct Mould {
 }
 
 impl Mould {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Grower) -> Self {
         Self {
             layout: gpu.layout(&[
                 ("a", Slot::Volume),
@@ -195,13 +228,13 @@ impl Mould {
         }
     }
 
-    fn pipeline(&self, gpu: &Gpu, entry: &str) -> ComputePipeline {
+    fn pipeline(&self, gpu: &Grower, entry: &str) -> ComputePipeline {
         gpu.compute(&self.module, entry, &[&self.layout])
     }
 
     fn bind(
         &self,
-        gpu: &Gpu,
+        gpu: &Grower,
         read: [&TextureView; 2],
         now: &Buffer,
         write: [&TextureView; 2],
@@ -222,7 +255,7 @@ impl Mould {
 }
 
 /// How deep below the surface of a grown field each cell lies.
-fn measure(gpu: &Gpu, mould: &Mould, grown: &TextureView) -> TextureView {
+fn measure(gpu: &Grower, mould: &Mould, grown: &TextureView) -> TextureView {
     let size = [SIZE; 3];
     let fine = |label| volume(gpu, label, SIZE, FINE);
     let y = &mould.unpacked;
@@ -252,7 +285,7 @@ fn measure(gpu: &Gpu, mould: &Mould, grown: &TextureView) -> TextureView {
 }
 
 /// The first level of the library, grown anew.
-fn fill(gpu: &Gpu, mould: &Mould, shelf: &TextureView) {
+fn fill(gpu: &Grower, mould: &Mould, shelf: &TextureView) {
     let pack = mould.pipeline(gpu, "pack");
     for (y, which) in SORTS.into_iter().enumerate() {
         let started = Instant::now();
@@ -271,48 +304,93 @@ fn fill(gpu: &Gpu, mould: &Mould, shelf: &TextureView) {
 }
 
 /// Clouds side by side in one volume, ages along x and sorts along y, with smaller copies of themselves.
-pub fn load(gpu: &Gpu) -> TextureView {
-    let usage = TextureUsages::STORAGE_BINDING
-        | TextureUsages::TEXTURE_BINDING
-        | TextureUsages::COPY_SRC
-        | TextureUsages::COPY_DST;
-    let dimension = TextureDimension::D3;
-    let library = gpu.mipped("cloud library", SHELF, LEVELS, dimension, PACKED, usage);
-    let levels: Vec<_> = (0..LEVELS).map(|k| mip_view(&library, k)).collect();
-    let mould = Mould::new(gpu);
+pub struct Library {
+    pub view: TextureView,
+    growing: Option<JoinHandle<()>>,
+    hurry: Arc<AtomicBool>,
+}
 
-    let path = Path::new("build/worlds").join(format!("clouds.v{VERSION}.bin"));
-    let row = SHELF[0] * 2;
-    let bytes = u64::from(row) * u64::from(SHELF[1] * SHELF[2]);
-    let extent = library.size();
-    let laid_out = TexelCopyBufferLayout {
-        offset: 0,
-        bytes_per_row: Some(row),
-        rows_per_image: Some(SHELF[1]),
-    };
-    match fs::read(&path) {
-        Ok(kept) if kept.len() as u64 == bytes => {
+impl Library {
+    /// Read from disk, or grown in the background.
+    pub fn new(gpu: &Gpu) -> Self {
+        let usage = TextureUsages::STORAGE_BINDING
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC
+            | TextureUsages::COPY_DST;
+        let dimension = TextureDimension::D3;
+        let library = gpu.mipped("cloud library", SHELF, LEVELS, dimension, PACKED, usage);
+        let view = library.create_view(&Default::default());
+        let path = Path::new("build/worlds").join(format!("clouds.v{VERSION}.bin"));
+        let row = SHELF[0] * 2;
+        let bytes = u64::from(row) * u64::from(SHELF[1] * SHELF[2]);
+        let laid_out = TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: Some(SHELF[1]),
+        };
+        let hurry = Arc::new(AtomicBool::new(false));
+        let gpu = Grower {
+            gpu: gpu.clone(),
+            hurry: hurry.clone(),
+        };
+        let kept = fs::read(&path).ok().filter(|b| b.len() as u64 == bytes);
+        if let Some(kept) = kept {
+            let extent = library.size();
             gpu.queue
                 .write_texture(library.as_image_copy(), &kept, laid_out, extent);
+            hurry.store(true, Ordering::Relaxed);
+            coarsen(&gpu, &Mould::new(&gpu), &library);
+            return Self {
+                view,
+                hurry,
+                growing: None,
+            };
         }
-        _ => {
-            fill(gpu, &mould, &levels[0]);
+        let growing = thread::spawn(move || {
+            let mould = Mould::new(&gpu);
+            fill(&gpu, &mould, &mip_view(&library, 0));
+            coarsen(&gpu, &mould, &library);
             let usage = BufferUsages::MAP_READ | BufferUsages::COPY_DST;
             let read = gpu.buffer("cloud library read", bytes, usage);
+            let held = gpu.busy();
             gpu.submit(|encoder| {
                 let to = TexelCopyBufferInfo {
                     buffer: &read,
                     layout: laid_out,
                 };
-                encoder.copy_texture_to_buffer(library.as_image_copy(), to, extent);
+                encoder.copy_texture_to_buffer(library.as_image_copy(), to, library.size());
             });
             read.map_async(MapMode::Read, .., |result| result.expect("map the clouds"));
-            wait(gpu);
+            wait(&gpu);
+            drop(held);
             // A missing file only costs the next start the growing.
             let _ = fs::create_dir_all("build/worlds");
             let _ = fs::write(&path, &*read.get_mapped_range(..).expect("mapped range"));
+        });
+        Self {
+            view,
+            hurry,
+            growing: Some(growing),
         }
     }
+
+    pub fn ready(&mut self) -> bool {
+        if self.growing.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.wait();
+        }
+        self.growing.is_none()
+    }
+
+    pub fn wait(&mut self) {
+        self.hurry.store(true, Ordering::Relaxed);
+        if let Some(growing) = self.growing.take() {
+            growing.join().expect("grow the clouds");
+        }
+    }
+}
+
+fn coarsen(gpu: &Grower, mould: &Mould, library: &Texture) {
+    let levels: Vec<_> = (0..LEVELS).map(|k| mip_view(library, k)).collect();
     let coarsen = mould.pipeline(gpu, "coarsen");
     let still = uniform(gpu, Vec4::ZERO);
     for k in 1..LEVELS as usize {
@@ -322,5 +400,4 @@ pub fn load(gpu: &Gpu) -> TextureView {
             run(pass, &coarsen, &group, SHELF.map(|s| s >> k));
         });
     }
-    library.create_view(&Default::default())
 }

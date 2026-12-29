@@ -1,5 +1,5 @@
 // Resolves the G-buffer: sun, sky, sea and atmosphere, in linear HDR.
-//!include cloud
+//!include stored
 //!include noise
 //!include sunlight
 //!include sea
@@ -60,7 +60,7 @@ fn light_at(at: vec3f, n: vec3f, dither: f32) -> Light {
     let sun_mu = dot(up, frame.sun);
     let sun = SUN_LIGHT * sun_through(height * 0.001, sun_mu);
     var open = 1.0;
-    if (sun_mu > -0.05) { open = cloud_shadow(at, height, up); }
+    if (sun_mu > -0.05) { open = cloud_shade(at, height, up); }
     // Under cloud the light turns soft and grey instead of vanishing.
     let sky = SUN_LIGHT * sky_irradiance(height * 0.001, sun_mu) * mix(0.55, 1.0, open)
         + sun * max(sun_mu, 0.0) * 0.30 * (1.0 - open);

@@ -29,7 +29,6 @@ look map | massif    debug pictures                  [--window lon,lat,span]
 look sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
 --seed N  --age MYR   which planet, and how long after it was first seen --size WxH  --scale S   picture size and shading scale
---clouds KIND         painted, as in the window; stored in volumes; or grown, with bodies from the library (docs/clouds.md)
 --out PATH            where to write";
 
 struct Args(Vec<String>);
@@ -97,6 +96,7 @@ fn main() {
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let renderer = &mut Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.await_clouds();
     match command {
         "film" => return film(&args, &gpu, renderer, id.seed, size, year),
         "check" => {
@@ -105,7 +105,6 @@ fn main() {
         }
         _ => {}
     }
-    renderer.choose_clouds(&gpu, args.value("--clouds").unwrap_or("painted"));
     let land = shots::land(&gpu, renderer, id, args.has("--rebake"));
     match command {
         "map" => {

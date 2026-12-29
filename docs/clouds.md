@@ -1,6 +1,6 @@
 # Clouds: research and a plan to rebuild them
 
-Status: stages 1 and 2 are built. The window still shows the old sky unless started with `--clouds grown`. Rule for every choice here: **beautiful and fast before realistic.**
+Status: stages 1 to 3 are built, and are the sky of the window. Rule for every choice here: **beautiful and fast before realistic.**
 Simulation goes in only where it is nearly free and shows. Figures marked *est.* are my estimates and
 have to be measured; the others come from the sources at the end or from this repository.
 
@@ -14,7 +14,7 @@ have to be measured; the others come from the sources at the end or from this re
    shades the next.
 3. **The same density is worked out again** for the view, the ground's shade, the beams and the mirror.
 4. **The sky never changes.** `weather.wgsl` paints one map per world, with 26 storms placed by chance,
-   and one constant wind slides everything along. No cloud is born or dies. Nothing lines up in streets, gathers
+   and one constant wind slides everything along. No cloud is born or dies. Nothing lines up in rows, gathers
    on mountains or breaks into cells over the sea.
 
 ## What the best do
@@ -66,7 +66,7 @@ frame. Spheres budding on spheres were tried beside it and lost.
 
 **2. Order: what makes a sky look real.** Clouds are individuals on a jittered grid that drifts with the wind; each is born, grows and
 dissolves. Few are large, many small. All bases of one air mass lie at one height. Then:
-- streets along a moderate wind, about three times as far apart as the moist layer is deep;
+- rows along a moderate wind, about three times as far apart as the moist layer is deep;
 - cells of 10–40 km over the sea: closed over cold water, open over warm;
 - heaps over warm land by day, over islands and on slopes that face the wind; clear air behind;
 - sheets at fronts, towers where the weather lifts most.
@@ -123,12 +123,11 @@ nearer than 200 m, where everything is soft anyway, as Guerrilla did.
 
 ## Stages
 
-Each ends in pictures at full size beside the photos, and a measurement. The old clouds stay until 3 beats them.
+Each ends in pictures at full size beside the photos, and a measurement.
 
 1. **One cloud.** Done, and clearly better than today; see below.
 2. **Volumes and light grids** round the eye, filled from today's field first, then with bodies. Done; see below.
-3. **Order:** streets, cells, mountains, births and deaths. Shade, beams, mirror and orbit move over;
-   `column_density` goes.
+3. **Order:** rows, cells, mountains, births and deaths. Shade, beams, mirror and orbit move over. Done; see below.
 4. **Weather** that moves and changes.
 5. **Storms:** anvils, rain under them, lightning inside; ice fibres on the wind.
 
@@ -158,7 +157,7 @@ Measured on the RTX 5070, one cloud, the window's 1440p before it is scaled up t
 
 ## What stage 2 found
 
-Everywhere, `--clouds painted` is the old sky, `stored` the same field kept in volumes, `grown` bodies from the library.
+Three skies were compared: painted (the old one), stored (the same field kept in volumes) and grown (bodies from the library).
 `look clouds` shows a sky from six places with its cost.
 
 - `library.rs`: 6 sorts of cloud at 3 ages, 128³ cells of 32 m each, 86 MB with smaller copies. Growing them takes some 25 s,
@@ -187,11 +186,28 @@ Measured on the RTX 5070, at the window's 1440p before it is scaled up to 4K, si
 
 `look flight` at 4K output: median frame 9.5 ms painted, 9.1 ms grown; worst 11.5 and 10.9 ms.
 
-Open, for stage 3:
-- Shade on the ground, the mirror, and all beyond 130 km still follow the old field, so **shadows do not lie under grown clouds**.
-- The seam to that far sky cuts through clouds; one definition for both removes it.
-- Flat bases are weaker than in the photos. The time inside a cloud was not measured by itself.
-- Clouds stand at random: no streets, no cells.
+## What stage 3 found
+
+- **Order** (`arranged` in `cloud.wgsl`): rows along the wind, honeycombs over the open sea, closed over cold water and open over
+  warm. `weather.wgsl` reads the land: more cloud on slopes that face the wind, less behind. From some 1000 km up the pattern
+  is smaller than can be seen and only its mean is drawn; before that, orbit looked strewn with rice.
+- **Lives** (`gather` in `fill.wgsl`): a cloud has 13 to 40 minutes, by size. It swells, ages lump by lump from one grown shape
+  into the next, frays, and another comes up elsewhere. When time runs fast lives run at most 12 times as fast.
+- **One sky for all:** view, mirror, beams and shade read the volumes through `stored.wgsl`. The shade is a map of its own,
+  from the voxels, and holds light and not cloud: between two cells cloud leaps from none to plenty, which gave shadows edges
+  like knives.
+- **Hand-over.** Single clouds and the far sky agree in cover and order, but not cloud for cloud. Changing over between
+  38 and 56 km up, and 100 km away, made clouds seem to switch places. A fourth box, 524 km wide, moves that to
+  120–220 km up and 190 km away. It is also cheaper: 0.25 ms instead of 0.8 from 50 km up.
+- **The far sky must not be warped faster than its noise.** An attempt to hide repeats that way drew it out into smooth folds.
+- **Storms** and closed sheets are still noise, now with less cover at their rim instead of a cut. Their towers look like rocks: stage 5.
+- **First start:** the library grows beside the window, in portions of a few ms, and the far sky stands in until then.
+  A window can only change its size while the GPU rests, so both take the lock `Gpu::busy`; without it a first start could crash.
+
+Measured on the RTX 5070, at the window's 1440p before it is scaled up to 4K, six views: view 0.6–1.2 ms (old sky 1.0–2.7), filling 0.3–0.5,
+light 0.33–0.36. From within a layer of cloud (`14-river`, 1080p) the view takes 2.0 ms.
+`look flight` at 4K output, same hour: median frame 9.1–9.2 ms, old sky 9.6; worst 11.7–12.9 ms, old sky 11.4. The worst is over the 11 ms we allow
+with either; it falls where the land streams in.
 
 ## Sources
 

@@ -121,7 +121,7 @@ impl Post {
             timer,
             "taa",
             &self.pipelines.taa,
-            [scene, &images.taa[new]],
+            &[scene, &images.taa[new]],
             &images.history[new],
         );
         screen(
@@ -129,7 +129,7 @@ impl Post {
             timer,
             "post",
             &self.pipelines.post,
-            [scene, &images.post[new]],
+            &[scene, &images.post[new]],
             screen_view,
         );
     }

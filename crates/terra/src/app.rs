@@ -38,8 +38,6 @@ pub struct Options {
     /// Quit after this many frames; used to smoke-test the window.
     pub frames: Option<u32>,
     pub scale: Option<f32>,
-    /// Which clouds, `painted` if not said.
-    pub clouds: Option<String>,
     /// Change to this seed after a second; used to smoke-test world changes.
     pub change: Option<i32>,
     /// Where the time slider stands at first, 0..1.
@@ -496,9 +494,7 @@ impl App {
         let texture = match session.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                session
-                    .surface
-                    .configure(&session.gpu.device, &session.config);
+                session.gpu.configure(&session.surface, &session.config);
                 return false;
             }
             _ => return false,
@@ -651,11 +647,8 @@ impl ApplicationHandler for App {
             .unwrap_or(config.format);
         config.present_mode = PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
-        surface.configure(&gpu.device, &config);
-        let mut renderer = Renderer::new(&gpu, config.format);
-        if let Some(kind) = &self.options.clouds {
-            renderer.choose_clouds(&gpu, kind);
-        }
+        gpu.configure(&surface, &config);
+        let renderer = Renderer::new(&gpu, config.format);
         let overlay = Overlay::new(&gpu, config.format);
         let input = egui_winit::State::new(
             overlay.context.clone(),
@@ -723,9 +716,7 @@ impl ApplicationHandler for App {
                 {
                     session.config.width = size.width;
                     session.config.height = size.height;
-                    session
-                        .surface
-                        .configure(&session.gpu.device, &session.config);
+                    session.gpu.configure(&session.surface, &session.config);
                 }
             }
             WindowEvent::Focused(false) => {

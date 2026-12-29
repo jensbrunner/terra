@@ -8,10 +8,9 @@ use wgpu::*;
 
 use crate::{
     clouds,
-    common::{HDR, attachment},
-    gpu::{Gpu, Layout, Raster, Slot},
-    library,
-    sky::Clouds,
+    common::HDR,
+    gpu::{Gpu, Layout, Slot},
+    library::Library,
     timer::Timer,
     view::View,
 };
@@ -24,22 +23,36 @@ const GLOW: u32 = 256;
 /// Voxels along an edge of the cells that tell rays where it is clear.
 const BRICK: u32 = 4;
 /// Voxels up, of all boxes.
-const LAYERS: u32 = 224;
+const LAYERS: u32 = 256;
 /// Metres across and up one voxel, and voxels up, of each box.
-const BOXES: [(f32, f32, u32); 3] = [(32.0, 32.5, 128), (128.0, 130.0, 64), (512.0, 260.0, 32)];
+const BOXES: [(f32, f32, u32); COUNT] = [
+    (32.0, 32.5, 128),
+    (128.0, 130.0, 64),
+    (512.0, 260.0, 32),
+    (1024.0, 260.0, 32),
+];
+const COUNT: usize = 4;
+/// Which box is lit in which frame.
+const TURNS: [usize; 8] = [0, 1, 0, 2, 0, 1, 0, 3];
 
 /// Tiles filled a frame at most because they came into view, and because they are old, in each box.
-const NEW: [usize; 3] = [12, 8, 4];
-const OLD: [usize; 3] = [3, 2, 1];
+const NEW: [usize; COUNT] = [12, 8, 4, 4];
+const OLD: [usize; COUNT] = [3, 2, 1, 1];
 /// After everything was forgotten without a cut, this many frames do so many times as much.
 const SETTLE: u32 = 120;
 const HASTE: usize = 3;
 /// The light of a box is worked out again in this many slices.
 const SLICES: u32 = 8;
-/// Above this the boxes show too little to be worth filling, metres.
-const REACH_M: f64 = 60_000.0;
+/// Between these heights the far clouds take over from single ones, metres.
+const REACH_M: [f64; 2] = [120_000.0, 220_000.0];
+/// Frames over which single clouds swell once they are all there.
+const EASE: f32 = 50.0;
+/// Clouds live no faster than this however fast the wind blows, seconds a second, or they would only flicker.
+const HURRY: f64 = 12.0;
+/// Their clock starts anew after so many seconds, a multiple of every `LIFE` in `fill.wgsl`.
+const CLOCK: f64 = 2_400_000.0;
 /// How far one may go before the flat map is laid anew, metres.
-const STRAY_M: f64 = 150_000.0;
+const STRAY_M: f64 = 450_000.0;
 
 const VOXEL: TextureFormat = TextureFormat::Rg8Unorm;
 const ONE: TextureFormat = TextureFormat::R32Float;
@@ -68,9 +81,9 @@ struct Volumes {
     up: Vec3,
     altitude: f32,
     map: Vec2,
-    bodies: u32,
-    slice: u32,
-    boxes: [Box_; 3],
+    fade: f32,
+    clock: f32,
+    boxes: [Box_; COUNT],
 }
 
 #[repr(C)]
@@ -96,6 +109,10 @@ impl Tiles {
         Self {
             held: vec![None; (TILES * TILES) as usize],
         }
+    }
+
+    fn full(&self) -> bool {
+        self.held.iter().all(Option::is_some)
     }
 
     fn holds(&self, tile: [i64; 2]) -> bool {
@@ -174,44 +191,49 @@ struct Pipelines {
     fill: ComputePipeline,
     spread: ComputePipeline,
     reach: ComputePipeline,
+    shade: ComputePipeline,
     wander: ComputePipeline,
     spill: ComputePipeline,
-    draw: RenderPipeline,
 }
 
-struct Layouts {
+pub(crate) struct Layouts {
     fill: Layout,
     glow: Layout,
-    depth: Layout,
-    draw: Layout,
+    /// For whoever reads the boxes, as group 2.
+    pub draw: Layout,
 }
 
 /// Per box, what the light is worked out with.
 struct Lamp {
     /// One for each slice.
     reach: Vec<BindGroup>,
+    shade: Vec<BindGroup>,
     wander: [BindGroup; 2],
     spill: BindGroup,
 }
 
 pub(crate) struct Volumetric {
-    layouts: Layouts,
+    pub layouts: Layouts,
     pipelines: Pipelines,
     uniform: Buffer,
     jobs: Buffer,
     fill: BindGroup,
     /// Along each axis, for each box.
-    spread: [[BindGroup; 3]; 3],
-    lamps: [Lamp; 3],
-    draw: BindGroup,
+    spread: [[BindGroup; 3]; COUNT],
+    lamps: [Lamp; COUNT],
+    pub draw: BindGroup,
+    library: Library,
     chart: Chart,
-    tiles: [Tiles; 3],
-    /// Frames drawn, and amount of cloud the boxes were filled with.
+    tiles: [Tiles; COUNT],
+    /// Frames drawn.
     count: u32,
     /// Frames in which more is done than usual, after all was forgotten.
     settle: u32,
-    grown: bool,
-    amount: f32,
+    /// How much of the sky single clouds have, 0..1.
+    shown: f32,
+    /// Seconds the clouds have lived, and the wind has blown.
+    clock: f64,
+    wind: f64,
 }
 
 fn volume(gpu: &Gpu, label: &str, size: [u32; 3], format: TextureFormat) -> TextureView {
@@ -231,21 +253,14 @@ fn pipelines(gpu: &Gpu, scene: &Layout, layouts: &Layouts) -> Pipelines {
         fill: gpu.compute(&gpu.module("fill"), "fill", &[scene, &layouts.fill]),
         spread: light("spread"),
         reach: light("reach"),
+        shade: light("shade"),
         wander: light("wander"),
         spill: light("spill"),
-        draw: gpu.raster(
-            &gpu.module("billows"),
-            &[scene, &layouts.depth, &layouts.draw],
-            Raster {
-                targets: &[HDR, HDR],
-                ..Default::default()
-            },
-        ),
     }
 }
 
 impl Volumetric {
-    pub fn new(gpu: &Gpu, scene: &Layout, grown: bool) -> Self {
+    pub fn new(gpu: &Gpu, scene: &Layout) -> Self {
         let layouts = Layouts {
             fill: gpu.layout(&[
                 ("volumes", Slot::Uniform),
@@ -264,13 +279,13 @@ impl Volumetric {
                 ("far", Slot::StoreVolume(ONE)),
                 ("turn", Slot::Uniform),
             ]),
-            depth: gpu.layout(&[("depth", Slot::Depth)]),
             draw: gpu.layout(&[
                 ("volumes", Slot::Uniform),
                 ("voxels", Slot::Volume),
                 ("bricks", Slot::Volume),
                 ("glow", Slot::Volume),
                 ("detail", Slot::Volume),
+                ("shade", Slot::Volume),
             ]),
         };
         let voxels = volume(gpu, "cloud voxels", [SIZE, SIZE, LAYERS], VOXEL);
@@ -283,7 +298,8 @@ impl Volumetric {
             )
         };
         let [full, near, nearer, bricks] = ["full bricks", "near", "nearer", "bricks"].map(brick);
-        let grid = [GLOW, GLOW, 96];
+        let shade = volume(gpu, "cloud shade", [SIZE, SIZE, COUNT as u32], ONE);
+        let grid = [GLOW, GLOW, 32 * COUNT as u32];
         let thin = volume(gpu, "cloud thinned", grid, ONE);
         let [reach, wander, wander2, glow] = ["cloud reach", "wander a", "wander b", "cloud glow"]
             .map(|label| volume(gpu, label, grid, HDR));
@@ -299,7 +315,7 @@ impl Volumetric {
         );
         let jobs = gpu.buffer(
             "cloud jobs",
-            3 * (TILES * TILES) as u64 * size_of::<Job>() as u64,
+            (COUNT as i64 * TILES * TILES) as u64 * size_of::<Job>() as u64,
             BufferUsages::STORAGE | BufferUsages::COPY_DST,
         );
         let light = |[a, b]: [&TextureView; 2], out, far, turn: [u32; 2]| {
@@ -320,15 +336,14 @@ impl Volumetric {
         };
         let none = &nothing;
         let step = |from, to, b, axis| light([from, none], &spare, to, [b, axis]);
-        let library = if grown {
-            library::load(gpu)
-        } else {
-            volume(gpu, "no library", [4; 3], VOXEL)
-        };
+        let library = Library::new(gpu);
         let detail = clouds::noise(gpu, "cloud detail", "detail");
-        let lamps = [0, 1, 2].map(|b| Lamp {
+        let lamps = std::array::from_fn(|b| b as u32).map(|b| Lamp {
             reach: (0..SLICES)
                 .map(|s| light([none; 2], &reach, &spare_far, [b, s * GLOW / SLICES]))
+                .collect(),
+            shade: (0..SLICES)
+                .map(|s| light([&voxels, none], &spare, &shade, [b, s * SIZE / SLICES]))
                 .collect(),
             wander: [
                 light([&reach, &wander], &wander2, &spare_far, [b, 0]),
@@ -342,13 +357,13 @@ impl Volumetric {
                 &[
                     ("volumes", uniform.as_entire_binding()),
                     ("jobs", jobs.as_entire_binding()),
-                    ("grown", seen(&library)),
+                    ("grown", seen(&library.view)),
                     ("voxels_out", seen(&voxels)),
                     ("thin_out", seen(&thin)),
                     ("full_out", seen(&full)),
                 ],
             ),
-            spread: [0, 1, 2].map(|b| {
+            spread: std::array::from_fn(|b| b as u32).map(|b| {
                 [
                     step(&full, &near, b, 0),
                     step(&near, &nearer, b, 1),
@@ -364,6 +379,7 @@ impl Volumetric {
                     ("bricks", seen(&bricks)),
                     ("glow", seen(&glow)),
                     ("detail", seen(&detail)),
+                    ("shade", seen(&shade)),
                 ],
             ),
             pipelines: pipelines(gpu, scene, &layouts),
@@ -371,11 +387,13 @@ impl Volumetric {
             uniform,
             jobs,
             chart: Chart::at(DVec3::Z),
-            tiles: [Tiles::new(), Tiles::new(), Tiles::new()],
+            tiles: std::array::from_fn(|_| Tiles::new()),
             count: 0,
             settle: 0,
-            grown,
-            amount: 0.0,
+            shown: 0.0,
+            clock: 0.0,
+            wind: 0.0,
+            library,
         }
     }
 
@@ -386,10 +404,10 @@ impl Volumetric {
 
     /// All that is stored is of another sky.
     pub fn forget(&mut self) {
-        self.tiles = [Tiles::new(), Tiles::new(), Tiles::new()];
+        self.tiles = std::array::from_fn(|_| Tiles::new());
     }
 
-    /// Bring the boxes up to date and light them. False where they are of no use.
+    /// Bring the boxes up to date and light them. Where they are of no use, say so to those who read them.
     pub fn update(
         &mut self,
         gpu: &Gpu,
@@ -397,23 +415,42 @@ impl Volumetric {
         timer: &Timer,
         scene: &BindGroup,
         view: &View,
-    ) -> bool {
+    ) {
+        let blown = view.wind - self.wind;
+        self.wind = view.wind;
+        self.clock = if view.cut {
+            view.wind
+        } else {
+            self.clock + blown.clamp(0.0, HURRY * f64::from(view.delta.max(1.0 / 240.0)))
+        };
         let eye = view.camera.position;
         let up = eye.normalize();
-        if view.camera.altitude() > REACH_M || view.show.globe {
-            return false;
+        let [low, high] = REACH_M;
+        let near = 1.0 - ((view.camera.altitude() - low) / (high - low)).clamp(0.0, 1.0) as f32;
+        if near <= 0.0 || view.show.globe || !self.library.ready() {
+            self.shown = 0.0;
+            self.forget();
+            let data = Volumes {
+                fade: 1.0,
+                ..Default::default()
+            };
+            gpu.queue
+                .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+            return;
         }
+        if view.cut {
+            self.forget();
+        }
+        // Laying the map anew costs one slow frame. Spread over many, the clouds would go and come back.
+        let mut jump = view.cut;
         if (up - self.chart.axes[2]).length() * PLANET_RADIUS_M > STRAY_M {
             self.chart = Chart::at(up);
             self.forget();
-        }
-        if self.amount != view.show.cloud {
-            self.amount = view.show.cloud;
-            self.forget();
+            jump |= self.shown > 0.0;
         }
         let empty = self.tiles[0].held.iter().all(Option::is_none);
         // Where the picture jumps anyway, a slow frame does not show.
-        let fresh = empty && view.cut;
+        let fresh = empty && jump;
         if empty {
             self.settle = SETTLE;
         }
@@ -430,8 +467,8 @@ impl Volumetric {
             axis: self.chart.axes[2].dot(eye) as f32,
             altitude: view.camera.altitude() as f32,
             map: self.chart.place(eye).as_vec2(),
-            slice: self.count,
-            bodies: u32::from(self.grown),
+            fade: 1.0,
+            clock: self.clock.rem_euclid(CLOCK) as f32,
             ..Default::default()
         };
         let mut jobs = Vec::new();
@@ -464,6 +501,13 @@ impl Volumetric {
             };
             first += tall;
         }
+        // Single clouds swell once every box is full.
+        if fresh {
+            self.shown = 1.0;
+        } else if self.tiles.iter().all(Tiles::full) {
+            self.shown = (self.shown + 1.0 / EASE).min(1.0);
+        }
+        data.fade = 1.0 - near.min(self.shown);
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         gpu.queue
@@ -486,7 +530,7 @@ impl Volumetric {
             [TILE / 8, TILE / 8, jobs.len() as u32],
         );
         // One box a frame, the finest every other one; after a jump all at once.
-        let turn = [0, 1, 0, 2][self.count as usize % 4];
+        let turn = TURNS[self.count as usize % 8];
         for (b, groups) in self.spread.iter().enumerate() {
             for group in groups.iter().filter(|_| fresh || b == turn) {
                 let up = BOXES[b].2.div_ceil(BRICK * 4);
@@ -513,48 +557,34 @@ impl Volumetric {
             if !fresh && b != turn {
                 continue;
             }
-            let part = (self.count / if b == 0 { 2 } else { 4 }) % SLICES;
+            let part = (self.count / [2, 4, 8, 8][b]) % SLICES;
             for (s, group) in lamp.reach.iter().enumerate() {
                 if fresh || s as u32 == part {
                     run(&with.reach, group, [GLOW / 8, GLOW / SLICES / 8, 32]);
                 }
             }
+            for (s, group) in lamp.shade.iter().enumerate() {
+                if fresh || s as u32 == part {
+                    run(&with.shade, group, [SIZE / 8, SIZE / SLICES / 8, 1]);
+                }
+            }
             // Always an even number, so that the last one lands where it is read.
-            let rounds = if fresh { [400, 100, 40][b] } else { 2 * haste };
+            let rounds = if fresh {
+                [400, 100, 40, 20][b]
+            } else {
+                2 * haste
+            };
             for k in 0..rounds {
                 run(&with.wander, &lamp.wander[k % 2], [GLOW / 4, GLOW / 4, 8]);
             }
             run(&with.spill, &lamp.spill, [GLOW / 4, GLOW / 4, 8]);
         }
-        true
     }
 
-    /// Draw them where the clouds are drawn.
-    pub fn draw(
-        &self,
-        encoder: &mut CommandEncoder,
-        timer: &Timer,
-        scene: &BindGroup,
-        clouds: &Clouds,
-    ) {
-        let clear = Operations {
-            load: LoadOp::Clear(Color::BLACK),
-            store: StoreOp::Store,
-        };
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("clouds"),
-            color_attachments: &[
-                attachment(&clouds.light, clear),
-                attachment(&clouds.place, clear),
-            ],
-            timestamp_writes: timer.raster("clouds"),
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipelines.draw);
-        pass.set_bind_group(0, scene, &[]);
-        pass.set_bind_group(1, &clouds.group, &[]);
-        pass.set_bind_group(2, &self.draw, &[]);
-        pass.draw(0..3, 0..1);
+    /// Wait until there are clouds to fill the boxes with.
+    pub fn await_library(&mut self) {
+        self.library.wait();
+        self.forget();
     }
 }
 
@@ -566,12 +596,13 @@ mod tests {
     #[test]
     fn the_shaders_read_the_boxes_as_written() {
         crate::shader_check::layout(
-            "billows",
+            "light",
             "Volumes",
             size_of::<Volumes>(),
             &[
                 ("axis", offset_of!(Volumes, axis)),
                 ("map", offset_of!(Volumes, map)),
+                ("clock", offset_of!(Volumes, clock)),
                 ("boxes", offset_of!(Volumes, boxes)),
             ],
         );

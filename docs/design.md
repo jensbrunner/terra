@@ -159,9 +159,12 @@ pipelines, images and drawing.
   from a small picture of the sky with its clouds (`mirror.wgsl`), then a short search on screen.
   The two sides of a crest must use the same wave number, or a crack of dark specks appears.
 - **Clouds.** `weather.wgsl` paints a planet map of cover, height and ice cloud from
-  simulated rain, plus tileable 3D noise. `march.wgsl` marches it, at half
+  simulated rain and the lie of the land, plus tileable 3D noise; `cloud.wgsl` arranges it in rows and cells. Up to 190 km
+  away and 120 km up, single clouds stand by it: bodies grown once (`library.rs`), kept with their light in four boxes
+  round the eye (`volumes.rs`, `fill.wgsl`, `glow.wgsl`) and drawn by `billows.wgsl`. View, mirror, beams and the shade on
+  the land all read those. [clouds.md](clouds.md) has the reasons. Beyond, `march.wgsl` marches the field itself, at half
   size for the view and very small for reflections, with long strides through clear air. Where a pixel is wider than the noise, density becomes a veil
-  whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
+  whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land there.
   Puffs of three sizes bite into the outline, the first steps toward the sun see them too, and bases
   and folds get less sky, which is what makes heaps look solid. Two thin sheets lie above: dappled
   rolls at 5 km and combed ice at 9 km.

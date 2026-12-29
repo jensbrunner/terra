@@ -1,5 +1,5 @@
 // Marches the cloud layer along one ray.
-//!include cloud
+//!include stored
 
 // rgb: light toward the eye with haze in front, a: what still shines through.
 // place: distance of the cloud and of the scene behind it, km, and the share of the air in front that
@@ -11,7 +11,6 @@ fn forward(c: f32, g: f32) -> f32 {
 }
 
 // Clouds throw their shadows through the air as well: the share of the haze along a ray that is lit.
-// Whoever includes this says how much sun a point has: `lit_at`.
 fn shafts_along(ray: vec3f, scene: f32, dither: f32) -> f32 {
     let altitude = frame.altitude * 0.001;
     if (altitude > 900.0) { return 1.0; }
@@ -36,7 +35,7 @@ fn shafts_along(ray: vec3f, scene: f32, dither: f32) -> f32 {
         let aside = here * here * (1.0 - mu * mu);
         let h = max(altitude + here * mu + aside / (along + sqrt(along * along + aside)), 0.0);
         let w = exp(-h / 2.2) * mix(s + 0.05, 1.0, step(7.0, altitude));
-        lit += w * lit_at(at, h * 1000.0);
+        lit += w * cloud_shade(at, h * 1000.0, normalize(frame.up * (RADIUS + frame.altitude) + at));
         all += w;
     }
     return lit / all;
@@ -49,12 +48,8 @@ fn phases(c: f32) -> vec3f {
     return vec3f(mix(forward(c, 0.80), forward(c, -0.25), 0.35), forward(c, 0.40), 1.0 / (4.0 * PI));
 }
 
-// `scene` is how far the view reaches, km; `blur_of` the metres a pixel spans per km.
-fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
-    return above(ray, scene, blur_of, dither, heaps(ray, scene, blur_of, dither, 0.0));
-}
-
-// The low clouds, from `from_` km on.
+// The far low clouds, from `from_` km on. `scene` is how far the view reaches, km; `blur_of` the metres a pixel
+// spans per km.
 fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul {
     let altitude = frame.altitude * 0.001;
     let mu = dot(ray, frame.up);
@@ -69,9 +64,9 @@ fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul 
         start = max(lid.x, 0.0);
         end = select(lid.y, bottom.x, bottom.x > 0.0);
     }
-    end = min(min(end, scene), start + 160.0);
     let origin = start;
-    if (from_ > 0.0) { start = max(start, from_); }
+    start = max(start, from_);
+    end = min(min(end, scene), start + 160.0);
     var light = vec3f(0.0);
     var through = 1.0;
     var place = 0.0;
@@ -93,7 +88,9 @@ fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul 
             let aside = here * here * (1.0 - mu * mu);
             let h = (altitude + here * mu + aside / (along + sqrt(along * along + aside))) * 1000.0;
             let blur = max(here * blur_of, fine_step * 60.0);
-            let column = column_at(at, weather_at(up), blur);
+            // Swollen before the near ones have shrunk, or the sky would thin where they change over.
+            let share = smoothstep(0.0, 0.65, handed(vec2f(dot(at, volumes.east), dot(at, volumes.north))));
+            let column = lessened(column_at(at, weather_at(up), blur), share);
             // Above the local cloud tops, fall most of the way down to them at once.
             let spare = h - CLOUD_BASE - column.tall;
             if (spare > 0.0) {
@@ -114,6 +111,7 @@ fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul 
             let sun_mu = dot(up, frame.sun);
             var toward = 0.0;
             var reach = 0.0;
+            var near_ = column;
             // From afar, shade by the lumps that can be seen from afar.
             let first = max(55.0, blur * 0.30);
             for (var k = 0; k < 5; k++) {
@@ -121,7 +119,9 @@ fn heaps(ray: vec3f, scene: f32, blur_of: f32, dither: f32, from_: f32) -> Haul 
                 let s = reach + stride * 0.5;
                 reach += stride;
                 let q = at + frame.sun * s;
-                toward += column_density(q, h + s * sun_mu, column_at(q, weather_at(up), blur), blur, k < 2) * stride;
+                // Only the longer steps leave the column.
+                if (k > 1) { near_ = lessened(column_at(q, weather_at(up), blur), share); }
+                toward += column_density(q, h + s * sun_mu, near_, blur, k < 2) * stride;
             }
             let tau = toward * CLOUD_THICK;
             // Three orders of scattering, each softer and reaching deeper.
@@ -161,7 +161,7 @@ fn above(ray: vec3f, scene: f32, blur_of: f32, dither: f32, low: Haul) -> Sheet 
         let p = frame.drift.xyz + ray * deck * 1000.0;
         let texel = deck * blur_of;
         let field = textureSampleLevel(cloud_shape, repeat, p.yzx / 74898.3, max(log2(texel / 600.0), 0.0)).r;
-        let share = smoothstep(0.50, 0.66, field + 0.16 * w.b) * smoothstep(260.0, 120.0, deck) * min(frame.show.x, 1.0)
+        let share = smoothstep(0.50, 0.66, field + 0.16 * w.b - 0.05 * smoothstep(25.0, 90.0, altitude) * smoothstep(600.0, 200.0, altitude)) * smoothstep(260.0, 120.0, deck) * min(frame.show.x, 1.0)
             * mix(1.0, smoothstep(5.0, 16.0, deck), smoothstep(2.5, 4.5, altitude));
         if (share > 0.01) {
             let lod = max(log2(texel / 40.0), 0.0);
