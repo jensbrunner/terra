@@ -1,7 +1,7 @@
 //! The net under changes that must change nothing: a life, the land carved from it and the fixed views, compared with
 //! what an earlier state of the code made of them.
 //!
-//! `terra check --keep` writes down what there is now; `terra check` compares with it.
+//! `look check --keep` writes down what there is now; `look check` compares with it.
 
 use crate::image::read_png;
 use std::{fs, io, path::Path};

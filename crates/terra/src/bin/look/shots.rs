@@ -4,7 +4,7 @@ use std::{path::Path, time::Instant};
 
 use glam::DVec3;
 use terra_world::{
-    cube,
+    PLANET_RADIUS_M, cube,
     sphere::{Cells, Padded},
 };
 use wgpu::*;
@@ -30,7 +30,7 @@ use terra_world::{
     store::{self, LandId},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Site {
     /// The most prominent high ground.
     Peak,
@@ -55,6 +55,13 @@ pub enum Site {
     /// A sizeable river through wooded lowland.
     River,
 }
+
+const SITES: [Site; 11] = {
+    use Site::*;
+    [
+        Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River,
+    ]
+};
 
 #[derive(Clone)]
 pub struct Shot {
@@ -129,20 +136,10 @@ impl Shot {
     /// then optionally the seconds on the clock.
     pub fn free(text: &str) -> Self {
         let (site, numbers) = text.split_once(',').expect("--at expects site,numbers");
-        let site = match site {
-            "peak" => Site::Peak,
-            "coast" => Site::Coast,
-            "forest" => Site::Forest,
-            "desert" => Site::Desert,
-            "river" => Site::River,
-            "beach" => Site::Beach,
-            "open" => Site::Open,
-            "temperate" => Site::Temperate,
-            "glacier" => Site::Glacier,
-            "trough" => Site::Trough,
-            "fjord" => Site::Fjord,
-            other => panic!("unknown site {other}"),
-        };
+        let site = SITES
+            .into_iter()
+            .find(|s| format!("{s:?}").eq_ignore_ascii_case(site))
+            .unwrap_or_else(|| panic!("unknown site {site}"));
         let n: Vec<f64> = numbers
             .split(',')
             .map(|n| n.parse().expect("--at expects numbers after the site"))
@@ -235,17 +232,55 @@ fn sun_for(direction: DVec3, heading: f64, sun: [f64; 2]) -> DVec3 {
     ((north * c + east * s) * ec + direction * es).normalize()
 }
 
+/// The place so many metres east and north of another.
+fn beside(direction: DVec3, [x, y]: [f64; 2]) -> DVec3 {
+    let (east, north) = cube::tangent(direction);
+    (direction + (east * x + north * y) / PLANET_RADIUS_M).normalize()
+}
+
+/// A still picture of the land from `camera`, `clearance` metres up.
+fn still(camera: Camera, sun: DVec3, clearance: f64) -> View {
+    View {
+        camera,
+        sun,
+        time: 100.0,
+        wind: 100.0,
+        delta: 1.0 / 60.0,
+        clearance,
+        snap: true,
+        cut: true,
+        scale: 1.0,
+        show: Show::LAND,
+    }
+}
+
+/// Carve the world of one instant of a life.
+fn carve(gpu: &Gpu, renderer: &mut Renderer, life: &Life, id: LandId) -> (Land, Maps) {
+    let now = f64::from(id.age_myr);
+    life.wait(now);
+    renderer.painter.show(gpu, life, now, None);
+    let fields = renderer.painter.read_back(gpu).read(gpu);
+    store::carve(id, &fields).expect("carve the world")
+}
+
+/// The carved maps of an instant of this life, saved or made now.
+fn maps_of(gpu: &Gpu, renderer: &mut Renderer, life: &Life, now: f64) -> Maps {
+    let id = LandId {
+        seed: life.seed,
+        age_myr: now as u32,
+        ..Default::default()
+    };
+    store::known(id)
+        .unwrap_or_else(|| carve(gpu, renderer, life, id))
+        .1
+}
+
 /// Make the ground of one instant, or read it back if it was carved before.
 pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: LandId, again: bool) -> Land {
     let known = if again { None } else { store::known(id) };
     let (land, maps) = known.unwrap_or_else(|| {
         println!("living up to year {} million", id.age_myr);
-        let life = Life::open(id.seed, false);
-        let now = f64::from(id.age_myr);
-        life.wait(now);
-        renderer.painter.show(gpu, &life, now, None);
-        let readback = renderer.painter.read_back(gpu);
-        store::carve(id, &readback.read(gpu)).expect("carve the world")
+        carve(gpu, renderer, &Life::open(id.seed, false), id)
     });
     renderer.settle_on(gpu, Uploaded::new(gpu, maps));
     land
@@ -262,9 +297,7 @@ pub fn ages(
     years: &[f64],
 ) {
     let site = find(&renderer.tiles.tree.maps, shot.site);
-    let (east, north) = cube::tangent(site);
-    let offset = east * shot.offset[0] + north * shot.offset[1];
-    let direction = (site + offset / terra_world::PLANET_RADIUS_M).normalize();
+    let direction = beside(site, shot.offset);
     let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
     let camera = Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch);
     let mut now = 0.0_f64;
@@ -299,21 +332,16 @@ pub fn ages(
             moved(20.0),
             moved(60.0)
         );
+        let sun = sun_for(direction, shot.heading, shot.sun);
         let view = View {
-            camera,
-            sun: sun_for(direction, shot.heading, shot.sun),
             time: shot.time,
             wind: shot.time,
-            delta: 1.0 / 60.0,
-            clearance: shot.clearance,
-            snap: true,
-            cut: true,
-            scale: 1.0,
             show: Show {
                 cloud: 0.0,
                 year: [0.0, 0.0, pace::chill(now / pace::ICE_AGE) as f32],
                 ..Show::LAND
             },
+            ..still(camera, sun, shot.clearance)
         };
         renderer.settle(gpu, &view.camera, shot.clearance);
         photograph(
@@ -357,24 +385,7 @@ pub fn film(
     let studio = Studio::new(gpu, renderer.output, size);
     let direction = if held.peak {
         // A life remembers only a few moments, so it is the first instant that decides.
-        let now = held.ages[0];
-        life.wait(now);
-        renderer.painter.show(gpu, life, now, None);
-        let id = LandId {
-            seed: life.seed,
-            age_myr: now as u32,
-            ..Default::default()
-        };
-        let maps = store::known(id).map_or_else(
-            || {
-                let readback = renderer.painter.read_back(gpu);
-                store::carve(id, &readback.read(gpu))
-                    .expect("carve the world")
-                    .1
-            },
-            |known| known.1,
-        );
-        find(&maps, Site::Peak)
+        find(&maps_of(gpu, renderer, life, held.ages[0]), Site::Peak)
     } else {
         let [lon, lat] = held.from.map(f64::to_radians);
         DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
@@ -386,17 +397,11 @@ pub fn film(
         show.plates = f32::from(u8::from(held.plates));
         show.year = held.year;
         let altitude = held.height;
+        let camera = Camera::looking(direction, altitude, 0.0, -held.pitch);
         let view = View {
-            camera: Camera::looking(direction, altitude, 0.0, -held.pitch),
-            sun: sun_for(direction, 0.0, [34.0, -70.0]),
-            time: 100.0,
-            wind: 100.0,
-            delta: 1.0 / 60.0,
-            clearance: altitude,
-            snap: true,
             cut: false,
-            scale: 1.0,
             show,
+            ..still(camera, sun_for(direction, 0.0, [34.0, -70.0]), altitude)
         };
         let facts = renderer
             .painter
@@ -431,21 +436,7 @@ pub fn film(
         );
         renderer.read_timings(gpu);
         if held.still {
-            renderer.painter.show(gpu, life, now, None);
-            let id = LandId {
-                seed: life.seed,
-                age_myr: now as u32,
-                ..Default::default()
-            };
-            let maps = store::known(id).map_or_else(
-                || {
-                    let readback = renderer.painter.read_back(gpu);
-                    store::carve(id, &readback.read(gpu))
-                        .expect("carve the world")
-                        .1
-                },
-                |known| known.1,
-            );
+            let maps = maps_of(gpu, renderer, life, now);
             renderer.settle_on(gpu, Uploaded::new(gpu, maps));
             renderer.settle(gpu, &view.camera, altitude);
             let view = View {
@@ -488,9 +479,7 @@ pub fn run(
 ) {
     for shot in shots {
         let site = find(&renderer.tiles.tree.maps, shot.site);
-        let (east, north) = cube::tangent(site);
-        let offset = east * shot.offset[0] + north * shot.offset[1];
-        let mut direction = (site + offset / terra_world::PLANET_RADIUS_M).normalize();
+        let mut direction = beside(site, shot.offset);
         let mut heading = shot.heading;
         if matches!(shot.site, Site::Beach) {
             let (place, seaward) = beach(gpu, renderer, direction);
@@ -500,21 +489,21 @@ pub fn run(
             direction = foothold(gpu, renderer, direction, matches!(shot.site, Site::Coast));
         }
         let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
+        let camera = Camera::looking(direction, ground + shot.clearance, heading, shot.pitch);
         let view = View {
-            camera: Camera::looking(direction, ground + shot.clearance, heading, shot.pitch),
-            sun: sun_for(direction, heading, shot.sun),
             time: shot.time,
             wind: shot.time,
-            delta: 1.0 / 60.0,
-            clearance: shot.clearance,
-            snap: true,
-            cut: true,
             scale,
             show: Show {
                 cloud: if clear { 0.0 } else { 1.0 },
                 year,
                 ..Show::LAND
             },
+            ..still(
+                camera,
+                sun_for(direction, heading, shot.sun),
+                shot.clearance,
+            )
         };
         let started = Instant::now();
         renderer.settle(gpu, &view.camera, shot.clearance);
@@ -585,11 +574,7 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
     for i in 0..12000 {
         let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
         let r = 18000.0 * (f64::from(i) / 12000.0).sqrt();
-        let step = |d: DVec3, x: f64, y: f64| {
-            let (east, north) = cube::tangent(d);
-            (d + (east * x + north * y) / terra_world::PLANET_RADIUS_M).normalize()
-        };
-        let here = step(from, c * r, s * r);
+        let here = beside(from, [c * r, s * r]);
         if !(0.8..2.2).contains(&renderer.probe(gpu, &[here])[0]) {
             continue;
         }
@@ -597,7 +582,7 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
             let points: Vec<_> = (0..8)
                 .map(|k| {
                     let (s, c) = (f64::from(k) * 45.0_f64).to_radians().sin_cos();
-                    step(here, s * r, c * r)
+                    beside(here, [s * r, c * r])
                 })
                 .collect();
             renderer.probe(gpu, &points)
@@ -618,10 +603,7 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
 /// The gentlest dry ground within a kilometre and a half.
 pub fn foothold(gpu: &Gpu, renderer: &Renderer, direction: DVec3, shore: bool) -> DVec3 {
     const STEP: f64 = 12.0;
-    let (east, north) = cube::tangent(direction);
-    let at = |x: f64, y: f64| {
-        (direction + (east * x + north * y) / terra_world::PLANET_RADIUS_M).normalize()
-    };
+    let at = |x: f64, y: f64| beside(direction, [x, y]);
     let mut best = (f64::INFINITY, direction);
     for ring in 0..24 {
         for turn in 0..5 {
@@ -672,7 +654,6 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
     let studio = Studio::new(gpu, renderer.output, size);
     let site = find(&renderer.tiles.tree.maps, Site::Coast);
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
-    let (east, north) = cube::tangent(site);
     let mut cpu = Vec::new();
     let mut waiting = 0;
     let mut clearance = 9.0e6;
@@ -682,19 +663,14 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
         let fall = (t / 0.66).min(1.0);
         let goal = 9.0e6_f64.powf(1.0 - fall) * 12.0_f64.powf(fall);
         let along = (t - 0.45).max(0.0) * 20_000.0;
-        let direction = (site
-            + (north * along + east * along * 0.4) / terra_world::PLANET_RADIUS_M)
-            .normalize();
+        let direction = beside(site, [along * 0.4, along]);
         let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
         clearance += (goal - clearance) * 0.2;
         let pitch = -89.0 + 86.0 * (fall * 1.1).min(1.0).powi(2);
+        let camera = Camera::looking(direction, ground + clearance, 20.0, pitch);
         let view = View {
-            camera: Camera::looking(direction, ground + clearance, 20.0, pitch),
-            sun,
             time: f64::from(frame) / 60.0,
             wind: f64::from(frame) / 60.0,
-            delta: 1.0 / 60.0,
-            clearance,
             snap: frame == 0,
             cut: frame == 0,
             scale,
@@ -703,6 +679,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
                 year: [-0.6, 0.6, 0.0],
                 ..Show::LAND
             },
+            ..still(camera, sun, clearance)
         };
         let started = Instant::now();
         let missing = renderer.stream(gpu, &view.camera, clearance, terra_render::TILES_PER_FRAME);
@@ -808,18 +785,14 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
             met += 1;
         }
         let view = View {
-            camera: pilot.camera(),
-            sun,
             time: f64::from(frame) / HZ,
             wind: f64::from(frame) / HZ,
-            delta: 1.0 / HZ as f32,
-            clearance: pilot.clearance(ground),
             snap: frame == 0,
             cut: frame == 0,
-            scale: 1.0,
-            show: Show::LAND,
+            ..still(pilot.camera(), sun, pilot.clearance(ground))
         };
-        renderer.stream(gpu, &view.camera, view.clearance, 10);
+        let tiles = terra_render::TILES_PER_FRAME;
+        renderer.stream(gpu, &view.camera, view.clearance, tiles);
         renderer.render(gpu, &studio.view, size, &view);
         gpu.device
             .poll(PollType::wait_indefinitely())
@@ -832,7 +805,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
     println!(
         "walked {walked:.0} m, {:.0} m from the start; up to {most} solid things near; met {met}; \
          closest {closest:.2} m from a surface; stood still for {held} frames",
-        (pilot.position.normalize() - site).length() * terra_world::PLANET_RADIUS_M
+        (pilot.position.normalize() - site).length() * PLANET_RADIUS_M
     );
 }
 
@@ -841,17 +814,10 @@ pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: LandId, size: [u32; 2], out
     let site = opening(&renderer.tiles.tree.maps);
     let clearance = 900.0;
     let ground = renderer.probe(gpu, &[site])[0].max(0.0);
+    let camera = Camera::looking(site, ground + clearance, 40.0, -8.0);
     let view = View {
-        camera: Camera::looking(site, ground + clearance, 40.0, -8.0),
-        sun: sun_for(site, 40.0, [30.0, 80.0]),
-        time: 100.0,
-        wind: 100.0,
-        delta: 1.0 / 60.0,
-        clearance,
-        snap: true,
         cut: false,
-        scale: 1.0,
-        show: Show::LAND,
+        ..still(camera, sun_for(site, 40.0, [30.0, 80.0]), clearance)
     };
     renderer.settle(gpu, &view.camera, clearance);
     let studio = Studio::new(gpu, renderer.output, size);
