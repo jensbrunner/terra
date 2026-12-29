@@ -5,6 +5,7 @@ mod bake;
 mod camera;
 mod chronicle;
 mod clouds;
+mod ear;
 mod film;
 mod flora;
 mod gpu;
@@ -20,6 +21,7 @@ mod rivers;
 #[cfg(test)]
 mod shader_check;
 mod shots;
+mod sound;
 mod ui;
 mod world;
 
@@ -30,6 +32,7 @@ terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
 terra flight          orbit to ground, with frame times, to build/look/flight
 terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
+terra sound           what the planet sounds like in seven places, to build/look/sound
 terra panel           the interface, to build/look/panel.png
 terra film            a planet's life from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
 terra map | massif    debug pictures
@@ -90,7 +93,7 @@ fn main() {
     let command = args.first().map_or("", String::as_str);
     if !matches!(
         command,
-        "shots" | "flight" | "walk" | "panel" | "film" | "map"
+        "shots" | "flight" | "walk" | "sound" | "panel" | "film" | "map"
     ) {
         app::run(app::Options {
             world: id,
@@ -113,6 +116,10 @@ fn main() {
         "build/look/now"
     };
     let out = PathBuf::from(value("--out").map_or(folder, String::as_str));
+    if command == "sound" {
+        sound::record(std::path::Path::new("build/look/sound")).expect("write sounds");
+        return;
+    }
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);

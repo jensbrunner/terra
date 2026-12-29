@@ -10,10 +10,12 @@ use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
     chronicle::Chronicle,
+    ear::{Around, Ear},
     gpu::Gpu,
     image,
     pilot::{EYE_M, Ground, Input, Pilot, Solid},
     render::{Era, Prepared, Renderer, View, read_buffer},
+    sound::Scene,
     ui::{self, Overlay, State},
     world::{self, WorldId},
 };
@@ -435,6 +437,9 @@ pub fn run(
             &out.join(format!("{}.png", shot.name)),
         );
         renderer.read_timings(gpu);
+        if shot.clearance < 3000.0 {
+            println!("{:18} {}", "", hear(gpu, renderer, &view, now));
+        }
         report(
             renderer,
             &format!(
@@ -444,6 +449,45 @@ pub fn run(
             ),
         );
     }
+}
+
+/// What one would hear at a view, in words.
+fn hear(gpu: &Gpu, renderer: &Renderer, view: &View, now: f32) -> String {
+    let mut ear = Ear::default();
+    let eye = view.camera.position;
+    let mut scene = Scene::default();
+    for _ in 0..100 {
+        let spots = ear.spots(eye);
+        renderer.ground(gpu, eye.normalize(), spots);
+        gpu.device
+            .poll(PollType::wait_indefinitely())
+            .expect("wait for soundings");
+        for (_, found) in renderer.ground(gpu, eye.normalize(), spots) {
+            ear.hear(found);
+        }
+        let around = Around {
+            camera: &view.camera,
+            clearance: view.clearance,
+            sun: view.sun,
+            now,
+            land: Some(&renderer.planet.bake),
+            volume: 1.0,
+        };
+        scene = ear.listen(&around, 1.0 / 60.0);
+    }
+    [
+        ("wind", scene.wind),
+        ("leaves", scene.leaves),
+        ("surf", scene.surf),
+        ("river", scene.river),
+        ("birds", scene.birds),
+        ("crickets", scene.crickets),
+    ]
+    .iter()
+    .filter(|(_, loud)| *loud > 0.02)
+    .map(|(name, loud)| format!("{name} {loud:.2} "))
+    .collect::<String>()
+        + &format!("on {:?}", scene.ground)
 }
 
 /// A spot just above the waterline that looks out on open water, and the heading of that water.
@@ -627,9 +671,9 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], now:
     let mut touching = false;
     renderer.settle(gpu, &pilot.camera(), EYE_M);
     for frame in 0..(40.0 * HZ) as u32 {
-        ground = renderer
-            .ground(gpu, pilot.position.normalize())
-            .unwrap_or(ground);
+        for (new, _) in renderer.ground(gpu, pilot.position.normalize(), [site; 3]) {
+            ground = new;
+        }
         if let Some(new) = renderer.solids(gpu, pilot.position) {
             solids = new;
         }

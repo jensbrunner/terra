@@ -43,6 +43,9 @@ less what ice has locked up, and the sea finds its level. Before the first rain 
 the deepest point. Rain and ice wear land down, the debris travels downhill and builds shelves,
 and crust that is too thick creeps outward, which is what makes plateaus and limits peaks.
 
+Inside a continent, broad swells, basins and rifts that failed to open travel with the rock. The sea
+enters the low ones as gulfs or fills them as inland seas.
+
 ## Air, ice and life (`climate.rs`)
 
 A step is a million years, so there is no weather, only what the planet settles into.

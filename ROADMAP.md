@@ -94,14 +94,28 @@ Moving from one recorded moment to the next changes the picture no more than any
 4K flight on planet 7: median 7.05 ms · p95 8.16 · p99 9.07 · worst 10.49, inside the budget; it is
 another landscape than before, so not a like for like comparison.
 
-Next: rivers that wander on plains, continents with more variety, trees one cannot walk through,
-sound, lakes.
+**5 · Watch a planet live, second part (29 December 2026).**
+- *Rivers.* A shift of the map could not bend them far without folding over itself, so each river
+  now swings along its own length, with loops sized by its width. Small streams keep to the
+  shader's loops: giving all of them a fine course took 1.3 GB.
+- *Continents.* Swells and failed rifts open gulfs and inland seas; rain reaches further inland;
+  rock comes in provinces of its own colour; grassland lies between forest and desert.
+- *Solid trees.* The graphics card lists trunks and boulders within 24 m, a walker slides around them.
+- *Sound.* Wind, leaves, surf, rivers, birds, crickets, steps and lava, all synthesised. Checked by
+  level and spectrum only; nobody has judged it by ear yet.
+- *Fixed.* Stopping before the first rain asked for more memory than the graphics card allows.
 
-Still weak in moving time: a film takes some 300 MB on disk, four are kept; continents are plain and rather round, with too much desert and high
-ground; snow and dry land are speckled; where plates collide, terrain changes by fading.
+The flight now starts at a real coast and crosses forest, a harder route than before. 4K, two runs:
+median 8.78 ms · p95 10.35 · p99 11.11 · worst 15.34; median 8.80 ms · p95 10.49 · p99 11.71 ·
+worst 13.74. That is over the budget; the old rivers took as long on such a route.
 
-Still weak on the ground: rivers across the flat land of the new planets run ruler-straight; low over the coast is the most expensive place and has little time to spare; dry
+Next: speed back under budget, lakes, less snow on high ground.
+
+Still weak in moving time: a film takes some 300 MB on disk, four are kept; there is too much high
+ground, and its snow is speckled; where plates collide, terrain changes by fading.
+
+Still weak on the ground: small streams still run rather straight between their loops; low over the coast is the most expensive place and has little time to spare; dry
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
-field, so they cannot curl over; you can walk through trees; tree shapes repeat, only four; no
+field, so they cannot curl over; tree shapes repeat, only four; no
 ferns, flowers or fallen wood; no lakes yet; weather does not develop; plains covered in one
 kind of wood look even from high up; entering a carved world costs one frame of about 30 ms.

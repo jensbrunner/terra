@@ -17,6 +17,7 @@ half = { version = "2.7", features = ["bytemuck"] }
 egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38.1", default-features = false }
 egui-winit = { version = "0.38.1", default-features = false }
+cpal = "0.18"
 
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }

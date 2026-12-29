@@ -22,6 +22,7 @@ next start opens on its present day.
 | Stop or start the ages | P, or the timeline; drag its hand to any time |
 | Plates, their edges and speeds | M |
 | Let the day pass | T |
+| Sound on or off | N |
 | Time of day, another planet | Tab |
 | Photo, fullscreen, quit | F12, F11, Esc |
 

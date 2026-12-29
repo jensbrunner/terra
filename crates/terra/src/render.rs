@@ -15,6 +15,7 @@ use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
     clouds,
+    ear::Sounding,
     film::Film,
     flora::Flora,
     gpu::{Gpu, Raster, Slot},
@@ -33,6 +34,9 @@ const MAX_TILES: u64 = 2048;
 /// Tiles generated per dispatch.
 const BATCH: usize = 16;
 const PROBES: usize = 8;
+/// Places sounded beside the ground under the camera.
+pub const SPOTS: usize = 3;
+type Answer = (Ground, [Sounding; SPOTS]);
 const CASCADES: usize = 4;
 const SHADOW_SIZE: u32 = 2048;
 
@@ -231,7 +235,7 @@ pub struct Renderer {
     bounds: Buffer,
     finished: (mpsc::Sender<Finished>, mpsc::Receiver<Finished>),
     in_flight: usize,
-    probed: (mpsc::Sender<Ground>, mpsc::Receiver<Ground>),
+    probed: (mpsc::Sender<Answer>, mpsc::Receiver<Answer>),
     probe_out: Buffer,
     scene: BindGroup,
     flora: Flora,
@@ -787,8 +791,9 @@ impl Renderer {
             .collect()
     }
 
-    /// Ask for the ground below `direction` and return the newest answer, a frame or two old.
-    pub fn ground(&self, gpu: &Gpu, direction: DVec3) -> Option<Ground> {
+    /// Ask for the ground below `direction` and at some other spots, and return what earlier
+    /// questions found, a frame or two old, the newest last.
+    pub fn ground(&self, gpu: &Gpu, direction: DVec3, spots: [DVec3; SPOTS]) -> Vec<Answer> {
         const REACH_M: f64 = 1.0;
         let (east, north) = cube::tangent(direction);
         let step = REACH_M / PLANET_RADIUS_M;
@@ -800,6 +805,9 @@ impl Renderer {
                 direction - east * step,
                 direction + north * step,
                 direction - north * step,
+                spots[0],
+                spots[1],
+                spots[2],
             ],
         );
         let send = self.probed.0.clone();
@@ -810,13 +818,19 @@ impl Renderer {
             let v: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&view);
             let h = |i: usize| f64::from(v[i][0]);
             // The receiver only disappears when the renderer shuts down.
-            let _ = send.send(Ground {
+            let ground = Ground {
                 at: direction,
                 height: h(0),
                 slope: (east * (h(1) - h(2)) + north * (h(3) - h(4))) / (2.0 * REACH_M),
+            };
+            let soundings = std::array::from_fn(|k| Sounding {
+                at: spots[k],
+                height: h(5 + k),
+                water: f64::from(v[5 + k][1]),
             });
+            let _ = send.send((ground, soundings));
         });
-        self.probed.1.try_iter().last()
+        self.probed.1.try_iter().collect()
     }
     /// Trunks and boulders within some 24 m of the camera, a few frames old.
     pub fn solids(&mut self, gpu: &Gpu, camera: DVec3) -> Option<Vec<Solid>> {

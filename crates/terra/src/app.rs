@@ -19,11 +19,13 @@ use winit::{
 
 use crate::{
     chronicle::{Chronicle, END},
+    ear::{Around, Ear},
     film,
     gpu::Gpu,
     pilot::{Ground, Input, Pilot, Solid},
     render::{Era, Prepared, Renderer, View},
     shots,
+    sound::Speaker,
     ui::{self, Overlay, State},
     world::{self, WorldId},
 };
@@ -140,6 +142,8 @@ struct App {
     /// Frames since the picture last jumped.
     fresh: u32,
     slow: Vec<f32>,
+    ear: Ear,
+    speaker: Speaker,
 }
 
 pub fn run(options: Options) {
@@ -154,6 +158,8 @@ pub fn run(options: Options) {
     let old = options.aged || chronicle.has(world.age_myr as f32);
     let mut state = State::new(world.seed);
     state.time.playing = !old;
+    // A scripted run makes no noise.
+    state.muted = options.frames.is_some();
     let mut app = App {
         options,
         chronicle,
@@ -175,6 +181,8 @@ pub fn run(options: Options) {
         frame: 0,
         fresh: 0,
         slow: Vec::new(),
+        ear: Ear::default(),
+        speaker: Speaker::new(),
     };
     events.run_app(&mut app).expect("run event loop");
 }
@@ -208,6 +216,7 @@ impl App {
                     self.capture(false);
                 }
             }
+            KeyCode::KeyN => self.state.muted = !self.state.muted,
             KeyCode::KeyT => self.state.flowing = !self.state.flowing,
             KeyCode::KeyP => self.state.time.playing = !self.state.time.playing,
             KeyCode::KeyM => self.state.time.plates = !self.state.time.plates,
@@ -412,11 +421,13 @@ impl App {
         let Some(session) = &mut self.session else {
             return;
         };
-        if let Some(ground) = session
+        let spots = self.ear.spots(self.pilot.position);
+        let answers = session
             .renderer
-            .ground(&session.gpu, self.pilot.position.normalize())
-        {
+            .ground(&session.gpu, self.pilot.position.normalize(), spots);
+        for (ground, soundings) in answers {
             session.ground = ground;
+            self.ear.hear(soundings);
         }
         if input.thrust != DVec3::ZERO {
             self.state.hint = (self.state.hint - dt as f32 * 0.5).max(0.0);
@@ -499,6 +510,19 @@ impl App {
                 session.config.height as f32 / points,
             ],
         );
+        let around = Around {
+            camera: &view.camera,
+            clearance: view.clearance,
+            sun: view.sun,
+            now: self.now as f32,
+            land: matches!(self.stage, Stage::Land(_)).then_some(&session.renderer.planet.bake),
+            volume: if self.state.muted {
+                0.0
+            } else {
+                self.state.volume
+            },
+        };
+        self.speaker.play(self.ear.listen(&around, dt), dt);
         self.state.clearance = view.clearance;
         let zone = up.y.atan2(up.x) / std::f64::consts::TAU * 24.0;
         let before = (self.hours + zone).rem_euclid(24.0);

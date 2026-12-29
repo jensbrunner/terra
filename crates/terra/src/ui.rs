@@ -46,6 +46,9 @@ pub struct State {
     /// Local solar time, hours.
     pub local_hours: f64,
     pub flowing: bool,
+    /// Loudness, 0..1.
+    pub volume: f32,
+    pub muted: bool,
     pub seed: i32,
     /// The planet being chosen in the panel.
     pub draft: i32,
@@ -73,6 +76,8 @@ impl State {
             open: false,
             local_hours: 9.0,
             flowing: false,
+            volume: 0.6,
+            muted: false,
             seed,
             draft: seed,
             time: Timeline {
@@ -334,6 +339,13 @@ fn panel(context: &egui::Context, state: &mut State) {
                     .custom_formatter(|v, _| clock(v)),
             );
             ui.checkbox(&mut state.flowing, "Let the day pass (T)");
+            ui.separator();
+            ui.label(RichText::new("Sound").strong());
+            let loud = ui.add(egui::Slider::new(&mut state.volume, 0.0..=1.0).show_value(false));
+            if loud.changed() {
+                state.muted = false;
+            }
+            ui.checkbox(&mut state.muted, "Silent (N)");
             ui.separator();
             ui.label(RichText::new("Planet").strong());
             ui.horizontal(|ui| {

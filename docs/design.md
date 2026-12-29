@@ -115,5 +115,13 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   280 km the film is too coarse, so descent waits there until the ground is ready.
 - **Ages in the picture.** `frame.era` carries the age: lava and its cracks, steam, a sea green with
   iron and an orange haze before there was oxygen, then red rock, then plants.
+- **River courses.** `rivers.rs` lays meanders along each river: turns are counted from the mouth, so
+  they run on from curve to curve, and calm down before the sea or a larger river. Points that
+  hardly change the line are left out. At most 1.1 million cells hold a river.
+- **Solid things.** `near.wgsl` reads the groves around the camera and returns trunks and boulders
+  within 24 m, so what blocks is what is drawn. `pilot.rs` pushes the walker out of them.
+- **Sound.** `ear.rs` works out what is around the listener: the climate maps give trees and weather,
+  and three spots a frame are sounded for sea and rivers within 600 m. `sound.rs` makes it all from
+  noise and tones while it plays. No recordings, so nothing loops and nothing needs a licence.
 - **Walking.** The GPU evaluates the ground under the camera each frame and the answer comes
   back a frame or two later with its slope, so the CPU needs no copy of the terrain.
