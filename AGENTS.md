@@ -1,12 +1,13 @@
 # Terra — working rules
 
-Terra simulates the whole life of a planet, lets you watch it from orbit, stop anywhere in
-time, fly to the ground and walk on it.
+Terra is one living, Earth-like planet. A slider sets the speed of time, from real time, where you
+walk on it, to continents drifting. It has no history and no script, and must never degenerate
+or stop being interesting.
 What it looks and feels like to explore wins over scientific fidelity.
 
 - [ROADMAP.md](ROADMAP.md): visual direction, what is next, what is weak, milestone log.
 - [docs/design.md](docs/design.md): how it works and why it is built this way.
-- [docs/simulation.md](docs/simulation.md): how a planet's life is simulated, and how to judge it.
+- [docs/simulation.md](docs/simulation.md): how the planet lives, and how to judge it.
 
 ## Loop
 
@@ -20,7 +21,9 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release -- shots --only coast,peak    # a few of them
    cargo run --release -- shots --at beach,0,0,3,50,-8,30,-50,101.3   # any view, at any second; --clear hides clouds
    cargo run --release -- sheet build/look/before/x.png build/look/now/x.png
-   cargo run --release -- film --seed 7 --ages 70,1200,4300 --from 60,10 --plates   # moving time
+   cargo run --release -- film --seed 7 --ages 0,100,400 --from 60,10 --plates   # moving time
+   cargo run --release -- --frames 3000 --pace 1 --toggle 1500   # the window itself: drift, slow down, land
+   cargo run --release -p terra-core --example life -- 7 48 10000 2500   # does it stay healthy for ever?
    cargo run --release -- walk                       # from trunk to trunk: does what is drawn block?
    cargo run --release -- sound                      # what it sounds like, as WAV files with levels
    cargo run --release -- flight --size 3840x2160 --scale 0.667   # motion and frame times
@@ -40,7 +43,8 @@ After two failed attempts at the same thing, change the approach.
 - Below 10 km, positions are offsets from a tile centre. Planet-sized `f32`
   coordinates and GPU `sin` of tiny angles have both already caused visible bugs.
 - `epoch.wgsl` is the only definition of the land above 10 km; the bake reads it back.
-- Changing the simulation or `record.rs` means bumping `VERSION` in `chronicle.rs`. It must live
-  the same life for the same seed, or a film cut short could not be continued.
+- Changing the simulation, `record.rs` or any `tape` means bumping `VERSION` in `life.rs`. The same
+  planet number must always live the same life, or carved worlds on disk would not fit it.
+- After changing the simulation, run six planets for 10,000 million years (docs/simulation.md).
 - Changing `epoch.wgsl` or `bake.rs` output means bumping `CACHE_VERSION` in `world.rs`.
 - Generated files go in `build/`, which is ignored.

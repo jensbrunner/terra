@@ -1,10 +1,7 @@
-//! Flat maps of a planet's life: `life SEED GRID UNTIL EVERY OUT`.
+//! Lives a planet for as long as asked and tells whether it stays interesting:
+//! `life SEED GRID UNTIL EVERY OUT`. Draws a flat map every `EVERY` million years.
 use glam::Vec3;
-use std::time::Instant;
-use terra_core::{
-    planet::Planet,
-    record::{Moment, Packed},
-};
+use terra_core::{planet::Planet, record::Moment};
 
 const W: usize = 720;
 
@@ -13,69 +10,104 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+/// Lowest, middle and highest value of a life.
+fn range(mut v: Vec<f32>) -> String {
+    v.sort_by(f32::total_cmp);
+    format!("{:6.1} {:6.1} {:6.1}", v[0], v[v.len() / 2], v[v.len() - 1])
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, d: usize| a.get(i).map_or(d, |v| v.parse().expect("number"));
-    let (seed, n, until, every) = (num(0, 7), num(1, 128), num(2, 4500), num(3, 250));
+    let (seed, n, until, every) = (num(0, 7), num(1, 112), num(2, 3000), num(3, 250));
     let out = a
         .get(4)
         .cloned()
         .unwrap_or_else(|| "build/look/life".into());
     std::fs::create_dir_all(&out).expect("folder");
     let mut p = Planet::new(seed as i32, n);
-    let began = Instant::now();
-    let mut joined = 0;
+    let names = [
+        "land %",
+        "over 2 km %",
+        "over 4 km %",
+        "crust %",
+        "largest continent %",
+        "continents",
+        "plates",
+        "speed cm/yr",
+        "mean C",
+        "ice %",
+        "forest % of land",
+        "desert % of land",
+        "rain m",
+        "water km",
+        "CO2 ppm",
+        "terranes",
+        "peak m",
+    ];
+    let mut life: Vec<Vec<f32>> = vec![Vec::new(); names.len()];
+    let mut told = String::new();
     for step in 0..=until {
-        if step % every == 0 {
-            let m = p.moment();
-            let packed = Packed::new(&m).len();
+        if step % 20 == 0 {
+            let globe = 12.566_37;
             let share = |f: &dyn Fn(usize) -> bool| {
-                (0..m.cells.len())
+                (0..p.grid.len())
                     .filter(|&i| f(i))
                     .map(|i| p.grid.area[i])
                     .sum::<f32>()
-                    / 12.566
+                    / globe
                     * 100.0
             };
-            let speed = m
-                .shells
+            let dry = |i: usize| p.height[i] > 0.0;
+            let land = share(&dry);
+            let (largest, count) = p.gathered();
+            let rain = (0..p.grid.len())
+                .filter(|&i| dry(i))
+                .map(|i| p.climate.rain[i] * p.grid.area[i])
+                .sum::<f32>();
+            let speed = p
+                .plates
+                .plates
                 .iter()
-                .map(|s| s.omega.length() * s.area)
-                .sum::<f32>()
-                * 637.1;
-            println!(
-                "{step:4} Myr land {:4.1}% continent {:4.1}% >2km {:4.1}% >4km {:4.1}% peak {:5.0} deep {:4.1}% oldsea {:4.1}% \
-                 plates {:2} ({joined} ids) terranes {:3} {speed:3.1} cm/yr {:5.1}°C CO2 {:6.0} ice {:4.1}% trees {:4.1}% {packed} B {:.1} s",
-                share(&|i| p.height[i] > 0.0),
-                share(&|i| p.plates.felsic[i] > 13.0),
+                .map(|q| q.omega.length() as f32 * q.area / globe)
+                .sum::<f32>();
+            let values = [
+                land,
                 share(&|i| p.height[i] > 2000.0),
                 share(&|i| p.height[i] > 4000.0),
+                share(&|i| p.plates.felsic[i] > 20.0),
+                largest * 100.0,
+                count as f32,
+                p.plates.plates.len() as f32,
+                speed * 637.1,
+                p.climate.mean_c,
+                p.climate.white * 100.0,
+                share(&|i| p.climate.trees[i] > 0.4) / land * 100.0,
+                share(&|i| dry(i) && p.climate.rain[i] < 0.25) / land * 100.0,
+                rain / globe / land * 100.0,
+                p.water_km(),
+                p.climate.carbon_ppm,
+                p.plates.terranes.len() as f32,
                 p.height.iter().copied().fold(0.0, f32::max),
-                share(&|i| p.height[i] < -2500.0),
-                share(&|i| m.cells[i].age < 255 && m.cells[i].age > 180),
-                m.shells.len(),
-                p.plates.terranes.len(),
-                m.mean_c,
-                m.carbon_ppm,
-                m.white * 100.0,
-                {
-                    let (mut a, mut b) = (0.0, 0.0);
-                    for i in 0..m.cells.len() {
-                        if p.height[i] > 0.0 {
-                            a += p.climate.rain[i];
-                            b += 1.0;
-                        }
-                    }
-                    print!("rain {:.2} ", a / b);
-                    share(&|i| p.climate.trees[i] > 0.4)
-                },
-                began.elapsed().as_secs_f32()
-            );
-            draw(&p, &m, &format!("{out}/{step:04}.png"));
+            ];
+            for (all, v) in life.iter_mut().zip(values) {
+                all.push(v);
+            }
+            if step % 100 == 0 {
+                told.push(char::from(b'0' + (largest * 9.99) as u8));
+            }
         }
-        joined = p.plates.plates.iter().map(|q| q.id).max().unwrap_or(0);
+        if step % every == 0 {
+            draw(&p, &p.moment(), &format!("{out}/{step:05}.png"));
+        }
         p.step();
     }
+    println!("planet {seed}: lowest, middle and highest over {until} million years");
+    for (name, v) in names.iter().zip(life) {
+        println!("  {name:20} {}", range(v));
+    }
+    // Rises when continents gather, falls when they break up.
+    println!("  largest continent, tenths, every 100 million years: {told}");
 }
 
 fn draw(p: &Planet, m: &Moment, path: &str) {

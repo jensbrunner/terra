@@ -9,7 +9,9 @@ const CLOUD_TOP: f32 = 9500.0;
 const CLOUD_THICK: f32 = 0.030;      // extinction per metre
 const BODY_SPREAD: f32 = 0.127;      // standard deviation of the noise that shapes clouds
 
-fn weather_at(d: vec3f) -> vec3f {
+fn weather_at(place: vec3f) -> vec3f {
+    let turn = frame.show.zw;
+    let d = vec3f(place.x * turn.y + place.y * turn.x, place.y * turn.y - place.x * turn.x, place.z);
     let a = abs(d);
     var face = 0u;
     var p = vec3f(0.0);
@@ -24,8 +26,8 @@ fn weather_at(d: vec3f) -> vec3f {
         p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
     }
     let w = textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0).rgb;
-    // While millions of years rush by the sky is mostly clear; in the first steam it is shut.
-    return clamp(vec3f(w.r * frame.era.x + max(frame.era.x - 1.2, 0.0) * 0.28, w.g, w.b * frame.era.x), vec3f(0.0), vec3f(1.0));
+    // While millions of years rush by the sky is mostly clear.
+    return clamp(vec3f(w.r * frame.show.x, w.g, w.b * frame.show.x), vec3f(0.0), vec3f(1.0));
 }
 
 // What the sky holds above one spot: how much of it is cloud, and how high that reaches, metres.

@@ -3,10 +3,12 @@
 //! A step is a million years, so nothing here has weather or seasons: only the state the planet
 //! settles into. What must have memory is carbon, because rock takes it up slowly.
 
+use std::io;
+
 use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::{cube, grid::Grid, noise};
+use crate::{cube, grid::Grid, noise, tape::Tape};
 
 pub struct Climate {
     /// °C, m of water a year, share of ground 0..1, and metres of ice.
@@ -24,25 +26,13 @@ pub struct Climate {
     pub mean_c: f32,
     /// Share of the globe that is white.
     pub white: f32,
-    pub rained_out: f32,
-}
-
-/// Sunlight relative to today. The Sun started a quarter fainter.
-pub fn sunlight(now: f32) -> f32 {
-    1.0 / (1.0 + 0.4 * (1.0 - now / 4567.0))
+    /// Whether the winds have been left to fill the air once.
+    blown: bool,
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// How far life on land has come: bare rock, then moss, then forest.
-pub fn greening(now: f32) -> [f32; 2] {
-    [
-        smoothstep(4060.0, 4170.0, now),
-        smoothstep(4130.0, 4240.0, now),
-    ]
 }
 
 impl Climate {
@@ -75,15 +65,35 @@ impl Climate {
             vapour: vec![0.5; cells],
             upwind,
             wander,
-            carbon_ppm: 100_000.0,
-            mean_c: 40.0,
-            white: 0.0,
-            rained_out: 0.0,
+            carbon_ppm: 280.0,
+            mean_c: 15.0,
+            white: 0.07,
+            blown: false,
         }
     }
 
-    /// `height` is metres above the sea, `wet` the share of the oceans that has rained out.
-    pub fn settle(&mut self, grid: &Grid, now: f32, dt: f32, height: &[f32], fire: f32, wet: f32) {
+    /// Write it down, or read it back. Winds follow from the seed.
+    pub fn tape(&mut self, tape: &mut Tape) -> io::Result<()> {
+        for field in [
+            &mut self.warmth,
+            &mut self.rain,
+            &mut self.trees,
+            &mut self.grass,
+            &mut self.ice,
+            &mut self.vapour,
+            &mut self.wander,
+        ] {
+            tape.list(field)?;
+        }
+        for value in [&mut self.carbon_ppm, &mut self.mean_c, &mut self.white] {
+            tape.one(value)?;
+        }
+        self.blown = true;
+        Ok(())
+    }
+
+    /// `height` is metres above the sea, `fire` how much gas volcanoes bring up.
+    pub fn settle(&mut self, grid: &Grid, dt: f32, height: &[f32], fire: f32) {
         let globe = 4.0 * std::f32::consts::PI;
         // Carbon: volcanoes give it, rain on warm land takes it, young mountains most of all.
         let mut taken = 0.02;
@@ -95,16 +105,14 @@ impl Climate {
                     * ((self.warmth[i] - 14.0) / 16.0).exp().min(6.0);
             }
         }
-        let balance = (fire * 0.44 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
+        // Ice sheets are welcome, a frozen planet is not: weathering stops under them.
+        let thaw = 1.0 + 8.0 * (self.white - 0.13).max(0.0);
+        let balance = (fire * thaw * 0.44 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
         self.carbon_ppm =
             (self.carbon_ppm * (balance * 0.10 * dt.min(4.0)).exp()).clamp(120.0, 300_000.0);
 
-        let sun = sunlight(now);
-        // Methane and other gases kept the early planet from freezing over.
-        let early = 16.0 * (1.0 - smoothstep(2000.0, 2500.0, now));
-        let greenhouse = 4.2 * (self.carbon_ppm / 280.0).log2() + early;
-        let glow = 420.0 * (-now / 45.0).exp();
-        let goal = 14.5 + 78.0 * (sun - 1.0) + greenhouse + glow - 42.0 * (self.white - 0.07);
+        let greenhouse = 4.2 * (self.carbon_ppm / 280.0).log2();
+        let goal = 14.5 + greenhouse - 42.0 * (self.white - 0.07);
         self.mean_c += (goal - self.mean_c) * 0.35;
         // Cold planets have steeper climates; warm ones are mild to the poles.
         let steep = (40.0 + (14.0 - self.mean_c) * 1.1).clamp(16.0, 58.0);
@@ -120,10 +128,11 @@ impl Climate {
             })
             .collect();
 
-        for _ in 0..if now < 3.0 { 60 } else { 4 } {
-            self.blow(grid, height, wet);
+        for _ in 0..if self.blown { 4 } else { 60 } {
+            self.blow(grid, height);
         }
-        self.grow(now, height);
+        self.blown = true;
+        self.grow(height);
         // Ice sheets need cold and snow; sea ice only cold.
         let (warmth, rain) = (&self.warmth, &self.rain);
         self.ice = self
@@ -135,7 +144,7 @@ impl Climate {
                 let goal = if height[i] > 0.0 {
                     ((cold - 5.0) * 190.0).clamp(0.0, 3200.0) * smoothstep(0.0, 0.03, rain[i])
                 } else {
-                    ((cold - 9.0) / 2.0).clamp(0.0, 1.0) * 60.0 * wet
+                    ((cold - 9.0) / 2.0).clamp(0.0, 1.0) * 60.0
                 };
                 old + (goal - old) * 0.6
             })
@@ -150,7 +159,7 @@ impl Climate {
     }
 
     /// Carry moist air inland. It dries with distance and at every range it crosses.
-    fn blow(&mut self, grid: &Grid, height: &[f32], wet: f32) {
+    fn blow(&mut self, grid: &Grid, height: &[f32]) {
         let step = grid.step() * 1.3;
         let km = step * 6371.0;
         let (vapour, warmth, trees, wander) =
@@ -172,7 +181,7 @@ impl Climate {
                 let middle = (-((lat.abs() - 50.0) / 15.0).powi(2)).exp();
                 let climb = ((height[i].max(0.0) - low) / 1500.0).clamp(-0.5, 1.5);
                 if height[i] <= 0.0 {
-                    air += (wet - air) * 0.35;
+                    air += (1.0 - air) * 0.35;
                 } else {
                     // Rain that falls on forest rises again, so wet belts reach further inland.
                     let reach = 3600.0 + 5500.0 * tropic + 3000.0 * middle + 3000.0 * trees[i];
@@ -193,8 +202,7 @@ impl Climate {
         }
     }
 
-    fn grow(&mut self, now: f32, height: &[f32]) {
-        let [moss, forest] = greening(now);
+    fn grow(&mut self, height: &[f32]) {
         #[allow(clippy::needless_range_loop, reason = "cells index many fields")]
         for i in 0..self.rain.len() {
             let (t, r) = (self.warmth[i], self.rain[i]);
@@ -206,8 +214,8 @@ impl Climate {
             // Heat dries the ground.
             let thirst = r / (0.35 + 0.032 * t.max(0.0));
             let mild = smoothstep(-6.0, 5.0, t) * (1.0 - smoothstep(38.0, 48.0, t));
-            let wood = smoothstep(0.42, 1.20, thirst) * mild * forest;
-            let herb = smoothstep(0.08, 0.60, thirst) * smoothstep(-14.0, 0.0, t) * moss;
+            let wood = smoothstep(0.42, 1.20, thirst) * mild;
+            let herb = smoothstep(0.08, 0.60, thirst) * smoothstep(-14.0, 0.0, t);
             self.trees[i] += (wood - self.trees[i]) * 0.5;
             self.grass[i] += (herb * (1.0 - 0.6 * wood) - self.grass[i]) * 0.5;
         }

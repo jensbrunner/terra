@@ -1,21 +1,20 @@
 //! Shows any instant of a planet's life: turns two recorded moments into planet-wide maps on the
-//! GPU, every frame while time moves. See `epoch.wgsl` for how, `chronicle.rs` for the moments.
+//! GPU, every frame while time moves. See `epoch.wgsl` for how, `life.rs` for the moments.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Quat, Vec3};
 use terra_core::{
     cube,
-    planet::{molten, oceans},
     record::{Cell, Moment, Shell},
 };
 use wgpu::*;
 
 use crate::{
     bake::GUTTER,
-    chronicle::Chronicle,
     gpu::{Gpu, Slot},
+    life::{EVERY, Life},
 };
 
 /// Texels along a cube face edge, the same as the carved world that follows.
@@ -33,10 +32,6 @@ struct Uniform {
     mix: f32,
     n: i32,
     size: i32,
-    now: f32,
-    molten: f32,
-    wet: f32,
-    steam: f32,
     spare: f32,
     /// Direction of the eye, and the cosine beyond which it sees nothing.
     eye: [f32; 4],
@@ -60,11 +55,11 @@ struct Drift {
 /// Facts about the instant on screen.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
-    pub now: f32,
-    pub carbon_ppm: f32,
     pub mean_c: f32,
     pub white: f32,
     pub land: f32,
+    /// Share of the continents joined in one piece.
+    pub gathered: f32,
     pub shells: Vec<Shell>,
 }
 
@@ -84,10 +79,10 @@ pub struct Film {
     /// Plates and their edges, ready to lay over a picture.
     pub strata: TextureView,
     /// Which moment sits in each half of the cell buffer. Even ones go first.
-    loaded: [Option<(usize, Moment, f32)>; 2],
+    loaded: [Option<(i64, Arc<Moment>, f32)>; 2],
     drifts: Vec<Drift>,
     /// The instant painted last, if that covered the whole globe.
-    whole: Option<f32>,
+    whole: Option<f64>,
 }
 
 /// Maps on their way back from the GPU.
@@ -197,21 +192,22 @@ impl Film {
     pub fn show(
         &mut self,
         gpu: &Gpu,
-        chronicle: &Chronicle,
-        now: f32,
+        life: &Life,
+        now: f64,
         eye: Option<(DVec3, f64)>,
     ) -> Option<Facts> {
-        let last = chronicle.len().checked_sub(1)?;
-        let place = (now / crate::chronicle::EVERY).clamp(0.0, last as f32);
-        let first = (place as usize).min(last.saturating_sub(1));
-        let blend = place - first as f32;
+        life.begun()?;
+        let last = (life.latest() / EVERY) as i64;
+        let place = (now / EVERY).clamp(0.0, last as f64);
+        let first = (place as i64).min((last - 1).max(0));
+        let blend = (place - first as f64) as f32;
         let mut changed = false;
         for index in [first, (first + 1).min(last)] {
-            let half = index % 2;
+            let half = (index % 2) as usize;
             if self.loaded[half].as_ref().is_some_and(|l| l.0 == index) {
                 continue;
             }
-            let moment = chronicle.moment(index)?;
+            let moment = life.moment(index)?;
             self.load(gpu, half, &moment);
             let land = moment.cells.iter().filter(|c| c.height > 32_768).count() as f32
                 / moment.cells.len() as f32;
@@ -219,7 +215,7 @@ impl Film {
             changed = true;
         }
         // With a single moment on record both halves show it.
-        let (a, b) = (first % 2, (first + 1).min(last) % 2);
+        let [a, b] = [first, (first + 1).min(last)].map(|k| (k % 2) as usize);
         if changed {
             self.follow(gpu);
         }
@@ -232,18 +228,17 @@ impl Film {
             1.0 - blend
         };
         if self.whole != Some(now) || changed {
-            self.paint(gpu, now, share, eye);
+            self.paint(gpu, share, eye);
             self.whole = eye.is_none().then_some(now);
         }
         let (_, ma, la) = self.loaded[a].as_ref()?;
         let (_, mb, lb) = self.loaded[b].as_ref()?;
         let mixed = |x: f32, y: f32| x + (y - x) * blend;
         Some(Facts {
-            now: mixed(ma.now, mb.now),
-            carbon_ppm: mixed(ma.carbon_ppm, mb.carbon_ppm),
             mean_c: mixed(ma.mean_c, mb.mean_c),
             white: mixed(ma.white, mb.white),
             land: mixed(*la, *lb),
+            gathered: mixed(ma.gathered, mb.gathered),
             shells: if blend < 0.5 { ma } else { mb }.shells.clone(),
         })
     }
@@ -304,7 +299,7 @@ impl Film {
 
     /// Match the terranes of both moments and find where each one was at either.
     fn follow(&mut self, gpu: &Gpu) {
-        let moments = [&self.loaded[0], &self.loaded[1]].map(|l| l.as_ref().map(|l| &l.1));
+        let moments = [&self.loaded[0], &self.loaded[1]].map(|l| l.as_ref().map(|l| &*l.1));
         let mut index: HashMap<u32, usize> = HashMap::new();
         let mut names = vec![0_u32; 2 * SLOTS];
         self.drifts.clear();
@@ -350,7 +345,7 @@ impl Film {
             .write_buffer(&self.names, 0, bytemuck::cast_slice(&names));
     }
 
-    fn paint(&self, gpu: &Gpu, now: f32, share: f32, eye: Option<(DVec3, f64)>) {
+    fn paint(&self, gpu: &Gpu, share: f32, eye: Option<(DVec3, f64)>) {
         let (Some(group), Some(loaded)) = (&self.group, self.loaded.iter().flatten().next()) else {
             return;
         };
@@ -379,10 +374,6 @@ impl Film {
             mix: share,
             n: loaded.1.n as i32,
             size: SIZE as i32,
-            now,
-            molten: molten(now),
-            wet: oceans(now),
-            steam: (1.0 - molten(now)) * (1.0 - oceans(now)),
             spare: 0.0,
             eye,
         };

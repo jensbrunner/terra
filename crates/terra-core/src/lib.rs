@@ -10,5 +10,6 @@ pub mod noise;
 pub mod planet;
 pub mod plates;
 pub mod record;
+pub mod tape;
 
 pub const PLANET_RADIUS_M: f64 = 6_371_000.0;

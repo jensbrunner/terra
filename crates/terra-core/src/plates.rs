@@ -4,14 +4,19 @@
 //! moving never blurs anything. The world grid is a view: the top plate over each cell. Whatever
 //! passes between plates goes through smooth fields on the world grid.
 
+use std::io;
+
+use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Mat3, Vec3};
 use rayon::prelude::*;
 
-use crate::{grid::Grid, noise};
+use crate::{grid::Grid, noise, tape::Tape};
 
 /// Felsic crust thicker than this floats and cannot be subducted, km.
 pub const BUOYANT: f32 = 13.0;
 const NOBODY: u16 = u16::MAX;
+/// Pieces of crust that may keep a landscape of their own. The smallest beyond that lose theirs.
+const TERRANES: usize = 150;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Crust {
@@ -71,11 +76,98 @@ pub enum Edge {
 }
 
 /// A place where the mantle rises (or sinks, if negative) and drags plates along.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Swell {
     at: Vec3,
     strength: f32,
     born: f32,
     life: f32,
+}
+
+impl From<u8> for Edge {
+    fn from(kind: u8) -> Self {
+        [
+            Self::None,
+            Self::Ridge,
+            Self::Trench,
+            Self::Collision,
+            Self::Slide,
+        ]
+        .get(usize::from(kind))
+        .copied()
+        .unwrap_or_default()
+    }
+}
+
+/// What a plate's own copy of the grid holds at one cell, for writing down.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Written {
+    cell: u32,
+    terrane: u32,
+    /// Felsic, born, fold, lava, under.
+    values: [f32; 5],
+}
+
+impl Plate {
+    fn empty(cells: usize) -> Self {
+        Self {
+            id: 0,
+            rotation: DQuat::IDENTITY,
+            omega: DVec3::ZERO,
+            born: 0.0,
+            crust: vec![Crust::default(); cells],
+            center: DVec3::Z,
+            reach: 0.0,
+            area: 0.0,
+            land: 0.0,
+            age: 0.0,
+            home: 0,
+        }
+    }
+
+    fn tape(&mut self, tape: &mut Tape) -> io::Result<()> {
+        tape.one(&mut self.id)?;
+        tape.one(&mut self.rotation)?;
+        tape.one(&mut self.omega)?;
+        tape.one(&mut self.center)?;
+        tape.one(&mut self.home)?;
+        for value in [
+            &mut self.born,
+            &mut self.reach,
+            &mut self.area,
+            &mut self.land,
+            &mut self.age,
+        ] {
+            tape.one(value)?;
+        }
+        let here = self.crust.iter().enumerate().filter(|(_, c)| c.here);
+        let mut written: Vec<Written> = here
+            .map(|(l, c)| Written {
+                cell: l as u32,
+                terrane: u32::from(c.terrane),
+                values: [c.felsic, c.born, c.fold, c.lava, c.under],
+            })
+            .collect();
+        tape.list(&mut written)?;
+        for w in written {
+            let Some(c) = self.crust.get_mut(w.cell as usize) else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"));
+            };
+            let [felsic, born, fold, lava, under] = w.values;
+            *c = Crust {
+                here: true,
+                felsic,
+                born,
+                fold,
+                lava,
+                under,
+                terrane: w.terrane as u16,
+            };
+        }
+        Ok(())
+    }
 }
 
 pub struct Plates {
@@ -104,6 +196,8 @@ pub struct Plates {
 }
 
 /// SplitMix64: small, fast, and the same everywhere.
+#[repr(transparent)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Random(u64);
 
 impl Random {
@@ -146,14 +240,49 @@ pub fn floats_at(felsic: f32, age: f32, lava: f32) -> f32 {
     floor + (land - floor) * s + lava
 }
 
+/// Thickness of light rock for a planet's first continents: ragged blocks around a few old cores,
+/// covering as much of the globe as Earth's do.
+fn continents(grid: &Grid, random: &mut Random, seed: u32) -> Vec<f32> {
+    let cores: Vec<(Vec3, f32)> = (0..7)
+        .map(|_| (random.direction(), 0.55 + 0.45 * random.unit()))
+        .collect();
+    let score: Vec<f32> = grid
+        .out
+        .par_iter()
+        .map(|d| {
+            let near = cores
+                .iter()
+                .map(|(at, size)| size - d.distance(*at))
+                .fold(f32::NEG_INFINITY, f32::max);
+            near + 0.9 * noise::fbm(d.as_dvec3() * 1.9, 6, seed ^ 0x21)
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..grid.len()).collect();
+    order.sort_by(|&a, &b| score[b].total_cmp(&score[a]));
+    let mut left = 0.38 * 4.0 * std::f32::consts::PI;
+    let mut shore = 0.0;
+    for i in order {
+        left -= grid.area[i];
+        shore = score[i];
+        if left < 0.0 {
+            break;
+        }
+    }
+    score
+        .iter()
+        .map(|s| 38.0 * smoothstep(shore - 0.07, shore + 0.07, *s))
+        .collect()
+}
+
 fn matrix(q: DQuat) -> Mat3 {
     Mat3::from_quat(q.as_quat())
 }
 
 impl Plates {
-    pub fn new(grid: &Grid, seed: i32) -> Self {
+    /// Continents and sea floor of mixed ages, already broken into plates, at the time `now`.
+    pub fn new(grid: &Grid, seed: i32, now: f32) -> Self {
         let mut random = Random::new(seed);
-        let count = 16;
+        let count = 14;
         let mut seeds: Vec<(Vec3, f32)> = Vec::new();
         while seeds.len() < count {
             let d = random.direction();
@@ -174,18 +303,21 @@ impl Plates {
                     .unwrap_or(0)
             })
             .collect();
+        let felsic = continents(grid, &mut random, wild);
         let plates = (0..count)
             .map(|p| Plate {
                 id: p as u32,
                 rotation: DQuat::IDENTITY,
                 omega: DVec3::ZERO,
-                born: -60.0 * random.unit(),
+                born: now - 120.0 * random.unit(),
                 crust: member
                     .iter()
                     .zip(&grid.out)
-                    .map(|(&m, d)| Crust {
+                    .zip(&felsic)
+                    .map(|((&m, d), &felsic)| Crust {
                         here: m == p,
-                        born: -30.0 - 25.0 * noise::fbm(d.as_dvec3() * 3.0, 4, wild ^ 5),
+                        felsic,
+                        born: now - 60.0 - 70.0 * noise::fbm(d.as_dvec3() * 3.0, 4, wild ^ 5),
                         terrane: p as u16,
                         ..Default::default()
                     })
@@ -225,15 +357,86 @@ impl Plates {
             flow: vec![Vec3::ZERO; cells],
             next_id: count as u32,
             next_name: count as u32,
-            now: 0.0,
+            now,
             random,
             total_felsic: 0.0,
             fire: 1.0,
         };
-        state.measure(grid, 0.0);
+        state.measure(grid, now);
         state.project(grid);
         state.compose(grid);
         state
+    }
+
+    /// Write all of it down, or read it back.
+    pub fn tape(&mut self, tape: &mut Tape) -> io::Result<()> {
+        let cells = self.owner.len();
+        let count = tape.count(self.plates.len())?;
+        for p in 0..count {
+            if tape.reading() {
+                self.plates.push(Plate::empty(cells));
+            }
+            self.plates[p].tape(tape)?;
+        }
+        let count = tape.count(self.terranes.len())?;
+        let none = Terrane {
+            name: 0,
+            parent: 0,
+            plate: 0,
+            offset: DQuat::IDENTITY,
+        };
+        self.terranes.resize(count, none);
+        for t in &mut self.terranes {
+            for value in [&mut t.name, &mut t.parent, &mut t.plate] {
+                tape.one(value)?;
+            }
+            tape.one(&mut t.offset)?;
+        }
+        tape.list(&mut self.owner)?;
+        tape.list(&mut self.local)?;
+        tape.list(&mut self.terrane)?;
+        for field in [
+            &mut self.vigour,
+            &mut self.felsic,
+            &mut self.born,
+            &mut self.fold,
+            &mut self.lava,
+        ] {
+            tape.list(field)?;
+        }
+        let mut edges: Vec<u8> = self.edge.iter().map(|e| *e as u8).collect();
+        tape.list(&mut edges)?;
+        self.edge = edges.into_iter().map(Edge::from).collect();
+        tape.list(&mut self.swells)?;
+        tape.list(&mut self.plumes)?;
+        tape.list(&mut self.flow)?;
+        tape.one(&mut self.next_id)?;
+        tape.one(&mut self.next_name)?;
+        tape.one(&mut self.random)?;
+        for value in [&mut self.now, &mut self.total_felsic, &mut self.fire] {
+            tape.one(value)?;
+        }
+        let whole = self.owner.len() == cells
+            && self
+                .owner
+                .iter()
+                .all(|&o| usize::from(o) < self.plates.len())
+            && self.local.iter().all(|&l| (l as usize) < cells)
+            && self
+                .terrane
+                .iter()
+                .chain(self.plates.iter().map(|p| &p.home))
+                .chain(
+                    self.plates
+                        .iter()
+                        .flat_map(|p| p.crust.iter().map(|c| &c.terrane)),
+                )
+                .all(|&t| usize::from(t) < self.terranes.len());
+        if whole {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"))
+        }
     }
 
     fn slot(&self, id: u32) -> Option<usize> {
@@ -321,8 +524,6 @@ impl Plates {
         self.edge.fill(Edge::None);
         self.vigour.fill(0.0);
         let length = f64::from(grid.step());
-        // The young, hot planet turns over faster.
-        let heat = 1.0 + 0.6 * (-f64::from(now) / 1500.0).exp();
         let mut ridges = 0.0_f32;
         let mut trenches = 0.0_f32;
         for i in 0..grid.len() {
@@ -341,7 +542,7 @@ impl Plates {
                 let speed = (closing.abs() / 0.008).min(1.0) as f32;
                 let solid = |i: usize| self.felsic[i] >= BUOYANT;
                 let kind = if closing < -0.0007 {
-                    let push = r.cross(across) * (0.0010 * length * heat);
+                    let push = r.cross(across) * (0.0010 * length);
                     torque[p] -= push;
                     torque[q] += push;
                     ridges += speed;
@@ -359,8 +560,7 @@ impl Plates {
                         (j, q, p, -1.0)
                     };
                     let age = f64::from((now - self.born[low]).clamp(0.0, 110.0));
-                    let pull =
-                        r.cross(across) * (sign * 0.0062 * (age / 80.0).sqrt() * length * heat);
+                    let pull = r.cross(across) * (sign * 0.0062 * (age / 80.0).sqrt() * length);
                     torque[down] += pull;
                     // The slab also draws the upper plate toward the trench.
                     torque[up] -= pull * 0.20;
@@ -389,7 +589,7 @@ impl Plates {
             let ease = glam::DMat3::from_diagonal(DVec3::splat(0.02));
             let goal = (drag[p] + ease).inverse() * torque[p];
             plate.omega += (goal - plate.omega) * follow;
-            let fastest = 0.014 * heat;
+            let fastest = 0.014;
             plate.omega *= (fastest / plate.omega.length().max(1e-9)).min(1.0);
         }
     }
@@ -1046,6 +1246,33 @@ impl Plates {
         self.settle(grid);
     }
 
+    /// Give the smallest terranes beyond [`TERRANES`] to the plate they ride on. Without this a
+    /// planet that lives for ever ends up in crumbs. Returns who inherits each one.
+    fn absorb(&self, used: &mut [bool]) -> Vec<u16> {
+        let mut heirs: Vec<u16> = (0..used.len() as u16).collect();
+        let mut sizes = vec![0_u32; used.len()];
+        for plate in &self.plates {
+            for c in plate.crust.iter().filter(|c| c.here) {
+                sizes[usize::from(c.terrane)] += 1;
+            }
+        }
+        let home = |t: usize| {
+            let plate = self.terranes[t].plate;
+            self.plates.iter().find(|p| p.id == plate).map(|p| p.home)
+        };
+        let mut small: Vec<usize> = (0..used.len()).filter(|&t| used[t]).collect();
+        let excess = small.len().saturating_sub(TERRANES);
+        small.sort_by_key(|&t| (sizes[t], t));
+        let small = small
+            .into_iter()
+            .filter_map(|t| home(t).filter(|&h| usize::from(h) != t).map(|h| (t, h)));
+        for (t, heir) in small.take(excess) {
+            heirs[t] = heir;
+            used[t] = false;
+        }
+        heirs
+    }
+
     /// Bring the world view and the list of terranes up to date after a change of plates.
     fn settle(&mut self, grid: &Grid) {
         let mut used = vec![false; self.terranes.len()];
@@ -1055,6 +1282,7 @@ impl Plates {
                 used[c.terrane as usize] = true;
             }
         }
+        let heirs = self.absorb(&mut used);
         let mut names = vec![0_u16; used.len()];
         let mut kept = Vec::new();
         for (i, t) in self.terranes.iter().enumerate() {
@@ -1062,6 +1290,9 @@ impl Plates {
                 names[i] = kept.len() as u16;
                 kept.push(*t);
             }
+        }
+        for (i, &heir) in heirs.iter().enumerate() {
+            names[i] = names[usize::from(heir)];
         }
         self.terranes = kept;
         for plate in &mut self.plates {

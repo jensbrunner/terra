@@ -1,7 +1,7 @@
 //! What the listener stands among: turns the world around the camera into a `sound::Scene`.
 
 use glam::{DVec3, Vec4};
-use terra_core::{PLANET_RADIUS_M, planet::molten};
+use terra_core::PLANET_RADIUS_M;
 
 use crate::{
     bake::Bake,
@@ -28,8 +28,6 @@ pub struct Around<'a> {
     pub clearance: f64,
     /// Towards the sun.
     pub sun: DVec3,
-    /// Million years since the planet formed.
-    pub now: f32,
     /// The carved world, when there is one to stand on.
     pub land: Option<&'a Bake>,
     pub volume: f32,
@@ -87,7 +85,6 @@ impl Ear {
         let mut scene = Scene {
             volume: a.volume,
             steps: self.steps,
-            rumble: molten(a.now) * 0.8,
             ..Default::default()
         };
         let Some(bake) = a.land else {
@@ -148,10 +145,10 @@ impl Ear {
         let day = ((sun + 5.0) / 8.0).clamp(0.0, 1.0);
         let green = (trees + 0.35 * grass).min(1.0) * low;
         // Insects sing since some 400 million years before today, birds since about 150.
-        if a.now > 4_160.0 && temperature > 11.0 {
+        if temperature > 11.0 {
             scene.crickets = green.max(grass * low) * (1.0 - day);
         }
-        if a.now > 4_415.0 && temperature > -4.0 {
+        if temperature > -4.0 {
             scene.birds = green * day;
         }
 

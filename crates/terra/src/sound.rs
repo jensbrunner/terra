@@ -25,8 +25,6 @@ pub struct Scene {
     pub river_side: f32,
     pub birds: f32,
     pub crickets: f32,
-    /// Lava and boiling seas.
-    pub rumble: f32,
     /// Steps taken since the start; every new one is heard.
     pub steps: u32,
     pub ground: Tread,
@@ -151,8 +149,6 @@ pub struct Synth {
     drops: [Drop; 5],
     birds: [Bird; 4],
     cricket: [f32; 2],
-    rumble: [Filter; 2],
-    heave: Drift,
     step: f32,
     foot: bool,
     tread: [Filter; 2],
@@ -187,8 +183,6 @@ impl Synth {
             drops: Default::default(),
             birds,
             cricket: [0.0; 2],
-            rumble: Default::default(),
-            heave: Drift::default(),
             step: 9.0,
             foot: false,
             tread: Default::default(),
@@ -212,7 +206,6 @@ impl Synth {
             (&mut now.river_side, goal.river_side),
             (&mut now.birds, goal.birds),
             (&mut now.crickets, goal.crickets),
-            (&mut now.rumble, goal.rumble),
         ] {
             *value += (goal - *value) * ease;
         }
@@ -367,14 +360,6 @@ impl Synth {
                 let tone = (phase * TAU).sin() * on * now.crickets * 0.048;
                 out[k] += tone;
                 out[1 - k] += tone * 0.45;
-            }
-        }
-
-        if now.rumble > 0.001 {
-            let heave = self.heave.next(0.6, rate, random);
-            for k in 0..2 {
-                let deep = self.rumble[k].run(white[k], 55.0 + 60.0 * heave, 1.1, rate)[0];
-                out[k] += deep * now.rumble * (0.5 + heave) * 1.5;
             }
         }
 
@@ -548,14 +533,6 @@ pub fn samples() -> Vec<(&'static str, Scene)> {
         ),
         ("summit", Scene { wind: 0.95, ..base }),
         (
-            "lava",
-            Scene {
-                rumble: 1.0,
-                wind: 0.0,
-                ..base
-            },
-        ),
-        (
             "all",
             Scene {
                 volume: 1.0,
@@ -565,7 +542,6 @@ pub fn samples() -> Vec<(&'static str, Scene)> {
                 river: 1.0,
                 birds: 1.0,
                 crickets: 1.0,
-                rumble: 1.0,
                 ..base
             },
         ),

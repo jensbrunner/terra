@@ -9,12 +9,12 @@ use wgpu::*;
 use crate::{
     bake::{Bake, GUTTER},
     camera::Camera,
-    chronicle::Chronicle,
     ear::{Around, Ear},
     gpu::Gpu,
     image,
+    life::Life,
     pilot::{EYE_M, Ground, Input, Pilot, Solid},
-    render::{Era, Prepared, Renderer, View, read_buffer},
+    render::{Prepared, Renderer, Show, View, read_buffer},
     sound::Scene,
     ui::{self, Overlay, State},
     world::{self, WorldId},
@@ -288,13 +288,14 @@ fn sun_for(direction: DVec3, heading: f64, sun: [f64; 2]) -> DVec3 {
 }
 
 /// Make the ground of one instant, or read it back if it was carved before.
-pub fn land(gpu: &Gpu, renderer: &mut Renderer, chronicle: &Chronicle, id: WorldId, again: bool) {
+pub fn land(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, again: bool) {
     let known = if again { None } else { world::known(id) };
     let bake = known.unwrap_or_else(|| {
-        println!("simulating up to year {} million", id.age_myr);
-        let now = id.age_myr as f32;
-        chronicle.wait(now + 4.0);
-        renderer.film.show(gpu, chronicle, now, None);
+        println!("living up to year {} million", id.age_myr);
+        let life = Life::open(id.seed, false);
+        let now = f64::from(id.age_myr);
+        life.wait(now);
+        renderer.film.show(gpu, &life, now, None);
         let land = renderer.film.expose(gpu);
         world::carve(gpu, id, land).expect("carve the world")
     });
@@ -303,7 +304,7 @@ pub fn land(gpu: &Gpu, renderer: &mut Renderer, chronicle: &Chronicle, id: World
 
 /// Which instants of a life to photograph, and from where.
 pub struct Reel {
-    pub ages: Vec<f32>,
+    pub ages: Vec<f64>,
     /// Longitude and latitude below the camera.
     pub from: [f64; 2],
     pub plates: bool,
@@ -313,7 +314,7 @@ pub struct Reel {
 pub fn film(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    chronicle: &Chronicle,
+    life: &Life,
     out: &Path,
     size: [u32; 2],
     reel: &Reel,
@@ -322,25 +323,26 @@ pub fn film(
     let [lon, lat] = reel.from.map(f64::to_radians);
     let direction = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
     for &now in &reel.ages {
-        chronicle.wait(now + 4.0);
+        life.wait(now);
         let started = Instant::now();
-        let mut era = Era::passing(now);
-        era.plates = f32::from(u8::from(reel.plates));
+        let mut show = Show::FILM;
+        show.plates = f32::from(u8::from(reel.plates));
         let altitude = 10.5e6;
         let view = View {
             camera: Camera::looking(direction, altitude, 0.0, -90.0),
             sun: sun_for(direction, 0.0, [34.0, -70.0]),
             time: 100.0,
+            wind: 100.0,
             delta: 1.0 / 60.0,
             clearance: altitude,
             snap: true,
             cut: false,
             scale: 1.0,
-            era,
+            show,
         };
         let facts = renderer
             .film
-            .show(gpu, chronicle, now, Some((direction, altitude)));
+            .show(gpu, life, now, Some((direction, altitude)));
         let loaded = started.elapsed();
         // Time the painting alone, both moments being in place.
         gpu.device
@@ -350,8 +352,8 @@ pub fn film(
         for k in 0..10 {
             renderer.film.show(
                 gpu,
-                chronicle,
-                now + 0.001 * k as f32,
+                life,
+                now + 0.001 * f64::from(k),
                 Some((direction, altitude)),
             );
         }
@@ -374,13 +376,13 @@ pub fn film(
         report(
             renderer,
             &format!(
-                "{now:5.0} Myr · load {:.1} ms, paint {:.2} ms · {:.0} °C, land {:.0} %, ice {:.0} %, CO₂ {:.0}",
+                "{now:5.0} Myr · load {:.1} ms, paint {:.2} ms · {:.0} °C, land {:.0} %, ice {:.0} %, largest continent {:.0} %",
                 loaded.as_secs_f64() * 1e3,
                 painted.as_secs_f64() * 1e3,
                 facts.mean_c,
                 facts.land * 100.0,
                 facts.white * 100.0,
-                facts.carbon_ppm,
+                facts.gathered * 100.0,
             ),
         );
     }
@@ -394,7 +396,6 @@ pub fn run(
     size: [u32; 2],
     shots: &[Shot],
     scale: f32,
-    now: f32,
     clear: bool,
 ) {
     for shot in shots {
@@ -415,14 +416,15 @@ pub fn run(
             camera: Camera::looking(direction, ground + shot.clearance, heading, shot.pitch),
             sun: sun_for(direction, heading, shot.sun),
             time: shot.time,
+            wind: shot.time,
             delta: 1.0 / 60.0,
             clearance: shot.clearance,
             snap: true,
             cut: true,
             scale,
-            era: Era {
+            show: Show {
                 cloud: if clear { 0.0 } else { 1.0 },
-                ..Era::at(now)
+                ..Show::LAND
             },
         };
         let started = Instant::now();
@@ -438,7 +440,7 @@ pub fn run(
         );
         renderer.read_timings(gpu);
         if shot.clearance < 3000.0 {
-            println!("{:18} {}", "", hear(gpu, renderer, &view, now));
+            println!("{:18} {}", "", hear(gpu, renderer, &view));
         }
         report(
             renderer,
@@ -452,7 +454,7 @@ pub fn run(
 }
 
 /// What one would hear at a view, in words.
-fn hear(gpu: &Gpu, renderer: &Renderer, view: &View, now: f32) -> String {
+fn hear(gpu: &Gpu, renderer: &Renderer, view: &View) -> String {
     let mut ear = Ear::default();
     let eye = view.camera.position;
     let mut scene = Scene::default();
@@ -469,7 +471,6 @@ fn hear(gpu: &Gpu, renderer: &Renderer, view: &View, now: f32) -> String {
             camera: &view.camera,
             clearance: view.clearance,
             sun: view.sun,
-            now,
             land: Some(&renderer.planet.bake),
             volume: 1.0,
         };
@@ -577,14 +578,7 @@ fn report(renderer: &Renderer, label: &str) {
 }
 
 /// Fly from orbit to the ground and along it at a fixed 60 Hz step, streaming as the app does.
-pub fn flight(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-    out: &Path,
-    size: [u32; 2],
-    scale: f32,
-    now: f32,
-) {
+pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], scale: f32) {
     const FRAMES: u32 = 1200;
     let studio = Studio::new(gpu, renderer.output, size);
     let site = find(&renderer.planet.bake, Site::Coast);
@@ -608,12 +602,13 @@ pub fn flight(
             camera: Camera::looking(direction, ground + clearance, 20.0, pitch),
             sun,
             time: f64::from(frame) / 60.0,
+            wind: f64::from(frame) / 60.0,
             delta: 1.0 / 60.0,
             clearance,
             snap: frame == 0,
             cut: frame == 0,
             scale,
-            era: Era::at(now),
+            show: Show::LAND,
         };
         let started = Instant::now();
         let missing = renderer.stream(gpu, &view.camera, clearance, 10);
@@ -649,7 +644,7 @@ pub fn flight(
 
 /// Walk through a wood as the window would, heading for another trunk or boulder every few seconds,
 /// and report how close the walker came.
-pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], now: f32) {
+pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
     const HZ: f64 = 60.0;
     let site = foothold(
         gpu,
@@ -722,12 +717,13 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], now:
             camera: pilot.camera(),
             sun,
             time: f64::from(frame) / HZ,
+            wind: f64::from(frame) / HZ,
             delta: 1.0 / HZ as f32,
             clearance: pilot.clearance(ground),
             snap: frame == 0,
             cut: frame == 0,
             scale: 1.0,
-            era: Era::at(now),
+            show: Show::LAND,
         };
         renderer.stream(gpu, &view.camera, view.clearance, 10);
         renderer.render(gpu, &studio.view, size, &view);
@@ -747,14 +743,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], now:
 }
 
 /// The interface with its panel open, over the opening site.
-pub fn panel(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-    chronicle: &Chronicle,
-    id: WorldId,
-    size: [u32; 2],
-    out: &Path,
-) {
+pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: WorldId, size: [u32; 2], out: &Path) {
     let site = opening(&renderer.planet.bake);
     let clearance = 900.0;
     let ground = renderer.probe(gpu, &[site])[0].max(0.0);
@@ -762,12 +751,13 @@ pub fn panel(
         camera: Camera::looking(site, ground + clearance, 40.0, -8.0),
         sun: sun_for(site, 40.0, [30.0, 80.0]),
         time: 100.0,
+        wind: 100.0,
         delta: 1.0 / 60.0,
         clearance,
         snap: true,
         cut: false,
         scale: 1.0,
-        era: Era::at(id.age_myr as f32),
+        show: Show::LAND,
     };
     renderer.settle(gpu, &view.camera, clearance);
     let studio = Studio::new(gpu, renderer.output, size);
@@ -781,9 +771,8 @@ pub fn panel(
         clearance,
         ..State::new(id.seed)
     };
-    state.time.now = id.age_myr as f32;
-    state.time.recorded = chronicle.recorded();
-    state.time.curve = chronicle.glances(0);
+    state.elapsed = f64::from(id.age_myr);
+    state.pace.set(0.0);
     // A panel knows its size only after its first layout, so draw a few times.
     let input = |time: f64| egui::RawInput {
         time: Some(time),

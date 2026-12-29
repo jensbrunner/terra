@@ -2166,6 +2166,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "flate2",
  "glam",
  "half",
  "naga",
@@ -2182,7 +2183,6 @@ name = "terra-core"
 version = "0.2.0"
 dependencies = [
  "bytemuck",
- "flate2",
  "glam",
  "png",
  "rayon",

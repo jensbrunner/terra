@@ -3,16 +3,17 @@
 mod app;
 mod bake;
 mod camera;
-mod chronicle;
 mod clouds;
 mod ear;
 mod film;
 mod flora;
 mod gpu;
 mod image;
+mod life;
 mod massif;
 mod materials;
 mod ocean;
+mod pace;
 mod pilot;
 mod planet;
 mod plants;
@@ -34,12 +35,12 @@ terra flight          orbit to ground, with frame times, to build/look/flight
 terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
 terra sound           what the planet sounds like in seven places, to build/look/sound
 terra panel           the interface, to build/look/panel.png
-terra film            a planet's life from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
+terra film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
 terra map | massif    debug pictures
 terra sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
---seed N  --age MYR   which planet, when --size WxH  --scale S   picture size and shading scale
---out PATH            where to write     --frames N  --change SEED   smoke tests of the window";
+--seed N  --age MYR   which planet, and how long after it was first seen --size WxH  --scale S   picture size and shading scale
+--out PATH            where to write     --frames N  --change SEED  --pace 0..1  --toggle FRAME  --height M  --keep   smoke tests of the window";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,6 +83,10 @@ fn main() {
     let mut id = world::WorldId::default();
     if let Some(seed) = value("--seed") {
         id.seed = seed.parse().expect("--seed expects an integer");
+    } else if args.is_empty()
+        && let Some(seed) = life::last_watched()
+    {
+        id.seed = seed;
     }
     if let Some(age) = value("--age") {
         id.age_myr = age.parse().expect("--age expects millions of years");
@@ -97,9 +102,12 @@ fn main() {
     ) {
         app::run(app::Options {
             world: id,
-            aged: value("--age").is_some(),
             frames: value("--frames").map(|n| n.parse().expect("--frames expects a count")),
             change: value("--change").map(|s| s.parse().expect("--change expects a seed")),
+            hand: value("--pace").map(|p| p.parse().expect("--pace expects 0 to 1")),
+            toggle: value("--toggle").map(|n| n.parse().expect("--toggle expects a frame")),
+            keep: args.iter().any(|a| a == "--keep"),
+            height: value("--height").map(|m| m.parse().expect("--height expects metres")),
             scale,
         });
         return;
@@ -124,16 +132,15 @@ fn main() {
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
     if command == "film" {
-        let ages: Vec<f32> = value("--ages")
+        let ages: Vec<f64> = value("--ages")
             .map_or(
-                "20,70,130,200,500,1200,2200,3200,4100,4300,4567,4900",
+                "0,50,100,200,300,400,600,800,1000,1200,1500,1800",
                 String::as_str,
             )
             .split(',')
             .map(|n| n.parse().expect("--ages expects millions of years"))
             .collect();
-        let last = ages.iter().copied().fold(0.0, f32::max);
-        let chronicle = chronicle::Chronicle::open(id.seed, last + 4.0);
+        let life = life::Life::open(id.seed, false);
         let plates = args.iter().any(|a| a == "--plates");
         let out = PathBuf::from(value("--out").map_or("build/look/film", String::as_str));
         let from: Vec<f64> = value("--from")
@@ -146,14 +153,12 @@ fn main() {
             from: [from[0], from[1]],
             plates,
         };
-        shots::film(&gpu, &mut renderer, &chronicle, &out, size, &reel);
+        shots::film(&gpu, &mut renderer, &life, &out, size, &reel);
         return;
     }
-    let chronicle = chronicle::Chronicle::open(id.seed, id.age_myr as f32 + 4.0);
     shots::land(
         &gpu,
         &mut renderer,
-        &chronicle,
         id,
         args.iter().any(|a| a == "--rebake"),
     );
@@ -175,14 +180,13 @@ fn main() {
         .expect("write map");
         return;
     }
-    let now = id.age_myr as f32;
     if command == "panel" {
         let path = std::path::Path::new("build/look/panel.png");
-        shots::panel(&gpu, &mut renderer, &chronicle, id, size, path);
+        shots::panel(&gpu, &mut renderer, id, size, path);
     } else if command == "walk" {
-        shots::walk(&gpu, &mut renderer, &out, size, now);
+        shots::walk(&gpu, &mut renderer, &out, size);
     } else if command == "flight" {
-        shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0), now);
+        shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0));
     } else {
         let wanted = match value("--at") {
             Some(text) => vec![shots::Shot::free(text)],
@@ -195,7 +199,6 @@ fn main() {
             size,
             &wanted,
             scale.unwrap_or(1.0),
-            now,
             args.iter().any(|a| a == "--clear"),
         );
     }

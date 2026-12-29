@@ -5,10 +5,7 @@ use std::sync::mpsc;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3};
 use half::f16;
-use terra_core::{
-    PLANET_RADIUS_M, cube,
-    planet::{molten, oceans},
-};
+use terra_core::{PLANET_RADIUS_M, cube};
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
@@ -65,7 +62,7 @@ struct FrameData {
     wind: Vec3,
     clearance: f32,
     drift: [f32; 4],
-    era: [f32; 4],
+    show: [f32; 4],
 }
 
 /// Height ranges of one generated batch.
@@ -76,6 +73,8 @@ pub struct View {
     pub sun: DVec3,
     pub time: f64,
     pub delta: f32,
+    /// Seconds the wind has blown, which moves the clouds.
+    pub wind: f64,
     /// Height of the eye above the solid ground, metres.
     pub clearance: f64,
     /// Skip exposure adaptation.
@@ -84,43 +83,37 @@ pub struct View {
     pub cut: bool,
     /// Rendered pixels per output pixel along each axis.
     pub scale: f32,
-    pub era: Era,
+    pub show: Show,
 }
 
-/// What the age of the planet does to the picture.
+/// Which picture of the planet is drawn, and what lies over it.
 #[derive(Clone, Copy, Debug)]
-pub struct Era {
-    /// Million years since the planet formed.
-    pub now: f32,
+pub struct Show {
     /// Show the film instead of the ground one can land on.
     pub film: bool,
     /// Amount of cloud; 1 is an ordinary day.
     pub cloud: f32,
     /// How clearly plates and their edges show, 0..1.
     pub plates: f32,
+    /// How far the whole sky has turned about the poles, radians.
+    pub swirl: f32,
 }
 
-impl Era {
-    /// A still world at an age.
-    pub fn at(now: f32) -> Self {
-        Self {
-            now,
-            film: false,
-            cloud: 1.0,
-            plates: 0.0,
-        }
-    }
-
+impl Show {
+    /// The world one can land on.
+    pub const LAND: Self = Self {
+        film: false,
+        cloud: 1.0,
+        plates: 0.0,
+        swirl: 0.0,
+    };
     /// Time rushing by. Weather is a blur then, so the sky mostly clears.
-    pub fn passing(now: f32) -> Self {
-        let steam = (1.0 - molten(now)) * (1.0 - oceans(now));
-        Self {
-            now,
-            film: true,
-            cloud: 0.30 * oceans(now) + 2.6 * steam,
-            plates: 0.0,
-        }
-    }
+    pub const FILM: Self = Self {
+        film: true,
+        cloud: 0.30,
+        plates: 0.0,
+        swirl: 0.0,
+    };
 }
 
 /// Everything the renderer needs of one baked world. Made on any thread.
@@ -972,8 +965,8 @@ impl Renderer {
         let shift = (camera.position - old_position).as_vec3();
         let up = camera.position.normalize();
         let (shadow_clip, extents, shadowed) = Self::fit_cascades(view);
-        let era = view.era;
-        let shadowed = shadowed && view.sun.dot(up) > -0.1 && !era.film;
+        let show = view.show;
+        let shadowed = shadowed && view.sun.dot(up) > -0.1 && !show.film;
         let data = FrameData {
             clip_from_view: Mat4::from_translation(offset) * clip,
             view_from_clip: clip.inverse(),
@@ -1002,20 +995,15 @@ impl Renderer {
             exposure: 1.0,
             focal: size[1] as f32 * 0.5 / (camera.fov_y * 0.5).tan(),
             delta: view.delta,
-            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(era.film) << 2,
+            flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.film) << 2,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
-            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.time)
+            drift: (camera.position + DVec3::new(7.0, -5.0, 1.0) * view.wind)
                 .rem_euclid(DVec3::splat(clouds::PERIOD_M))
                 .as_vec3()
                 .extend(0.0)
                 .to_array(),
-            era: [
-                era.cloud,
-                era.now,
-                if era.film { molten(era.now) } else { 0.0 },
-                era.plates,
-            ],
+            show: [show.cloud, show.plates, show.swirl.sin(), show.swirl.cos()],
         };
         self.ocean.update(
             gpu,
@@ -1049,12 +1037,12 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("targets exist after resize");
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.timer.begin();
-        let scene = if era.film {
+        let scene = if show.film {
             &self.film_scene
         } else {
             &self.scene
         };
-        if !era.film {
+        if !show.film {
             self.flora.cull(
                 gpu,
                 &self.scene,
@@ -1100,7 +1088,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, scene, &[]);
-            if era.film {
+            if show.film {
                 pass.set_pipeline(&self.pipelines.globe);
                 pass.draw(0..3, 0..1);
             } else {
@@ -1172,7 +1160,7 @@ impl Renderer {
             &targets.post[new],
             target,
         );
-        if era.plates > 0.0 {
+        if show.plates > 0.0 {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("plates"),
                 color_attachments: &[attachment(

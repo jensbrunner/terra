@@ -15,7 +15,7 @@ struct Frame {
     exposure: f32, focal: f32, delta: f32, flags: u32,
     wind: vec3f, clearance: f32,
     drift: vec4f,
-    era: vec4f,                      // amount of cloud, million years, molten 0..1, plates shown 0..1
+    show: vec4f,                     // amount of cloud, plates shown 0..1, turn of the sky as sine and cosine
 };
 
 struct Tile {

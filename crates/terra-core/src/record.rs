@@ -1,9 +1,8 @@
-//! A planet's life as a film: one packed picture of the world every few million years.
+//! What the simulation shows of itself: one compact picture of the world every few million years.
 
 use std::io::{self, Read, Write};
 
 use bytemuck::{Pod, Zeroable};
-use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use glam::{Quat, Vec3};
 
 use crate::plates::Edge;
@@ -97,7 +96,7 @@ pub struct Shell {
 
 #[derive(Clone, Debug)]
 pub struct Moment {
-    /// Million years since the planet formed.
+    /// Million years since the planet was first seen.
     pub now: f32,
     pub n: usize,
     pub cells: Vec<Cell>,
@@ -110,77 +109,48 @@ pub struct Moment {
     pub carbon_ppm: f32,
     pub mean_c: f32,
     pub white: f32,
-}
-
-/// A moment, deflated.
-#[derive(Clone)]
-pub struct Packed {
-    pub now: f32,
-    /// Share of land and of ice, for the timeline.
-    pub land: f32,
-    pub white: f32,
-    pub mean_c: f32,
-    bytes: Vec<u8>,
+    /// Share of all continental crust that hangs together in one piece.
+    pub gathered: f32,
 }
 
 const PLANES: usize = size_of::<Cell>();
 
-impl Packed {
-    pub fn new(m: &Moment) -> Self {
-        let raw: &[u8] = bytemuck::cast_slice(&m.cells);
+impl Moment {
+    /// Write it down in an order that packs well: byte by byte, as differences along rows.
+    pub fn write(&self, out: &mut dyn Write) -> io::Result<()> {
+        let head = [self.n, self.turns.len(), self.shells.len()].map(|v| v as u32);
+        out.write_all(bytemuck::cast_slice(&head))?;
+        let globals = [
+            self.now,
+            self.carbon_ppm,
+            self.mean_c,
+            self.white,
+            self.gathered,
+        ];
+        out.write_all(bytemuck::cast_slice(&globals))?;
+        out.write_all(bytemuck::cast_slice(&self.turns))?;
+        out.write_all(bytemuck::cast_slice(&self.names))?;
+        out.write_all(bytemuck::cast_slice(&self.shells))?;
+        let raw: &[u8] = bytemuck::cast_slice(&self.cells);
         let mut planes = Vec::with_capacity(raw.len());
         for k in 0..PLANES {
-            // Differences along a row are mostly tiny.
             let mut last = 0_u8;
             for v in raw[k..].iter().step_by(PLANES) {
                 planes.push(v.wrapping_sub(last));
                 last = *v;
             }
         }
-        let mut out = DeflateEncoder::new(Vec::new(), Compression::fast());
-        let head = [m.n as u32, m.turns.len() as u32, m.shells.len() as u32];
-        let globals = [m.now, m.carbon_ppm, m.mean_c, m.white];
-        let parts: [&[u8]; 6] = [
-            bytemuck::cast_slice(&head),
-            bytemuck::cast_slice(&globals),
-            bytemuck::cast_slice(&m.turns),
-            bytemuck::cast_slice(&m.names),
-            bytemuck::cast_slice(&m.shells),
-            &planes,
-        ];
-        for part in parts {
-            out.write_all(part).expect("writing to memory cannot fail");
-        }
-        let land = m.cells.iter().filter(|c| c.height > 32_768).count();
-        Self {
-            now: m.now,
-            land: land as f32 / m.cells.len() as f32,
-            white: m.white,
-            mean_c: m.mean_c,
-            bytes: out.finish().expect("writing to memory cannot fail"),
-        }
+        out.write_all(&planes)
     }
 
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    pub fn unpack(&self) -> io::Result<Moment> {
-        let mut input = DeflateDecoder::new(&self.bytes[..]);
+    pub fn read(input: &mut dyn Read) -> io::Result<Self> {
         let mut head = [0_u32; 3];
         input.read_exact(bytemuck::cast_slice_mut(&mut head))?;
-        let mut globals = [0.0_f32; 4];
+        let mut globals = [0.0_f32; 5];
         input.read_exact(bytemuck::cast_slice_mut(&mut globals))?;
         let n = head[0] as usize;
-        if n > 1024 || head[1] > 256 || head[2] > 65_536 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "not a recorded moment",
-            ));
+        if n > 1024 || head[1] > 256 || head[2] > 256 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a moment"));
         }
         let mut turns = vec![Quat::IDENTITY; head[1] as usize];
         input.read_exact(bytemuck::cast_slice_mut(&mut turns))?;
@@ -193,15 +163,22 @@ impl Packed {
         input.read_exact(&mut planes)?;
         let mut cells = vec![Cell::default(); count];
         let raw: &mut [u8] = bytemuck::cast_slice_mut(&mut cells);
-        for (k, plane) in planes.chunks_exact(count).enumerate() {
+        for (k, plane) in planes.chunks_exact(count.max(1)).enumerate() {
             let mut last = 0_u8;
             for (to, v) in raw[k..].iter_mut().step_by(PLANES).zip(plane) {
                 last = last.wrapping_add(*v);
                 *to = last;
             }
         }
-        let [now, carbon_ppm, mean_c, white] = globals;
-        Ok(Moment {
+        // Whoever draws this looks these up without asking again.
+        let sound = cells
+            .iter()
+            .all(|c| usize::from(c.terrane) < turns.len() && usize::from(c.plate) < shells.len());
+        if !sound {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a moment"));
+        }
+        let [now, carbon_ppm, mean_c, white, gathered] = globals;
+        Ok(Self {
             now,
             n,
             cells,
@@ -211,42 +188,8 @@ impl Packed {
             carbon_ppm,
             mean_c,
             white,
+            gathered,
         })
-    }
-
-    pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        let head = [self.now, self.land, self.white, self.mean_c];
-        out.write_all(bytemuck::cast_slice(&head))?;
-        out.write_all(&(self.bytes.len() as u32).to_le_bytes())?;
-        out.write_all(&self.bytes)
-    }
-
-    /// The next moment of a film, or `None` at its end.
-    pub fn read(input: &mut impl Read) -> io::Result<Option<Self>> {
-        let mut head = [0.0_f32; 4];
-        match input.read_exact(bytemuck::cast_slice_mut(&mut head)) {
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-            other => other?,
-        }
-        let mut length = [0; 4];
-        input.read_exact(&mut length)?;
-        let length = u32::from_le_bytes(length) as usize;
-        if length > 64 << 20 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "not a recorded moment",
-            ));
-        }
-        let mut bytes = vec![0; length];
-        input.read_exact(&mut bytes)?;
-        let [now, land, white, mean_c] = head;
-        Ok(Some(Self {
-            now,
-            land,
-            white,
-            mean_c,
-            bytes,
-        }))
     }
 }
 
@@ -256,20 +199,22 @@ mod tests {
     use crate::planet::Planet;
 
     #[test]
-    fn a_moment_survives_packing_and_a_file() {
-        let mut planet = Planet::new(5, 16);
+    fn a_moment_survives_being_written_down() {
+        let mut planet = Planet::young(5, 16);
         for _ in 0..40 {
             planet.step();
         }
         let moment = planet.moment();
         let mut file = Vec::new();
-        Packed::new(&moment).write(&mut file).unwrap();
+        moment.write(&mut file).unwrap();
         let mut input = &file[..];
-        let back = Packed::read(&mut input).unwrap().unwrap().unpack().unwrap();
+        let back = Moment::read(&mut input).unwrap();
         assert!(back.cells == moment.cells);
         assert_eq!(back.turns, moment.turns);
         assert_eq!(back.names, moment.names);
         assert_eq!(back.shells, moment.shells);
-        assert!(Packed::read(&mut input).unwrap().is_none());
+        assert_eq!(back.gathered, moment.gathered);
+        assert!(input.is_empty());
+        assert!(Moment::read(&mut &file[..file.len() - 1]).is_err());
     }
 }

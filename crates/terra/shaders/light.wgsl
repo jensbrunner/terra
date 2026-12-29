@@ -103,11 +103,6 @@ fn solid_light(pixel: vec2<i32>, at: vec3f, ray: vec3f, sunk: f32, dither: f32) 
         + 0.22 * pow(max(dot(ray, frame.sun), 0.0), 3.0) * (0.4 + 0.6 * max(-facing_sun, 0.0));
     var color = albedo / PI * (sun * select(max(0.0, facing_sun), soft, leafy)
         + (around * facing + bounce) * surface.a);
-    if (packed.w > 2.5) {
-        // Lava: dull red where it skins over, yellow where it wells up.
-        let heat = packed.w - 3.0;
-        color += vec3f(5.5, 1.05 * heat, 0.16 * heat * heat) * heat * heat * heat;
-    }
     if (gloss > 0.0) {
         let m = normalize(mix(n, l.up, 0.7));
         let c = max(dot(m, -ray), 0.02);
@@ -183,11 +178,6 @@ fn water(at: vec3f, ray: vec3f, n: vec3f, below: vec3f, path: f32, look: Look, l
 }
 
 const SALT: Look = Look(vec3f(0.36, 0.075, 0.048), vec3f(0.0022, 0.0105, 0.0150));
-// Before oxygen the sea was full of dissolved iron, and green.
-fn salt() -> Look {
-    let old = 1.0 - smoothstep(2150.0, 2600.0, frame.era.y);
-    return Look(mix(SALT.absorb, vec3f(0.40, 0.060, 0.085), old), mix(SALT.glow, vec3f(0.0020, 0.0125, 0.0100), old));
-}
 const FRESH: Look = Look(vec3f(0.62, 0.34, 0.50), vec3f(0.0125, 0.0165, 0.0085));
 
 fn river(at: vec3f, ray: vec3f, bed: vec3f, depth_: f32, l: Light, dither: f32) -> vec3f {
@@ -252,7 +242,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
             below = solid_light(place_, at, ray, sunk, dither);
         }
         path *= mix(1.0, 0.75, smoothstep(0.0, 0.3, 1.0 - abs(mu)));
-        color = water(on, ray, n, below, path, salt(), w.lost, w.height, l, dither);
+        color = water(on, ray, n, below, path, SALT, w.lost, w.height, l, dither);
         if (near) {
             // Foam opens into lace as it ages; at the very edge a thin line of it is left.
             let q = on_sea(on) + sea.here.xy;
@@ -276,12 +266,6 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     var a = air(ray, 0.0, distance * 0.001, 24, dither);
     // Thin the haze over the ground from space, as graded photographs do.
     if (distance < 9e8) { a.light *= mix(1.0, 0.38, smoothstep(10.0, 250.0, altitude)); }
-    // Methane gave the young sky an orange haze.
-    let haze = 1.0 - smoothstep(1900.0, 2450.0, frame.era.y);
-    if (haze > 0.0) {
-        a.light *= mix(vec3f(1.0), vec3f(1.25, 0.72, 0.36), haze);
-        a.through *= mix(vec3f(1.0), vec3f(1.0, 0.95, 0.86), haze);
-    }
     color = color * a.through + a.light;
     if (distance > 9e8) {
         let c = dot(ray, frame.sun);

@@ -1,4 +1,4 @@
-//! The on-screen interface: a quiet line of facts, the planet's timeline, and a small panel.
+//! The on-screen interface: a quiet line of facts, the pace of time, and a small panel.
 
 use egui::{
     Align2, Color32, FontId, LayerId, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
@@ -8,27 +8,41 @@ use glam::DVec3;
 use terra_core::cube;
 use wgpu::*;
 
-use crate::{
-    bake::Bake,
-    chronicle::{END, Glance},
-    film::Facts,
-    gpu::Gpu,
-};
+use crate::{bake::Bake, film::Facts, gpu::Gpu, pace};
 
-/// The planet's life as the timeline shows it.
-pub struct Timeline {
-    /// Million years since the planet formed.
-    pub now: f32,
-    /// Up to where it has been simulated.
-    pub recorded: f32,
-    pub playing: bool,
-    /// Million years a second.
-    pub speed: f32,
-    /// Show plates and their edges.
-    pub plates: bool,
-    pub curve: Vec<Glance>,
-    /// Where the user dragged the hand.
-    pub seek: Option<f32>,
+/// The slider that sets how fast time runs.
+pub struct Pace {
+    /// Where it stands: 0 is real time, 1 the fastest.
+    pub hand: f32,
+    /// Where P moves it.
+    other: f32,
+}
+
+impl Pace {
+    /// Five million years a second or so: fast enough to see continents move at once.
+    const DRIFT: f32 = 0.935;
+
+    pub fn set(&mut self, hand: f32) {
+        // The ends are easy to hit.
+        let hand = match hand {
+            h if h < 0.02 => 0.0,
+            h if h > 0.99 => 1.0,
+            h => h,
+        };
+        self.hand = hand;
+    }
+
+    /// Between real time and drifting continents, whatever pace those had last.
+    pub fn toggle(&mut self) {
+        let next = if pace::moves_land(self.hand) {
+            0.0
+        } else if pace::moves_land(self.other) {
+            self.other
+        } else {
+            Self::DRIFT
+        };
+        self.other = std::mem::replace(&mut self.hand, next);
+    }
 }
 
 /// Where a plate heads, in interface points.
@@ -45,14 +59,19 @@ pub struct State {
     pub open: bool,
     /// Local solar time, hours.
     pub local_hours: f64,
-    pub flowing: bool,
     /// Loudness, 0..1.
     pub volume: f32,
     pub muted: bool,
     pub seed: i32,
     /// The planet being chosen in the panel.
     pub draft: i32,
-    pub time: Timeline,
+    pub pace: Pace,
+    /// Show plates and their edges.
+    pub plates: bool,
+    /// Million years since the planet was first seen.
+    pub elapsed: f64,
+    /// How far a new planet has grown up, while there is nothing to see yet.
+    pub growing: Option<f32>,
     pub facts: Facts,
     pub arrows: Vec<Arrow>,
     /// How far the plate overlay has faded in, 0..1.
@@ -75,20 +94,17 @@ impl State {
         Self {
             open: false,
             local_hours: 9.0,
-            flowing: false,
             volume: 0.6,
             muted: false,
             seed,
             draft: seed,
-            time: Timeline {
-                now: 0.0,
-                recorded: 0.0,
-                playing: false,
-                speed: 20.0,
-                plates: false,
-                curve: Vec::new(),
-                seek: None,
+            pace: Pace {
+                hand: Pace::DRIFT,
+                other: 0.0,
             },
+            plates: false,
+            elapsed: 0.0,
+            growing: None,
             facts: Facts::default(),
             arrows: Vec::new(),
             plates_shown: 0.0,
@@ -245,6 +261,12 @@ fn compose(context: &egui::Context, state: &mut State) {
         painter.text(at, align, words, font, Color32::from_white_alpha(ink(0.9)));
     };
 
+    if let Some(grown) = state.growing {
+        painter.rect_filled(screen, 0.0, Color32::BLACK);
+        let line = format!("Continents are taking shape: {:.0} %", grown * 100.0);
+        text(screen.center(), Align2::CENTER_CENTER, &line, 20.0, 1.0);
+        return;
+    }
     for arrow in &state.arrows {
         let (from, to) = (Pos2::from(arrow.from), Pos2::from(arrow.to));
         let along = (to - from).normalized();
@@ -264,7 +286,7 @@ fn compose(context: &egui::Context, state: &mut State) {
         );
     }
 
-    let corner = screen.left_bottom() + vec2(18.0, -TIMELINE - 14.0);
+    let corner = screen.left_bottom() + vec2(18.0, -STRIP - 14.0);
     let (title, line) = if let Some(place) = state.place {
         let degrees = |v: f64, names: [&str; 2]| {
             let name = names[usize::from(v < 0.0)];
@@ -286,13 +308,13 @@ fn compose(context: &egui::Context, state: &mut State) {
         )
     } else {
         let f = &state.facts;
-        let mut line = format!("{} on average", warmth(f.mean_c));
-        if f.now > 250.0 {
-            line += &format!("  ·  {:.0} % land", f.land * 100.0);
-            line += &format!("  ·  {:.0} % under ice", f.white * 100.0);
-        }
-        line += &format!("  ·  CO₂ {}", gas(f.carbon_ppm));
-        (String::from(chapter(state.time.now, f)), line)
+        let line = format!(
+            "{:.0} °C on average  ·  {:.0} % land  ·  {:.0} % under ice",
+            f.mean_c,
+            f.land * 100.0,
+            f.white * 100.0
+        );
+        (String::from(weather_of(f)), line)
     };
     text(corner, Align2::LEFT_BOTTOM, &line, 13.0, 0.8);
     text(
@@ -304,19 +326,19 @@ fn compose(context: &egui::Context, state: &mut State) {
     );
     if state.carving {
         text(
-            screen.center_bottom() - vec2(0.0, TIMELINE + 14.0),
+            screen.center_bottom() - vec2(0.0, STRIP + 14.0),
             Align2::CENTER_BOTTOM,
             "Rivers are cutting their valleys. Then you can land.",
             14.0,
             0.9,
         );
     }
-    timeline(context, screen, &mut state.time);
+    strip(context, screen, state);
     if state.hint > 0.0 {
         text(
-            screen.center_bottom() - vec2(0.0, TIMELINE + 44.0),
+            screen.center_bottom() - vec2(0.0, STRIP + 44.0),
             Align2::CENTER_BOTTOM,
-            "Click to look around   ·   W A S D to move   ·   Q down, E up   ·   P stops and starts time   ·   M shows plates   ·   Tab for more",
+            "Click to look around   ·   W A S D to move   ·   Q down, E up   ·   P for real time and back   ·   M shows plates   ·   Tab for more",
             16.0,
             state.hint,
         );
@@ -338,7 +360,6 @@ fn panel(context: &egui::Context, state: &mut State) {
                     .show_value(true)
                     .custom_formatter(|v, _| clock(v)),
             );
-            ui.checkbox(&mut state.flowing, "Let the day pass (T)");
             ui.separator();
             ui.label(RichText::new("Sound").strong());
             let loud = ui.add(egui::Slider::new(&mut state.volume, 0.0..=1.0).show_value(false));
@@ -360,7 +381,7 @@ fn panel(context: &egui::Context, state: &mut State) {
             if ui
                 .add_enabled(
                     state.draft != state.seed,
-                    egui::Button::new("Watch it from its birth"),
+                    egui::Button::new("Watch this planet"),
                 )
                 .clicked()
             {
@@ -373,194 +394,113 @@ fn panel(context: &egui::Context, state: &mut State) {
             ui.label(
                 RichText::new(
                     "Shift faster, Ctrl slower, wheel sets speed\n\
-                     [ and ] move the sun, F11 full screen\n\
-                     F12 saves a photo, Esc frees the mouse, then quits",
+                     , and . slow and quicken time, [ and ] move the sun\n\
+                     F11 full screen, F12 saves a photo,\n\
+                      Esc frees the mouse, then quits",
                 )
                 .small(),
             );
         });
 }
 
-/// Height of the timeline's strip, points.
-const TIMELINE: f32 = 78.0;
+/// Height of the strip with the slider, points.
+const STRIP: f32 = 82.0;
 
-fn warmth(c: f32) -> String {
-    if c > 95.0 {
-        String::from("Far above boiling")
+/// What a passer-by would say about the planet now.
+fn weather_of(facts: &Facts) -> &'static str {
+    match facts {
+        f if f.white > 0.17 => "An ice age",
+        f if f.gathered > 0.85 => "One megacontinent",
+        f if f.white < 0.02 => "A warm world without ice caps",
+        f if f.gathered > 0.55 => "A great continent and its islands",
+        f if f.gathered < 0.35 => "Continents scattered over the seas",
+        _ => "Continents on the move",
+    }
+}
+
+fn since(million_years: f64) -> String {
+    let whole = million_years.floor() as u64;
+    if whole >= 1000 {
+        format!("{},{:03}", whole / 1000, whole % 1000)
     } else {
-        format!("{c:.0} °C")
+        format!("{whole}")
     }
 }
 
-fn gas(ppm: f32) -> String {
-    if ppm > 10_000.0 {
-        format!("{:.0} %", ppm / 10_000.0)
-    } else {
-        format!("{ppm:.0} ppm")
-    }
-}
-
-/// What a passer-by would say about the planet at this time.
-fn chapter(now: f32, facts: &Facts) -> &'static str {
-    match now {
-        t if t < 60.0 => "An ocean of lava",
-        t if t < 125.0 => "The crust hardens",
-        t if t < 265.0 => "The first rain falls for millions of years",
-        _ if facts.white > 0.45 => "A snowball",
-        _ if facts.white > 0.17 => "An ice age",
-        t if t < 900.0 => "First islands in a green sea",
-        t if t < 2200.0 => "Young continents under an orange sky",
-        t if t < 2600.0 => "Oxygen: the sky clears, the rocks rust",
-        t if t < 4040.0 => "Red continents, blue seas",
-        t if t < 4160.0 => "Life goes ashore",
-        t if t <= 4567.0 => "Forests and grass",
-        _ => "The future",
-    }
-}
-
-const ERAS: [(f32, f32, &str, [u8; 3]); 6] = [
-    (0.0, 125.0, "", [196, 74, 34]),
-    (125.0, 900.0, "Islands", [70, 104, 96]),
-    (900.0, 2300.0, "Orange sky", [128, 104, 62]),
-    (2300.0, 4040.0, "Red land", [140, 78, 54]),
-    (4040.0, 4567.0, "Green", [76, 122, 62]),
-    (4567.0, END, "Future", [84, 92, 118]),
-];
-
-fn timeline(context: &egui::Context, screen: Rect, time: &mut Timeline) {
-    egui::Area::new(egui::Id::unique("timeline"))
+fn strip(context: &egui::Context, screen: Rect, state: &mut State) {
+    egui::Area::new(egui::Id::unique("time"))
         .anchor(Align2::LEFT_BOTTOM, vec2(0.0, 0.0))
         .show(context, |ui| {
-            let (strip, _) = ui.allocate_exact_size(vec2(screen.width(), TIMELINE), Sense::hover());
+            let (strip, _) = ui.allocate_exact_size(vec2(screen.width(), STRIP), Sense::hover());
             ui.painter()
-                .rect_filled(strip, 0.0, Color32::from_black_alpha(120));
-            let left = Rect::from_min_size(strip.min + vec2(16.0, 14.0), vec2(212.0, 50.0));
+                .rect_filled(strip, 0.0, Color32::from_black_alpha(155));
+            let left = Rect::from_min_size(strip.min + vec2(18.0, 28.0), vec2(120.0, 28.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                ui.horizontal(|ui| {
-                    let word = if time.playing { "Stop" } else { "Play" };
-                    let button = egui::Button::new(RichText::new(word).size(15.0).strong())
-                        .min_size(vec2(58.0, 26.0));
-                    if ui.add(button).clicked() {
-                        time.playing = !time.playing;
-                        if time.playing && time.now >= END - 1.0 {
-                            time.seek = Some(0.0);
-                        }
-                    }
-                    ui.checkbox(&mut time.plates, "Plates (M)");
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for (speed, name) in [(5.0, "5"), (20.0, "20"), (60.0, "60"), (150.0, "150")] {
-                        ui.selectable_value(&mut time.speed, speed, name);
-                    }
-                    ui.label(RichText::new("million years/s").small());
-                });
+                ui.checkbox(&mut state.plates, "Plates (M)");
             });
 
             let bar = Rect::from_min_max(
-                pos2(strip.left() + 270.0, strip.top() + 14.0),
-                pos2(strip.right() - 200.0, strip.bottom() - 22.0),
+                pos2(strip.left() + 190.0, strip.top() + 40.0),
+                pos2(strip.right() - 230.0, strip.top() + 46.0),
             );
-            let x = |t: f32| bar.left() + t / END * bar.width();
-            let paint = ui.painter();
-            for (from, to, name, [r, g, b]) in ERAS {
-                let part = Rect::from_x_y_ranges(x(from)..=x(to), bar.y_range());
-                paint.rect_filled(part, 0.0, Color32::from_rgba_unmultiplied(r, g, b, 90));
-                let known = Rect::from_x_y_ranges(
-                    x(from)..=x(to.min(time.recorded).max(from)),
-                    bar.y_range(),
-                );
-                paint.rect_filled(known, 0.0, Color32::from_rgba_unmultiplied(r, g, b, 150));
-                paint.text(
-                    part.center_bottom() + vec2(0.0, 4.0),
-                    Align2::CENTER_TOP,
-                    name,
-                    FontId::proportional(11.0),
-                    Color32::from_white_alpha(170),
-                );
-            }
-            // Share of the globe that is land, with ice on top of the picture.
-            let every = (time.curve.len() / 700).max(1);
-            let line = |value: &dyn Fn(&Glance) -> f32| -> Vec<Pos2> {
-                time.curve
-                    .iter()
-                    .step_by(every)
-                    .map(|g| {
-                        let v = value(g).clamp(0.0, 1.0);
-                        pos2(x(g.now), bar.bottom() - v * bar.height())
-                    })
-                    .collect()
-            };
-            let ice = Color32::from_rgb(214, 234, 255);
-            for g in time.curve.iter().step_by(every) {
-                if g.now > 260.0 && g.white > 0.01 {
-                    let top = bar.top() + (g.white * 1.6).min(1.0) * bar.height();
-                    paint.line_segment(
-                        [pos2(x(g.now), bar.top()), pos2(x(g.now), top)],
-                        Stroke::new(1.3, ice.gamma_multiply(0.55)),
-                    );
-                }
-            }
-            paint.add(Shape::line(
-                line(&|g| if g.now < 200.0 { 0.0 } else { g.land * 2.0 }),
-                Stroke::new(1.5, Color32::from_rgb(236, 206, 140)),
-            ));
-            paint.add(Shape::line(
-                line(&|g| (g.mean_c + 5.0) / 60.0),
-                Stroke::new(1.5, Color32::from_rgb(255, 126, 98)),
-            ));
-            let hand = x(time.now);
-            paint.line_segment(
-                [pos2(hand, bar.top() - 5.0), pos2(hand, bar.bottom() + 3.0)],
-                Stroke::new(2.0, Color32::WHITE),
-            );
-            paint.circle_filled(pos2(hand, bar.top() - 5.0), 5.0, Color32::WHITE);
-
+            let x = |hand: f32| bar.left() + hand * bar.width();
             let grip = ui.interact(
-                bar.expand(7.0),
+                bar.expand2(vec2(14.0, 18.0)),
                 ui.scope_id().with("hand"),
                 Sense::click_and_drag(),
             );
             if let Some(at) = grip.interact_pointer_pos() {
-                let to = (at.x - bar.left()) / bar.width() * END;
-                time.seek = Some(to.clamp(0.0, time.recorded));
-                if grip.drag_started() || grip.clicked() {
-                    time.playing = false;
-                }
+                state.pace.set((at.x - bar.left()) / bar.width());
             }
-            if let Some(at) = grip.hover_pos() {
-                let t = ((at.x - bar.left()) / bar.width() * END).clamp(0.0, END);
-                if let Some(g) = time.curve.iter().rfind(|g| g.now <= t) {
-                    grip.clone().on_hover_text_at_pointer(format!(
-                        "Year {t:.0} million\n{}, {:.0} % land, {:.0} % ice",
-                        warmth(g.mean_c),
-                        if t < 200.0 { 0.0 } else { g.land * 100.0 },
-                        g.white * 100.0
-                    ));
-                }
-            }
-
-            let right = pos2(strip.right() - 18.0, strip.top() + 10.0);
+            let hand = state.pace.hand;
             let paint = ui.painter();
+            paint.rect_filled(bar, 3.0, Color32::from_white_alpha(95));
+            let done = Rect::from_x_y_ranges(bar.left()..=x(hand), bar.y_range());
+            paint.rect_filled(done, 3.0, Color32::from_rgb(126, 176, 214));
+            // Neighbouring words would touch on a narrow window.
+            let every = if bar.width() < 760.0 { 2 } else { 1 };
+            for (k, (at, _, name)) in pace::MARKS.into_iter().enumerate() {
+                let tick = pos2(x(at), bar.bottom() + 4.0);
+                paint.line_segment(
+                    [tick, tick + vec2(0.0, 4.0)],
+                    Stroke::new(1.0, Color32::from_white_alpha(150)),
+                );
+                if k % every == 0 {
+                    paint.text(
+                        tick + vec2(0.0, 6.0),
+                        Align2::CENTER_TOP,
+                        name,
+                        FontId::proportional(12.0),
+                        Color32::from_white_alpha(190),
+                    );
+                }
+            }
+            let size = if grip.hovered() || grip.dragged() {
+                9.0
+            } else {
+                7.5
+            };
+            paint.circle_filled(pos2(x(hand), bar.center().y), size, Color32::WHITE);
+            paint.text(
+                pos2(bar.center().x, strip.top() + 8.0),
+                Align2::CENTER_TOP,
+                pace::name(hand),
+                FontId::proportional(18.0),
+                Color32::WHITE,
+            );
+
+            let right = pos2(strip.right() - 18.0, strip.top() + 14.0);
             paint.text(
                 right,
                 Align2::RIGHT_TOP,
-                format!("{:.0} million years", time.now),
+                since(state.elapsed),
                 FontId::proportional(24.0),
                 Color32::WHITE,
             );
-            let ago = terra_core::planet::TODAY - time.now;
-            let sub = if ago.abs() < 2.0 {
-                String::from("as old as Earth today")
-            } else if ago > 0.0 {
-                String::from("since its birth")
-            } else {
-                format!("{:.0} million years older than Earth", -ago)
-            };
             paint.text(
                 right + vec2(0.0, 30.0),
                 Align2::RIGHT_TOP,
-                sub,
+                "million years watched",
                 FontId::proportional(12.0),
                 Color32::from_white_alpha(190),
             );

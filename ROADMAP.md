@@ -19,7 +19,8 @@ Not: saturated greens, uniform noise, floating detail, fog that hides missing co
 | 2 | Weather and light: volumetric clouds with shadows, better light | done |
 | 3 | Ground worth walking on: forests, grass, rocks, close-up materials | done |
 | 4 | A living world: interface, water, clouds from every height | done |
-| 5 | Watch a planet live: its whole life on a timeline, stop and land anywhere in it | begun |
+| 5 | Watch a planet live: its whole life on a timeline, stop and land anywhere in it | replaced by 6 |
+| 6 | One Earth-like planet that never stops changing, and one slider for the speed of time | begun |
 
 ## Log
 
@@ -111,10 +112,23 @@ The flight now starts at a real coast and crosses forest, a harder route than be
 median 8.78 ms · p95 10.35 · p99 11.11 · worst 15.34; median 8.80 ms · p95 10.49 · p99 11.71 ·
 worst 13.74. That is over the budget; the old rivers took as long on such a route.
 
-Next: speed back under budget, lakes, less snow on high ground.
+**6 · A planet that never runs down, first part (29 December 2026).** Milestone 5 answered the wrong
+question: what is wanted is not a planet's history but to watch a green one change. Lava, steam,
+green sea, orange haze, red land, eras, timeline and recordings are gone.
+- *The planet.* It starts Earth-like and holds itself there (docs/simulation.md). Six planets lived
+  10,000 million years each on a coarse grid and one at full size: none drowned, froze or stood still,
+  and continents kept gathering and breaking up.
+- *The slider.* From real time to 20 million years a second, with sun, clouds and the sun's yearly swing in between.
+  120 Hz holds at the fastest pace. The planet is saved on closing, 7 MB, and goes on from there.
+- *Landing.* Rivers take 4.3 s to carve in the window instead of 6 to 8, with the same result to the byte.
 
-Still weak in moving time: a film takes some 300 MB on disk, four are kept; there is too much high
-ground, and its snow is speckled; where plates collide, terrain changes by fading.
+Next in 6: (3) change that is beautiful to watch: ranges that rise where continents collide, rifts that
+open into seas, arcs of islands, less high ground, no speckled snow. (4) The middle of the slider: snow
+that follows the seasons, ice sheets that grow and shrink over thousands of years. Between a year and
+100,000 years a second nothing on the ground changes yet.
+After that: speed back under budget, lakes.
+
+Still weak in moving time: where plates collide, terrain changes by fading.
 
 Still weak on the ground: small streams still run rather straight between their loops; low over the coast is the most expensive place and has little time to spare; dry
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height

@@ -1,4 +1,7 @@
-//! One planet, from molten rock to forests, a million years at a time.
+//! One living planet, a million years at a time. It has no beginning worth telling and no end: crust,
+//! water, carbon and plates are each held near what Earth has, so it keeps changing and never wears out.
+
+use std::io;
 
 use glam::{DVec3, Quat};
 use rayon::prelude::*;
@@ -9,14 +12,18 @@ use crate::{
     noise,
     plates::{Edge, Plates, floats_at},
     record::{Cell, Moment, Shell},
+    tape::Tape,
 };
 
-/// Age of a grown planet, million years.
-pub const TODAY: f32 = 4567.0;
 /// Million years per step.
 pub const STEP: f32 = 1.0;
-/// All water, as kilometres spread evenly over the globe.
+/// Million years lived before anyone looks, so that ranges, shelves and climate belong together.
+pub const YOUTH: f32 = 300.0;
+/// All water to begin with, as kilometres spread evenly over the globe.
 const WATER_KM: f32 = 2.62;
+/// Shares of the globe held in the long run: crust as thick as a continent, and dry land.
+const CRUST: f32 = 0.37;
+const LAND: f32 = 0.29;
 
 pub struct Planet {
     pub grid: Grid,
@@ -26,6 +33,8 @@ pub struct Planet {
     /// Metres above the sea.
     pub height: Vec<f32>,
     sea_km: f32,
+    /// Water on the surface. The mantle takes it up at trenches and gives it back at ridges.
+    water_km: f32,
     steps: u32,
     seed: u32,
 }
@@ -45,36 +54,74 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Share of the oceans that has rained out of the first steam.
-pub fn oceans(now: f32) -> f32 {
-    smoothstep(90.0, 260.0, now)
-}
-
-/// 1 while the surface is an ocean of lava, 0 once it is solid.
-pub fn molten(now: f32) -> f32 {
-    1.0 - smoothstep(15.0, 120.0, now)
-}
-
 impl Planet {
+    /// A planet at the end of its youth, at time zero.
     pub fn new(seed: i32, n: usize) -> Self {
+        let mut planet = Self::young(seed, n);
+        while planet.now < 0.0 {
+            planet.step();
+        }
+        planet
+    }
+
+    /// Write the planet down so that [`Planet::recall`] lives on exactly as this one would.
+    pub fn save(&mut self, out: &mut dyn io::Write) -> io::Result<()> {
+        let mut head = [self.grid.n as u32, self.seed];
+        let mut tape = Tape::Write(out);
+        tape.one(&mut head)?;
+        self.tape(&mut tape)
+    }
+
+    pub fn recall(input: &mut dyn io::Read) -> io::Result<Self> {
+        let mut head = [0_u32; 2];
+        let mut tape = Tape::Read(input);
+        tape.one(&mut head)?;
+        let [n, seed] = head;
+        if !(8..=512).contains(&n) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"));
+        }
+        let mut planet = Self::young(seed as i32, n as usize);
+        planet.plates.plates.clear();
+        planet.tape(&mut tape)?;
+        Ok(planet)
+    }
+
+    fn tape(&mut self, tape: &mut Tape) -> io::Result<()> {
+        for value in [&mut self.now, &mut self.sea_km, &mut self.water_km] {
+            tape.one(value)?;
+        }
+        tape.one(&mut self.steps)?;
+        tape.list(&mut self.height)?;
+        self.climate.tape(tape)?;
+        self.plates.tape(tape)?;
+        if self.height.len() == self.grid.len() && self.climate.rain.len() == self.grid.len() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "not a planet"))
+        }
+    }
+
+    /// Continents as they were drawn, `YOUTH` before time zero.
+    pub fn young(seed: i32, n: usize) -> Self {
         let grid = Grid::new(n);
-        let plates = Plates::new(&grid, seed);
+        let plates = Plates::new(&grid, seed, -YOUTH);
         let climate = Climate::new(&grid, seed);
         let height = vec![0.0; grid.len()];
         let mut planet = Self {
             grid,
-            now: 0.0,
+            now: -YOUTH,
             plates,
             climate,
             height,
-            sea_km: -6.0,
+            sea_km: 0.0,
+            water_km: WATER_KM,
             steps: 0,
             seed: seed as u32,
         };
         planet.level();
         planet
             .climate
-            .settle(&planet.grid, 0.0, 1.0, &planet.height, 1.0, 0.0);
+            .settle(&planet.grid, STEP, &planet.height, 1.0);
         planet
     }
 
@@ -83,23 +130,59 @@ impl Planet {
         self.steps += 1;
         // Arcs make less new land once much of the globe is already covered.
         let share = self.plates.total_felsic / (4.0 * std::f32::consts::PI) / 35.0;
-        let goal = 0.03 + 0.35 * (1.0 - (-self.now / 1300.0).exp());
-        let growth = ((goal - share) / 0.05).clamp(0.05, 1.0) * (1.0 - molten(self.now));
+        let growth = (0.5 + (CRUST - share) / 0.04).clamp(0.0, 1.5);
         self.plates.step(&self.grid, self.now, STEP, growth);
-        if self.steps.is_multiple_of(4) && self.now > 60.0 {
+        if self.steps.is_multiple_of(4) {
             self.plates.rearrange(&self.grid, self.now, 4.0 * STEP);
         }
         self.plates.compose(&self.grid);
         self.level();
         self.erode();
-        self.climate.settle(
-            &self.grid,
-            self.now,
-            STEP,
-            &self.height,
-            self.plates.fire,
-            oceans(self.now),
-        );
+        self.climate
+            .settle(&self.grid, STEP, &self.height, self.plates.fire);
+        // Slow enough that seas still flood the plains for a while and leave them again.
+        let land = self.land();
+        self.water_km = (self.water_km + (land - LAND) * 0.035 * STEP).clamp(1.8, 3.6);
+    }
+
+    /// Water on the surface, as kilometres spread evenly over the globe.
+    pub fn water_km(&self) -> f32 {
+        self.water_km
+    }
+
+    /// Share of all continental crust in the largest piece, and how many pieces hold more than a
+    /// twentieth of it.
+    pub fn gathered(&self) -> (f32, usize) {
+        let (grid, felsic) = (&self.grid, &self.plates.felsic);
+        let mut seen: Vec<bool> = felsic.iter().map(|&f| f < 20.0).collect();
+        let mut sizes = Vec::new();
+        let mut stack = Vec::new();
+        for start in 0..grid.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            stack.push(start);
+            let mut size = 0.0;
+            while let Some(i) = stack.pop() {
+                size += grid.area[i];
+                for &j in &grid.next[i] {
+                    if !std::mem::replace(&mut seen[j as usize], true) {
+                        stack.push(j as usize);
+                    }
+                }
+            }
+            sizes.push(size);
+        }
+        let all: f32 = sizes.iter().sum::<f32>().max(1e-6);
+        let largest = sizes.iter().copied().fold(0.0, f32::max) / all;
+        (largest, sizes.iter().filter(|s| **s > 0.05 * all).count())
+    }
+
+    /// Share of the globe above the sea.
+    pub fn land(&self) -> f32 {
+        let dry = self.height.iter().zip(&self.grid.area);
+        dry.filter(|(h, _)| **h > 0.0).map(|(_, a)| a).sum::<f32>() / (4.0 * std::f32::consts::PI)
     }
 
     /// Float the crust, then pour in the water that is not locked up in ice.
@@ -138,7 +221,7 @@ impl Planet {
             .map(|((ice, a), _)| ice * 0.0009 * a)
             .sum::<f32>()
             / globe;
-        let water = (WATER_KM - frozen).max(0.1) * globe * oceans(now);
+        let water = (self.water_km - frozen).max(0.1) * globe;
         let (mut low, mut high) = (-9.0_f32, 6.0_f32);
         for _ in 0..22 {
             let level = 0.5 * (low + high);
@@ -153,12 +236,7 @@ impl Planet {
                 high = level
             }
         }
-        // A dry planet has its zero far below, where the first water will gather.
-        self.sea_km = if water > 0.0 {
-            low
-        } else {
-            bed.iter().copied().fold(0.0, f32::min)
-        };
+        self.sea_km = low;
         for b in &mut bed {
             *b = (*b - self.sea_km) * 1000.0;
         }
@@ -272,6 +350,7 @@ impl Planet {
             carbon_ppm: c.carbon_ppm,
             mean_c: c.mean_c,
             white: c.white,
+            gathered: self.gathered().0,
         }
     }
 }
@@ -284,7 +363,7 @@ mod tests {
     fn the_same_seed_lives_the_same_life() {
         let life = |seed| {
             let mut p = Planet::new(seed, 20);
-            for _ in 0..150 {
+            for _ in 0..50 {
                 p.step();
             }
             p.moment()
@@ -295,8 +374,25 @@ mod tests {
     }
 
     #[test]
+    fn a_planet_read_back_lives_on_the_same() {
+        let mut one = Planet::young(5, 20);
+        for _ in 0..121 {
+            one.step();
+        }
+        let mut file = Vec::new();
+        one.save(&mut file).unwrap();
+        let mut two = Planet::recall(&mut &file[..]).unwrap();
+        for _ in 0..90 {
+            one.step();
+            two.step();
+        }
+        assert!(one.moment().cells == two.moment().cells);
+        assert!(Planet::recall(&mut &file[..file.len() / 2]).is_err());
+    }
+
+    #[test]
     fn a_long_life_stays_whole() {
-        let mut p = Planet::new(11, 24);
+        let mut p = Planet::young(11, 24);
         for _ in 0..1500 {
             p.step();
             assert!(p.height.iter().all(|h| h.is_finite() && h.abs() < 15_000.0));
@@ -307,8 +403,8 @@ mod tests {
             p.plates.plates.len()
         );
         let land = p.height.iter().filter(|h| **h > 0.0).count() as f32 / p.height.len() as f32;
-        assert!((0.02..0.6).contains(&land), "land {land}");
-        // The first ocean is as deep as the water that rained out.
+        assert!((0.15..0.45).contains(&land), "land {land}");
+        // The sea holds all the water there is.
         let held: f32 = p
             .height
             .iter()
@@ -316,6 +412,6 @@ mod tests {
             .map(|(h, a)| (-h).max(0.0) * a)
             .sum();
         let km = held / 1000.0 / (4.0 * std::f32::consts::PI);
-        assert!((km - WATER_KM).abs() < 0.4, "{km} km of water");
+        assert!((km - p.water_km).abs() < 0.4, "{km} km of water");
     }
 }

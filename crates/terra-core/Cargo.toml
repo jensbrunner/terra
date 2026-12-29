@@ -8,7 +8,6 @@ version.workspace = true
 glam = { workspace = true, features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 rayon = "1.10"
-flate2 = "1.1"
 
 [dev-dependencies]
 png = "0.18"

@@ -1,18 +1,26 @@
-# The planet's life (`terra-core`)
+# The planet (`terra-core`)
 
-One planet from molten rock to forests and a little beyond, 5,000 million years in steps of one
-million. No drawing, no GPU. `planet::Planet` steps; `planet::Planet::moment` returns a
-`record::Moment`, and that is all the rest of the program ever sees.
+One Earth-like planet that keeps changing, in steps of a million years. No drawing, no GPU.
+`planet::Planet` steps; `planet::Planet::moment` returns a `record::Moment`, and that is all the rest
+of the program ever sees. At the size the program uses, a step takes some 20 ms.
 
-The first core simulated 200 million years in minutes, kept every quantity in balance and could be
-compared cell by cell with an older Kotlin version. It had no beginning, wore its continents away,
-and was a hundred times too slow to watch. This one keeps what shows from orbit and drops the rest.
+## Never running down
 
-| | First core | This one |
+Every planet starts with its own continents, drawn from its number on 38 % of the globe and already
+broken into 14 plates. It lives 300 million years before anyone sees it, so that ranges, shelves
+and climate belong together. From then on nothing depends on its age. Each quantity that could run
+away is pulled back gently, slow enough that it still swings:
+
+| | Held near | By |
 | --- | --- | --- |
-| Speed | about 3 million years a second | about 50 |
-| A whole life | not possible | about 90 s, on half the processor |
-| Code | 6,700 lines | 2,300 |
+| Continental crust | 37 % of the globe | arcs make less of it the more there is |
+| Dry land | 29 % | the mantle slowly takes up or gives back sea water |
+| Warmth | about 15 °C | warm wet land binds carbon; volcanoes reach the air more under ice |
+| Plates | 8 to 16 | crowded planets split less, small and welded plates join |
+| Pieces of crust with their own landscape | 150 | the smallest merge into their plate |
+
+Large continents tear because heat builds up below them. That alone makes megacontinents gather and
+break apart, irregularly and without a script.
 
 ## Grid (`grid.rs`)
 
@@ -38,9 +46,8 @@ same mapping as the maps, tiles and shaders.
 
 ## Land and sea (`planet.rs`)
 
-Thick light crust floats high; sea floor sinks as it cools. A fixed amount of water is poured in,
-less what ice has locked up, and the sea finds its level. Before the first rain the zero lies at
-the deepest point. Rain and ice wear land down, the debris travels downhill and builds shelves,
+Thick light crust floats high; sea floor sinks as it cools. Water is poured in,
+less what ice has locked up, and the sea finds its level. Rain and ice wear land down, the debris travels downhill and builds shelves,
 and crust that is too thick creeps outward, which is what makes plateaus and limits peaks.
 
 Inside a continent, broad swells, basins and rifts that failed to open travel with the rock. The sea
@@ -50,32 +57,32 @@ enters the low ones as gulfs or fills them as inland seas.
 
 A step is a million years, so there is no weather, only what the planet settles into.
 
-- **Warmth** follows a sun that starts a quarter fainter, carbon dioxide, methane until there is
-  oxygen (about 2,300 million), and how white the globe is.
+- **Warmth** follows carbon dioxide and how white the globe is.
 - **Carbon** is the only slow memory. Volcanoes give it and rain on warm, high land takes it. That
   holds the planet near mild temperatures and also causes ice ages when young ranges rise in the
   wet tropics.
 - **Rain** comes from air carried in from the sea by three belts of wind. It dries with distance
   and at each range; forest gives some of it back.
-- **Life** reaches land at about 4,060 million and becomes forest by 4,240 million.
+- **Plants** grow where it is warm and wet enough: forest, grassland, bare ground.
 
-## The film (`record.rs`)
+## Moments and saving (`record.rs`, `tape.rs`)
 
-A moment is 12 bytes a cell plus the turn and name of each terrane. Packed it takes some 280 KB.
-The simulation cannot run backwards, so `chronicle.rs` in the program records one every four
-million years, plays from the record, and appends it to `build/worlds/<planet>.v<n>.life`. A film cut short is
-continued by living the same life again up to where it broke off.
+A moment is 12 bytes a cell plus the turn and name of each terrane. `tape.rs` lets one description of
+the planet both write and read it, so the two cannot drift apart; a planet read back lives on exactly
+as it would have, which a test checks.
 
 ## Judging it
 
 ```sh
-cargo run --release -p terra-core --example life -- 7 64 4560 380 build/look/life
+cargo run --release -p terra-core --example life -- 7 48 10000 1250 build/look/life
 ```
 
-prints a line per moment and writes flat maps with plates below: ridges yellow, trenches blue,
-collisions red. What to look for, with today's Earth in brackets: land 25–33 % of the globe (29),
-more than 2 km high 6–15 % (about 6), plates 10–16 moving 4–9 cm a year (5), rain on land
-0.4–0.8 m (0.75), mean 10–25 °C (15), ice 3–20 % (10).
+lives planet 7 for 10,000 million years on a coarse grid, prints the lowest, middle and highest value of
+all that matters, and writes flat maps with plates below: ridges yellow, trenches blue, collisions
+red. Run several numbers at once. Lowest and highest of six planets over that time (29 December 2026),
+with today's Earth in brackets: land 23-35 % (29), largest continent 16-100 % of all (57), plates 6-18
+(15), 2.6-8.1 cm a year (5), mean 5-25 °C (15), ice 0.3-27 % (10), forest 14-61 % of land (31), desert
+6-71 % (33). At full size, planet 31: land 26-33 %, 7-29 °C, ice 0.4-23 %.
 
-Known to be wrong: too much high ground, too little rain and forest inland, no rivers or lakes
-in the simulation itself, no asteroid impacts, no moon and no tides.
+Known to be wrong: at full size the share of land above 2 km has a middle value of 8.5 % and peaks at 18 %
+(Earth 6), no rivers or lakes in the simulation itself, no asteroid impacts, no moon and no tides.

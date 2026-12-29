@@ -15,5 +15,5 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     let at = face_uv(d);
     // Lines thin out toward the limb instead of piling up there.
     let facing = smoothstep(0.02, 0.25, -dot(ray, d));
-    return textureSampleLevel(strata, linear, at.uv, at.face, 0.0) * facing * frame.era.w;
+    return textureSampleLevel(strata, linear, at.uv, at.face, 0.0) * facing * frame.show.y;
 }

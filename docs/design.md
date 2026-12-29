@@ -24,9 +24,9 @@ Why no engine: planet-scale precision, on-demand geometry, one sky from orbit to
 and headless capture are the whole project, and a general engine helps with none of them.
 `wgpu` and `winit` are enough. The release build takes seconds, which keeps the loop short.
 
-Then the goal became to watch a planet evolve, and the old core could not do that: it needed
-minutes for 200 million years, had no beginning and slowly lost its continents. It was replaced
-by one more than ten times faster that covers a whole life. Its bit-exact parity with an older version went too:
+Then the goal became to watch a planet change, and the old core could not do that: it needed
+minutes for 200 million years and slowly lost its continents. It was replaced by one more than
+ten times faster that can live for ever. Its bit-exact parity with an older version went too:
 nobody looking at the planet could tell.
 
 ## Pipeline
@@ -34,7 +34,7 @@ nobody looking at the planet could tell.
 ```
 terra-core          a planet's life: plates, crust, climate, ice, plants (simulation.md)
    │ moments, one every 4 million years
-chronicle.rs        records them ahead of playback and on disk
+life.rs             lives a little ahead of the watcher, and saves the planet on closing
    │ two neighbouring moments
 epoch.wgsl          any instant between them as 6 × 1024² maps (10 km), about 1 ms (film.rs)
    │        └────── globe.wgsl: the planet while time moves; plates.wgsl: plates laid over it
@@ -54,7 +54,7 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
 - **Cube sphere, equal angles.** Texels are nearly the same size everywhere.
 - **Moving time.** Fading between two moments makes continents dissolve and reappear. Instead each
   texel asks which terranes lie around it, turns back to where that rock was at both moments, and
-  blends what it finds there. So continents slide, at any speed and in both directions. The finer
+  blends what it finds there. So continents slide, at any speed. The finer
   landscape is noise in the rock's own frame (`home.wgsl`, painted once), and moves along.
 - **The globe while time moves** is one sphere shaded from those maps into the same buffers as
   the ground, so light, sea and air are shared. Making the tiles again every frame would cost far
@@ -110,11 +110,19 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
 - **Stopping and landing.** `app.rs` has three stages: the film; the film while tiles of the
-  carved world arrive behind it; the carved world. Rivers are carved on half the processor. One
+  carved world arrive behind it; the carved world. Rivers are carved on most of the processor in some 4 s; only the first pass floods hollows, because
+  after it the land has none and sorting by height gives the same answer on all threads. One
   renderer lives all along and only its maps are exchanged, so nothing fades to black. Below
   280 km the film is too coarse, so descent waits there until the ground is ready.
-- **Ages in the picture.** `frame.era` carries the age: lava and its cracks, steam, a sea green with
-  iron and an orange haze before there was oxygen, then red rock, then plants.
+- **The pace of time.** `pace.rs` maps one slider to seconds per second, from 1 to 20 million years, on
+  an uneven logarithmic scale. Sun and clouds follow it to a few hours a second. Beyond that days would
+  flicker, so the sun settles on a clear morning wherever one looks; the seasons swing its height until
+  years would flicker. Above 5,000 years a second the globe is drawn from the film and the camera is
+  lifted to orbit; below, the carved world stays, because land moves less than one can see.
+- **No way back.** Time only moves forward, so nothing is recorded: ten moments ahead of the watcher are
+  held in memory. The save file is those moments and the planet at their end, about 7 MB. The first
+  version filmed a planet's whole history from lava on, 300 MB each, with a timeline to scrub. That
+  was a misunderstanding of what the project is for, and went.
 - **River courses.** `rivers.rs` lays meanders along each river: turns are counted from the mouth, so
   they run on from curve to curve, and calm down before the sea or a larger river. Points that
   hardly change the line are left out. At most 1.1 million cells hold a river.

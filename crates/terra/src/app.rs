@@ -18,12 +18,13 @@ use winit::{
 };
 
 use crate::{
-    chronicle::{Chronicle, END},
     ear::{Around, Ear},
     film,
     gpu::Gpu,
+    life::{self, Life},
+    pace,
     pilot::{Ground, Input, Pilot, Solid},
-    render::{Era, Prepared, Renderer, View},
+    render::{Prepared, Renderer, Show, View},
     shots,
     sound::Speaker,
     ui::{self, Overlay, State},
@@ -32,18 +33,26 @@ use crate::{
 
 pub struct Options {
     pub world: WorldId,
-    /// Whether that age was asked for, or is only the default.
-    pub aged: bool,
     /// Quit after this many frames; used to smoke-test the window.
     pub frames: Option<u32>,
     pub scale: Option<f32>,
     /// Change to this seed after a second; used to smoke-test world changes.
     pub change: Option<i32>,
+    /// Where the time slider stands at first, 0..1.
+    pub hand: Option<f32>,
+    /// Save the planet even in a scripted run.
+    pub keep: bool,
+    /// Press P at this frame, and start at this height in metres; for smoke tests as well.
+    pub toggle: Option<u32>,
+    pub height: Option<f64>,
 }
 
-/// Sun direction for a time of day at the prime meridian, in hours.
-fn sun_at(hours: f64) -> DVec3 {
-    let tilt = 12_f64.to_radians();
+/// How far north the sun stands over the equator when no season is under way, degrees.
+const MILD: f64 = 12.0;
+
+/// Sun direction for a time of day at the prime meridian, in hours, and degrees north.
+fn sun_at(hours: f64, tilt: f64) -> DVec3 {
+    let tilt = tilt.to_radians();
     let base = DVec3::new(tilt.cos(), 0.0, tilt.sin());
     DQuat::from_rotation_z(-(hours - 12.0) / 24.0 * std::f64::consts::TAU) * base
 }
@@ -70,12 +79,11 @@ const VANTAGE: f64 = 11_000_000.0;
 
 /// Rivers being carved on another thread, so the world on screen can be landed on.
 struct Builder {
-    age: f32,
     ready: mpsc::Receiver<std::io::Result<Prepared>>,
 }
 
 impl Builder {
-    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f32) -> Self {
+    fn start(gpu: &Gpu, film: &film::Film, seed: i32, age: f64) -> Self {
         let id = WorldId {
             seed,
             age_myr: age as u32,
@@ -85,10 +93,10 @@ impl Builder {
         let land = film.expose(gpu);
         let gpu = gpu.clone();
         std::thread::spawn(move || {
-            // Half the processor, so the picture stays smooth.
+            // Somebody waits for this, but the picture must stay smooth.
             let cores = std::thread::available_parallelism().map_or(4, usize::from);
             let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads((cores / 2).max(1))
+                .num_threads((cores - cores / 6).max(1))
                 .build()
                 .expect("start builder threads");
             let made = pool.install(|| {
@@ -101,7 +109,7 @@ impl Builder {
             // Nobody listens once the window has closed.
             let _ = send.send(made);
         });
-        Self { age, ready }
+        Self { ready }
     }
 }
 
@@ -110,19 +118,25 @@ impl Builder {
 enum Stage {
     /// The film, moving or still.
     Film,
-    /// The film, while tiles of the carved world of this age come in.
-    Arriving(f32),
-    /// The carved world of this age.
-    Land(f32),
+    /// The film, while tiles of the carved world come in.
+    Arriving,
+    /// The carved world.
+    Land,
+    /// The film, because this moment could not be carved.
+    Lost,
 }
 
 struct App {
     options: Options,
-    chronicle: Chronicle,
+    life: Life,
+    /// Whether the planet has grown up and can be seen.
+    begun: bool,
     stage: Stage,
-    /// Million years since the planet formed.
+    /// Million years since the planet was first seen.
     now: f64,
-    /// Seconds since time last moved.
+    /// The time on screen. It stays behind while land is too slow to be drawn anew.
+    scene: f64,
+    /// Seconds since continents last moved.
     still: f64,
     /// Seconds since the carved world appeared.
     landed: f64,
@@ -134,6 +148,13 @@ struct App {
     look: [f64; 2],
     captured: bool,
     hours: f64,
+    /// Share of the year gone by, and where that has brought the sun, degrees north.
+    season: f64,
+    tilt: f64,
+    /// Seconds the wind has blown.
+    wind: f64,
+    /// How far the sky has turned while time rushed, radians.
+    swirl: f64,
     state: State,
     builder: Option<Builder>,
     started: Instant,
@@ -153,27 +174,34 @@ pub fn run(options: Options) {
     let hours = 12.0 - site.y.atan2(site.x) / std::f64::consts::TAU * 24.0 - 3.0;
     let now = Instant::now();
     let world = options.world;
-    let chronicle = Chronicle::open(world.seed, END);
-    // A planet met for the first time is watched from its birth.
-    let old = options.aged || chronicle.has(world.age_myr as f32);
     let mut state = State::new(world.seed);
-    state.time.playing = !old;
-    // A scripted run makes no noise.
-    state.muted = options.frames.is_some();
+    if let Some(hand) = options.hand {
+        state.pace.hand = hand.clamp(0.0, 1.0);
+    }
+    // A scripted run makes no noise and leaves no trace.
+    let scripted = options.frames.is_some();
+    state.muted = scripted;
+    let height = options.height.unwrap_or(VANTAGE);
     let mut app = App {
+        life: Life::open(world.seed, !scripted || options.keep),
         options,
-        chronicle,
+        begun: false,
         stage: Stage::Film,
-        now: if old { f64::from(world.age_myr) } else { 0.0 },
+        now: 0.0,
+        scene: 0.0,
         still: 0.0,
         landed: 0.0,
         rising: false,
         session: None,
-        pilot: Pilot::new(site, VANTAGE, 0.0, -89.0),
+        pilot: Pilot::new(site, height, 0.0, -89.0),
         keys: Vec::new(),
         look: [0.0; 2],
         captured: false,
         hours,
+        season: (MILD / 23.4).asin() / std::f64::consts::TAU,
+        tilt: MILD,
+        wind: 0.0,
+        swirl: 0.0,
         state,
         builder: None,
         started: now,
@@ -217,9 +245,8 @@ impl App {
                 }
             }
             KeyCode::KeyN => self.state.muted = !self.state.muted,
-            KeyCode::KeyT => self.state.flowing = !self.state.flowing,
-            KeyCode::KeyP => self.state.time.playing = !self.state.time.playing,
-            KeyCode::KeyM => self.state.time.plates = !self.state.time.plates,
+            KeyCode::KeyP => self.state.pace.toggle(),
+            KeyCode::KeyM => self.state.plates = !self.state.plates,
             KeyCode::F11 => {
                 if let Some(session) = &self.session {
                     let next = match session.window.fullscreen() {
@@ -244,82 +271,113 @@ impl App {
         let height = self.session.as_ref().expect("session").config.height as f32;
         View {
             camera: self.pilot.camera(),
-            sun: sun_at(self.hours),
+            sun: sun_at(self.hours, self.tilt),
             time: self.started.elapsed().as_secs_f64(),
             delta,
+            wind: self.wind,
             clearance: self.pilot.clearance(ground),
             snap: self.fresh < 2,
             cut: self.fresh == 0,
             // Shade about 1440 lines and let temporal upscaling fill the rest.
             scale: self.options.scale.unwrap_or((1440.0 / height).min(1.0)),
-            era: self.era(),
+            show: self.show(),
         }
     }
 
-    fn era(&self) -> Era {
-        let now = self.now as f32;
-        let mut era = Era::passing(now);
-        if let Stage::Land(age) = self.stage {
-            // Clouds gather again once time stands still.
+    fn show(&self) -> Show {
+        let mut show = Show {
+            swirl: self.swirl as f32,
+            ..Show::FILM
+        };
+        if self.stage == Stage::Land {
+            // Clouds gather again once time has slowed down.
             let calm = (self.landed / 2.5).min(1.0) as f32;
-            let cloud = era.cloud + (1.0 - era.cloud) * calm * calm * (3.0 - 2.0 * calm);
-            era = Era {
-                cloud,
-                ..Era::at(age)
-            };
+            show = Show::LAND;
+            show.cloud = Show::FILM.cloud
+                + (show.cloud - Show::FILM.cloud) * calm * calm * (3.0 - 2.0 * calm);
         }
         // Seen from close up, the lines would only hide the land.
         let far = ((self.pilot.altitude() - 0.5e6) / 1.5e6).clamp(0.0, 1.0) as f32;
-        era.plates = self.state.plates_shown * far;
-        era
+        show.plates = self.state.plates_shown * far;
+        show
     }
 
-    /// Follow another planet from its beginning.
+    /// Watch another planet: from where it was left, or new.
     fn change_planet(&mut self, seed: i32) {
-        self.chronicle = Chronicle::open(seed, END);
+        self.life = Life::open(seed, self.options.frames.is_none() || self.options.keep);
+        self.begun = false;
         self.now = 0.0;
+        self.scene = 0.0;
         self.stage = Stage::Film;
         self.builder = None;
         self.rising = self.pilot.altitude() < FILM_START;
-        let state = &mut self.state;
-        state.seed = seed;
-        state.time.playing = true;
-        state.time.curve.clear();
+        self.state.seed = seed;
+        self.state.draft = seed;
+        if !pace::moves_land(self.state.pace.hand) {
+            self.state.pace.toggle();
+        }
         if let Some(session) = &mut self.session {
             session.renderer.film.rewind();
         }
     }
 
-    /// Let millions of years pass, or carve and enter the world at which they stopped.
+    /// Move the sun and the clouds as fast as time runs, but never so fast that they flicker.
+    fn pass_days(&mut self, dt: f64) {
+        let hand = self.state.pace.hand;
+        let rate = pace::rate(hand);
+        self.wind += pace::wind(hand) * dt;
+        if pace::moves_land(hand) {
+            // One storm for a hundred million years would look frozen.
+            self.swirl = (self.swirl + dt * 0.05).rem_euclid(std::f64::consts::TAU);
+        }
+        let days = pace::sun_moves(hand);
+        self.hours += rate * days * dt / 3600.0;
+        let up = self.pilot.position.normalize();
+        let zone = up.y.atan2(up.x) / std::f64::consts::TAU * 24.0;
+        // Once days would flicker it stays a clear morning wherever one looks.
+        let off = (9.5 - self.hours - zone + 12.0).rem_euclid(24.0) - 12.0;
+        self.hours += off * (1.0 - days) * (1.0 - (-1.5 * dt).exp());
+        let seasons = pace::seasons_move(hand);
+        self.season = (self.season + rate * seasons * dt / pace::YEAR).rem_euclid(1.0);
+        let tilt = 23.4 * (self.season * std::f64::consts::TAU).sin();
+        let goal = MILD + (tilt - MILD) * seasons;
+        self.tilt += (goal - self.tilt) * (1.0 - (-6.0 * dt).exp());
+    }
+
+    /// Let millions of years pass, or carve and enter the world at which they slowed down.
     fn pass_time(&mut self, dt: f64) {
         if let Some(seed) = self.state.wanted.take() {
             self.change_planet(seed);
         }
-        let recorded = f64::from(self.chronicle.recorded());
-        let altitude = self.pilot.altitude();
-        let time = &mut self.state.time;
-        let mut moved = false;
-        if let Some(to) = time.seek.take() {
-            self.now = f64::from(to).min(recorded);
-            moved = true;
+        self.pass_days(dt);
+        self.landed += dt;
+        self.state.growing = None;
+        if !self.begun {
+            let Some(at) = self.life.begun() else {
+                self.state.growing = Some(self.life.grown());
+                return;
+            };
+            self.begun = true;
+            if self.pilot.altitude() > FILM_START
+                && let Some(moment) = self.life.moment((at / life::EVERY) as i64)
+            {
+                let side = life::land_side(&moment);
+                self.pilot = Pilot::new(side, self.pilot.altitude(), 0.0, -89.0);
+                self.hours = 9.5 - side.y.atan2(side.x) / std::f64::consts::TAU * 24.0;
+                self.fresh = 0;
+            }
+            self.now = at;
+            self.scene = at;
         }
-        if time.playing && !self.rising {
-            if altitude > FILM_STOP {
-                let next = self.now + dt * f64::from(time.speed);
-                if next >= f64::from(END) {
-                    time.playing = false;
-                }
-                moved |= next.min(recorded) > self.now;
-                self.now = next.min(recorded).max(self.now);
-            } else if self.stage == Stage::Film {
+        let altitude = self.pilot.altitude();
+        let deep = pace::moves_land(self.state.pace.hand);
+        if deep && !self.rising && altitude < FILM_STOP {
+            if self.stage == Stage::Film {
                 // Flying down is asking for this moment.
-                time.playing = false;
+                self.state.pace.toggle();
             } else {
                 self.rising = true;
             }
-        }
-        if moved && altitude < FILM_START {
-            self.rising = true;
         }
         if self.rising {
             self.pilot.rise(FILM_START * 2.2, dt);
@@ -327,56 +385,63 @@ impl App {
                 self.rising = false;
             }
         }
-        if moved || time.playing {
+        let deep = pace::moves_land(self.state.pace.hand);
+        if !(deep && self.rising) {
+            let next = self.now + pace::deep(self.state.pace.hand) * dt;
+            self.now = next.min(self.life.latest()).max(self.now);
+        }
+        if deep && (!self.rising || self.pilot.altitude() > FILM_FLOOR * 1.5) {
+            self.scene = self.now;
             self.still = 0.0;
             self.stage = Stage::Film;
             self.builder = None;
         } else {
             self.still += dt;
         }
-        self.landed += dt;
+        self.life.watch(self.scene);
         let Some(session) = &mut self.session else {
             return;
         };
-        // Up to the moment recorded so far, whole years only: that is how carved worlds are named.
-        let age = self.now.round() as f32;
         if self.stage == Stage::Film && self.still > 0.35 && self.builder.is_none() {
-            self.now = f64::from(age);
+            // Whole millions of years only: that is how carved worlds are named.
+            self.scene = self.scene.round().min(self.life.latest());
             if session
                 .renderer
                 .film
-                .show(&session.gpu, &self.chronicle, age, None)
+                .show(&session.gpu, &self.life, self.scene, None)
                 .is_some()
             {
                 self.builder = Some(Builder::start(
                     &session.gpu,
                     &session.renderer.film,
-                    self.chronicle.seed,
-                    age,
+                    self.life.seed,
+                    self.scene,
                 ));
             }
         }
         if let Some(builder) = &self.builder {
-            match builder.ready.try_recv() {
+            let problem = match builder.ready.try_recv() {
                 Ok(Ok(world)) => {
                     session.renderer.settle_on(&session.gpu, world);
-                    self.stage = Stage::Arriving(builder.age);
+                    // Its weather belongs to this land.
+                    self.swirl = 0.0;
+                    self.stage = Stage::Arriving;
                     self.builder = None;
+                    None
                 }
-                Ok(Err(error)) => {
-                    self.state.problem = Some(format!("This moment cannot be visited: {error}"));
-                    self.stage = Stage::Arriving(-1.0);
-                    self.builder = None;
-                }
+                Ok(Err(error)) => Some(format!("This moment cannot be visited: {error}")),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.state.problem = Some(String::from("This moment cannot be visited."));
-                    self.stage = Stage::Arriving(-1.0);
-                    self.builder = None;
+                    Some(String::from("This moment cannot be visited."))
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if problem.is_some() {
+                self.state.problem = problem;
+                self.stage = Stage::Lost;
+                self.builder = None;
             }
         }
-        self.state.carving = self.builder.is_some() || matches!(self.stage, Stage::Arriving(_));
+        self.state.carving = self.builder.is_some() || self.stage == Stage::Arriving;
     }
 
     fn photograph(&mut self) {
@@ -407,7 +472,13 @@ impl App {
         let dt = real.min(0.05);
         self.slow.push(real as f32 * 1e3);
         let sun = self.held(KeyCode::BracketRight) - self.held(KeyCode::BracketLeft);
-        self.hours += sun * dt * 1.5 + if self.state.flowing { dt / 60.0 } else { 0.0 };
+        self.hours += sun * dt * 1.5;
+        let faster = self.held(KeyCode::Period) - self.held(KeyCode::Comma);
+        if faster != 0.0 {
+            self.state
+                .pace
+                .set(self.state.pace.hand + (faster * dt * 0.25) as f32);
+        }
         let input = Input {
             thrust: DVec3::new(
                 self.held(KeyCode::KeyD) - self.held(KeyCode::KeyA),
@@ -437,7 +508,7 @@ impl App {
         }
         self.pilot
             .update(input, session.ground, &session.solids, dt);
-        if !matches!(self.stage, Stage::Land(_)) {
+        if self.stage != Stage::Land {
             self.pilot.keep_above(FILM_FLOOR);
         }
         if self.frame == 120
@@ -445,30 +516,36 @@ impl App {
         {
             self.state.wanted = Some(seed);
         }
+        if self.options.toggle == Some(self.frame) {
+            self.state.pace.toggle();
+        }
         self.pass_time(dt);
-        let shown = f32::from(u8::from(self.state.time.plates));
+        let shown = f32::from(u8::from(self.state.plates));
         self.state.plates_shown += (shown - self.state.plates_shown) * (dt as f32 * 6.0).min(1.0);
         let view = self.view(dt as f32);
         let Some(session) = &mut self.session else {
             return;
         };
         match self.stage {
-            Stage::Land(_) => {
+            Stage::Land => {
                 session
                     .renderer
                     .stream(&session.gpu, &view.camera, view.clearance, 10);
             }
-            Stage::Arriving(age) if age >= 0.0 => {
+            Stage::Arriving => {
                 let left = session
                     .renderer
                     .stream(&session.gpu, &view.camera, view.clearance, 24);
                 if left == 0 && !session.renderer.planet.leaves.is_empty() {
-                    self.stage = Stage::Land(age);
+                    self.stage = Stage::Land;
                     self.landed = 0.0;
-                    println!("arrived in year {age} million in frame {}", self.frame);
+                    println!(
+                        "arrived in year {:.0} million in frame {}",
+                        self.scene, self.frame
+                    );
                 }
             }
-            _ => {}
+            Stage::Film | Stage::Lost => {}
         }
         // The film also feeds the plate overlay and the facts of a world one stands on.
         {
@@ -479,7 +556,7 @@ impl App {
                 session
                     .renderer
                     .film
-                    .show(&session.gpu, &self.chronicle, self.now as f32, eye)
+                    .show(&session.gpu, &self.life, self.scene, eye)
             {
                 self.state.facts = facts;
             }
@@ -495,12 +572,9 @@ impl App {
             _ => return,
         };
         let up = self.pilot.position.normalize();
-        self.state.place = matches!(self.stage, Stage::Land(_))
-            .then(|| ui::place(&session.renderer.planet.bake, up));
-        let time = &mut self.state.time;
-        time.now = self.now as f32;
-        time.recorded = self.chronicle.recorded();
-        time.curve.extend(self.chronicle.glances(time.curve.len()));
+        self.state.place =
+            (self.stage == Stage::Land).then(|| ui::place(&session.renderer.planet.bake, up));
+        self.state.elapsed = self.now;
         let points = session.input.egui_ctx().pixels_per_point();
         self.state.arrows = arrows(
             &view,
@@ -514,8 +588,7 @@ impl App {
             camera: &view.camera,
             clearance: view.clearance,
             sun: view.sun,
-            now: self.now as f32,
-            land: matches!(self.stage, Stage::Land(_)).then_some(&session.renderer.planet.bake),
+            land: (self.stage == Stage::Land).then_some(&session.renderer.planet.bake),
             volume: if self.state.muted {
                 0.0
             } else {
@@ -554,15 +627,15 @@ impl App {
                 format!("{clearance:.0} m")
             };
             session.window.set_title(&format!(
-                "Terra · planet {} · year {:.0} million · {height} up · {:.0} fps",
+                "Terra · planet {} · {:.0} million years · {height} up · {:.0} fps",
                 self.state.seed,
                 self.now,
                 1000.0 / times[30]
             ));
             if self.options.frames.is_some() {
                 println!(
-                    "frame {}: median {:.1} ms, worst {:.1} ms, {} tiles",
-                    self.frame, times[30], times[59], session.renderer.stats.leaves
+                    "frame {}: median {:.1} ms, worst {:.1} ms, {} tiles, {height} up, year {:.1} million",
+                    self.frame, times[30], times[59], session.renderer.stats.leaves, self.now
                 );
             }
         }
@@ -574,7 +647,7 @@ impl App {
 
 /// Arrows on screen for where plates head, in interface points.
 fn arrows(view: &View, facts: &film::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
-    if view.era.plates < 0.05 {
+    if view.show.plates < 0.05 {
         return Vec::new();
     }
     let clip = view.camera.clip_from_view(size[0] / size[1]);
@@ -607,7 +680,7 @@ fn arrows(view: &View, facts: &film::Facts, size: [f32; 2]) -> Vec<ui::Arrow> {
                 from: place(from)?,
                 to: place(to)?,
                 speed,
-                ink: view.era.plates,
+                ink: view.show.plates,
             })
         })
         .collect()

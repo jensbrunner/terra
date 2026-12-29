@@ -154,7 +154,9 @@ pub(crate) struct Flow {
     pub drained: Vec<f32>,
 }
 
-fn route(size: usize, height: &[f32], rain: &[f32]) -> Flow {
+/// Fill every hollow to its brim, one cell after the other from the coast up. Returns the filled
+/// height, where the water that filled it came from, and the order it came in.
+fn flood(size: usize, height: &[f32]) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
     let count = height.len();
     let mut filled = height.to_vec();
     let mut receiver: Vec<u32> = (0..count as u32).collect();
@@ -186,6 +188,23 @@ fn route(size: usize, height: &[f32], rain: &[f32]) -> Flow {
             }
         }
     }
+    (filled, receiver, order)
+}
+
+/// Where water runs. `carved` land has been through this before: it has no hollows left, so sorting
+/// it by height does what the flood would, on all threads.
+fn route(size: usize, height: &[f32], rain: &[f32], carved: bool) -> Flow {
+    let count = height.len();
+    let (filled, receiver, order) = if carved {
+        let mut order: Vec<u32> = (0..count as u32)
+            .into_par_iter()
+            .filter(|&i| height[i as usize] > 0.0)
+            .collect();
+        order.par_sort_unstable_by_key(|&i| (height[i as usize].to_bits(), i));
+        (height.to_vec(), (0..count as u32).collect(), order)
+    } else {
+        flood(size, height)
+    };
     // Prefer the steepest descent over the flood parent; ascending order still holds.
     let steepest: Vec<u32> = (0..count)
         .into_par_iter()
@@ -306,8 +325,8 @@ pub fn bake(land: &Fields) -> Bake {
         };
         let km = (PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2 / n as f64 / 1000.0) as f32;
         // Large valleys are found on the small grid, where a pass costs next to nothing.
-        for _ in 0..[4, 8, 24][level] {
-            let f = route(n, &height, rain);
+        for pass in 0..[4, 8, 24][level] {
+            let f = route(n, &height, rain, pass > 0);
             for &i in &f.order {
                 let i = i as usize;
                 let r = f.receiver[i] as usize;

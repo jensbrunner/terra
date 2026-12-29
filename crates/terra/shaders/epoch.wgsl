@@ -7,8 +7,7 @@
 const QUARTER_PI: f32 = 0.78539816339;
 
 struct Epoch {
-    mix_: f32, n: i32, size: i32, now: f32,
-    molten: f32, wet: f32, steam: f32, spare: f32,
+    mix_: f32, n: i32, size: i32, spare: f32,
     eye: vec4f,                     // where from, and the cosine beyond which nothing is seen
 };
 // Rotations as quaternions: from the world now to the rock's own frame, and from there to the
@@ -129,7 +128,7 @@ fn land_of(r: Rock, shape: vec4f, ground: vec4f) -> Land {
     // A broad shallow shelf before the slope.
     var h = bed;
     if (bed < 0.0) { h = bed * max(smoothstep(0.0, -900.0, bed), 0.15); }
-    h += (shape.w - 0.30) * 6200.0 * relief * (1.0 - 0.75 * epoch.molten);
+    h += (shape.w - 0.30) * 6200.0 * relief;
     h += ground.y * 1150.0 * (1.0 - upland) * smoothstep(-2500.0, -400.0, bed);
     h += ground.x * (160.0 + 900.0 * relief);
     h += (shape.w - 0.4) * 500.0 * smoothstep(-1500.0, -3000.0, bed);
@@ -139,7 +138,7 @@ fn land_of(r: Rock, shape: vec4f, ground: vec4f) -> Land {
     // Woods end in groves and clearings, not at a line.
     let grove = clamp(wet.y + (ground.y * 0.9 + ground.x * 0.7) * 4.0 * wet.y * (1.0 - wet.y), 0.0, 1.0);
     let moist = wet.x * (1.0 + 0.5 * clamp(ground.y + ground.x * 0.5, -0.8, 0.8));
-    return Land(h, vec4f(warmth, moist + epoch.steam * 3.0, 0.0, relief),
+    return Land(h, vec4f(warmth, moist, 0.0, relief),
         vec4f(grove, clamp(wet.z + (wet.y - grove) * 0.6, 0.0, 1.0), ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0)), r.edge * k);
 }
 

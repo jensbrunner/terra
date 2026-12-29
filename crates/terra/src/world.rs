@@ -15,14 +15,14 @@ use crate::{
 };
 
 /// Bump whenever `bake.rs` changes its output or layout.
-const CACHE_VERSION: u32 = 8;
+const CACHE_VERSION: u32 = 9;
 /// Baked worlds kept on disk.
 const KEPT: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldId {
     pub seed: i32,
-    /// Million years since the planet formed.
+    /// Million years since the planet was first seen.
     pub age_myr: u32,
     pub size: usize,
 }
@@ -31,7 +31,7 @@ impl Default for WorldId {
     fn default() -> Self {
         Self {
             seed: 31,
-            age_myr: terra_core::planet::TODAY as u32,
+            age_myr: 0,
             size: crate::film::SIZE,
         }
     }
