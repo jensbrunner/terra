@@ -15,7 +15,7 @@ What it looks and feels like to explore wins over scientific fidelity.
 3. Look, always, at full size as well as on the contact sheet:
 
    ```sh
-   cargo run --release -- shots                      # 19 fixed views → build/look/now
+   cargo run --release -- shots                      # 21 fixed views → build/look/now
    cargo run --release -- shots --only coast,peak    # a few of them
    cargo run --release -- shots --at beach,0,0,3,50,-8,30,-50,101.3   # any view, at any second
    cargo run --release -- sheet build/look/before/x.png build/look/now/x.png

@@ -115,8 +115,11 @@ fn solid_light(pixel: vec2<i32>, at: vec3f, ray: vec3f, sunk: f32, dither: f32) 
 fn reflection(at: vec3f, toward: vec3f, up: vec3f, rough: f32, dither: f32) -> vec3f {
     let climb = dot(toward, up);
     let dir = normalize(toward + up * max(0.0, 0.015 - climb) * 2.0);
-    let sky = textureSampleLevel(mirror, linear, dome_uv(dir), 0.0).rgb;
     let distance = length(at);
+    // The mirror shows the sky over the camera. High up that is space, and far off the sky is another one.
+    let foreign = max(smoothstep(4000.0, 14000.0, frame.altitude), smoothstep(6.0e4, 3.0e5, distance));
+    let own = textureSampleLevel(mirror, linear, dome_uv(dir), 0.0).rgb;
+    let sky = mix(own, SUN_LIGHT * sky_irradiance(0.0, dot(up, frame.sun)) / PI, foreign);
     if (distance > 6000.0 || climb > 0.6) { return sky; }
     var t = 0.02 * distance + 0.5;
     for (var i = 0; i < 14; i++) {
@@ -216,7 +219,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let near = sea_t < SURF_REACH && frame.altitude < 6000.0;
         var w = Water(0.0, vec2f(0.0), 0.0, sea.sheets[0].w + sea.sheets[1].w + sea.sheets[2].w);
         if (near) { w = sea_surface(on, texel); }
-        let l = light_at(on, normalize(frame.up + on / RADIUS), dither);
+        let l = light_at(on, normalize(frame.up * (RADIUS + frame.altitude) + on), dither);
         let n = normalize(l.up - sea.east * w.slope.x - sea.north * w.slope.y);
         // The bed shifts with the surface it is seen through.
         var place_ = pixel;

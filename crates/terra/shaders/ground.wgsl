@@ -85,6 +85,8 @@ fn fragment(in: Vertex) -> Gbuffer {
     let crease = data.z;
     let water = data.w;
     if (water > 0.0) { return Gbuffer(vec4f(0.0), vec4f(n, -water)); }
+    // Between coarse samples water blends into land by way of "bank"; no bank is that wide.
+    let bank = mix(water, -1.0, smoothstep(8.0, 40.0, t.texel));
 
     let uv = t.uv + in.angle * t.uv_scale;
     let climate = textureSampleLevel(bake_climate, linear, uv, t.face, 0.0);
@@ -100,7 +102,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let patches = sample_at(j, SNOW, 512.0).height - 0.5 + broad * 0.7;
     let small = sample_at(j, SOIL, 64.0).tone - 0.5;
 
-    let c = cover_at(Place(in.height, steep, crease, water, climate, life, base, broad, patches, small));
+    let c = cover_at(Place(in.height, steep, crease, bank, climate, life, base, broad, patches, small));
     let rock = c.rock;
     let snow = c.snow;
     // Seen from among the trees there is no canopy, only the forest floor.

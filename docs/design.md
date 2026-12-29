@@ -85,6 +85,8 @@ cull → shadow → ground → clouds → waves → mirror → light → expose 
   simulated rain, plus tileable 3D noise. `march.wgsl` marches it, at half
   size for the view and very small for reflections, with long strides through clear air. Where a pixel is wider than the noise, density becomes a veil
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land.
+  The noise repeats every 8 and 32 km; a slow shift of each copy keeps that from showing as a
+  weave. The shift must come from a blurred field, or it smears clouds into curls.
 - **Upscaling.** About 1440 lines are shaded with sub-pixel jitter and accumulated at
   output resolution.
 - **Changing worlds.** `app.rs` builds a second `Renderer` on its own thread, from simulation

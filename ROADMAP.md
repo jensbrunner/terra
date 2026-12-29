@@ -64,6 +64,9 @@ Next here: watch deep time as a sequence, sound, collision with trees.
   vanish, and tall ones stand up when seen from space.
 - *Rivers.* They swing in loops scaled to their width and start as trickles.
 - *Taking off.* Look up and press W, or hold E or Space.
+- *Seen from orbit, afterwards.* The new sea lost its sunlight outside a circle, because "up" at
+  the water was worked out as if the camera stood at sea level. Rivers had pale double outlines,
+  and cloud noise repeated in a weave. All three are fixed, and two orbit views now watch for them.
 
 4K flight, two runs: median 8.20 ms · p95 9.76 · p99 11.69 · worst 12.22;
 median 8.45 ms · p95 9.87 · p99 10.38 · worst 11.92. The worst frame is over the 11 ms limit
