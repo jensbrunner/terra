@@ -15,7 +15,7 @@ use terra_world::carve::Fields;
 
 use terra_world::life::{EVERY, Life};
 
-use crate::gpu::{Gpu, Layout, Slot};
+use crate::gpu::{Gpu, Layout, Slot, array_view, dispatch};
 
 /// Texels along a cube face edge, the same as the carved world that follows.
 pub use terra_world::carve::SIZE;
@@ -127,12 +127,6 @@ impl Painter {
                     | TextureUsages::COPY_SRC,
             )
         };
-        let view = |t: &Texture| {
-            t.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            })
-        };
         let images = [
             map("globe height", STRIDE, TextureFormat::R32Float),
             map("globe climate", STRIDE, HALF),
@@ -143,7 +137,7 @@ impl Painter {
             map("rock shape", HOME + 4, HALF),
             map("rock ground", HOME + 4, HALF),
         ];
-        let home = [view(&home[0]), view(&home[1])];
+        let home = home.map(|t| array_view(&t));
         paint_home(gpu, &home);
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         Self {
@@ -160,9 +154,9 @@ impl Painter {
             names: gpu.buffer("terrane names", (2 * SLOTS * 4) as u64, storage),
             home,
             linear: linear.clone(),
-            textures: [view(&images[0]), view(&images[1]), view(&images[2])],
+            textures: images.each_ref().map(array_view),
             images,
-            strata: view(&strata),
+            strata: array_view(&strata),
             loaded: [None, None],
             drifts: Vec::new(),
             whole: None,
@@ -354,14 +348,10 @@ impl Painter {
         };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.paint);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(STRIDE.div_ceil(8), STRIDE.div_ceil(8), 6);
-        }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(|encoder| {
+            let groups = [STRIDE.div_ceil(8), STRIDE.div_ceil(8), 6];
+            dispatch(encoder, &self.paint, 0, &[group], groups);
+        });
     }
 
     /// Ask for the maps on screen, to carve rivers into them elsewhere.
@@ -440,15 +430,10 @@ fn paint_home(gpu: &Gpu, out: &[TextureView; 2]) {
         ],
     );
     let pipeline = gpu.compute(&gpu.module("home"), "paint", &[&layout]);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
+    gpu.submit(|encoder| {
         let groups = (HOME + 4).div_ceil(8);
-        pass.dispatch_workgroups(groups, groups, 6);
-    }
-    gpu.queue.submit([encoder.finish()]);
+        dispatch(encoder, &pipeline, 0, &[&group], [groups, groups, 6]);
+    });
 }
 
 /// Where a plate heads, as an arrow on the unit sphere, and its speed in cm a year.

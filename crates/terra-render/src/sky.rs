@@ -6,7 +6,7 @@ use super::{
     common::{HDR, attachment, screen, target},
     timer::Timer,
 };
-use crate::gpu::{Gpu, Layout, Raster, Slot};
+use crate::gpu::{Gpu, Layout, Raster, Slot, dispatch};
 
 /// Transmittance, multiple scattering and irradiance, worked out once.
 pub fn luts(gpu: &Gpu, linear: &Sampler) -> [TextureView; 3] {
@@ -81,15 +81,10 @@ fn build_luts(gpu: &Gpu, luts: &[TextureView; 3], linear: &Sampler) {
             ],
         );
         let pipeline = gpu.compute(&module, entry, &[&write, &read]);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &outputs, &[]);
-            pass.set_bind_group(1, &inputs, &[]);
-            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-        }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(|encoder| {
+            let groups = [size[0].div_ceil(8), size[1].div_ceil(8), 1];
+            dispatch(encoder, &pipeline, 0, &[&outputs, &inputs], groups);
+        });
     }
 }
 

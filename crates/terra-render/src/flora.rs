@@ -11,10 +11,10 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 use crate::{
-    gpu::{Gpu, Layout, Raster, Slot},
+    gpu::{Gpu, Layout, Raster, Slot, array_view, dispatch, layer_view, mip_view, on_read},
     plants,
     probe::Solid,
     tree::{Tile, TileKey, TileTree},
@@ -162,31 +162,24 @@ impl Flora {
             indices.extend(model.indices.iter().map(|i| i + first));
             kinds.push([model.height, model.reach, reach[0], reach[1]]);
         }
-        let fixed = |label, bytes: &[u8], usage| {
-            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage,
-            })
-        };
-        let corners = fixed(
+        let corners = gpu.filled(
             "plant corners",
             bytemuck::cast_slice(&corners),
             BufferUsages::STORAGE,
         );
-        let indices = fixed(
+        let indices = gpu.filled(
             "plant indices",
             bytemuck::cast_slice(&indices),
             BufferUsages::INDEX,
         );
-        let kinds = fixed(
+        let kinds = gpu.filled(
             "plant kinds",
             bytemuck::cast_slice(&kinds),
             BufferUsages::STORAGE,
         );
 
         let list = |list: u32, kind: u32, cascade: u32| {
-            let data = fixed(
+            let data = gpu.filled(
                 "plant list",
                 bytemuck::bytes_of(&[list, kind, cascade, 0]),
                 BufferUsages::UNIFORM,
@@ -372,28 +365,18 @@ impl Flora {
         gpu.queue
             .write_buffer(&self.near.groves, 0, bytemuck::cast_slice(&groves));
         gpu.queue.write_buffer(&self.near.found, 0, &[0; 16]);
-        let size = self.near.found.size();
-        let read = gpu.buffer(
-            "near read",
-            size,
-            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-        );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipelines.near);
-            pass.set_bind_group(0, scene, &[]);
-            pass.set_bind_group(1, &self.near.group, &[]);
-            pass.dispatch_workgroups(PER_GROVE as u32 / 64, groves.len() as u32, 1);
-        }
-        encoder.copy_buffer_to_buffer(&self.near.found, 0, &read, 0, size);
+        dispatch(
+            &mut encoder,
+            &self.pipelines.near,
+            0,
+            &[scene, &self.near.group],
+            [PER_GROVE as u32 / 64, groves.len() as u32, 1],
+        );
+        let read = gpu.copy_out(&mut encoder, &self.near.found);
         gpu.queue.submit([encoder.finish()]);
         let send = self.near.answers.0.clone();
-        let mapped = read.clone();
-        read.map_async(MapMode::Read, .., move |result| {
-            result.expect("map near solids");
-            let view = mapped.get_mapped_range(..).expect("mapped range");
-            let words: Vec<[u32; 4]> = bytemuck::pod_collect_to_vec(&view);
+        on_read(read, move |words: Vec<[u32; 4]>| {
             // The spare words of the header round it up to two rows.
             let count = (words[0][0] as usize).min(NEAR_SOLIDS);
             let solids = words[2..2 + count]
@@ -476,15 +459,15 @@ impl Flora {
         if !jobs.is_empty() {
             gpu.queue
                 .write_buffer(&self.jobs, 0, bytemuck::cast_slice(&jobs));
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.pipelines.plant);
-                pass.set_bind_group(0, scene, &[]);
-                pass.set_bind_group(1, &self.plant_group, &[]);
-                pass.dispatch_workgroups(PER_GROVE as u32 / 64, jobs.len() as u32, 1);
-            }
-            gpu.queue.submit([encoder.finish()]);
+            gpu.submit(|encoder| {
+                dispatch(
+                    encoder,
+                    &self.pipelines.plant,
+                    0,
+                    &[scene, &self.plant_group],
+                    [PER_GROVE as u32 / 64, jobs.len() as u32, 1],
+                );
+            });
         }
         waiting
     }
@@ -610,30 +593,13 @@ impl Pipelines {
 fn leaf_texture(gpu: &Gpu) -> TextureView {
     let (texels, levels) = plants::leaves();
     let size = plants::LEAF_SIZE as u32;
-    gpu.device
-        .create_texture_with_data(
-            &gpu.queue,
-            &TextureDescriptor {
-                label: Some("leaves"),
-                size: Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: plants::LEAF_LAYERS as u32,
-                },
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rg8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(&texels),
-        )
-        .create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        })
+    array_view(&gpu.painted(
+        "leaves",
+        [size, size, plants::LEAF_LAYERS as u32],
+        levels,
+        TextureFormat::Rg8Unorm,
+        bytemuck::cast_slice(&texels),
+    ))
 }
 
 /// Photograph the first kinds from a hemisphere of directions.
@@ -651,22 +617,16 @@ fn capture(
 ) -> [TextureView; 2] {
     const DEPTH: TextureFormat = TextureFormat::Depth32Float;
     let atlas = ["card colour", "card normal"].map(|label| {
-        gpu.device.create_texture(&TextureDescriptor {
-            label: Some(label),
-            size: Extent3d {
-                width: ATLAS,
-                height: ATLAS,
-                depth_or_array_layers: CARDS,
-            },
-            mip_level_count: ATLAS_LEVELS,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: CARD,
-            usage: TextureUsages::RENDER_ATTACHMENT
+        gpu.mipped(
+            label,
+            [ATLAS, ATLAS, CARDS],
+            ATLAS_LEVELS,
+            TextureDimension::D2,
+            CARD,
+            TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::STORAGE_BINDING
                 | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
+        )
     });
     let depth = gpu
         .texture(
@@ -700,22 +660,13 @@ fn capture(
     );
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     for kind in 0..CARDS {
-        let data = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("card kind"),
-            contents: bytemuck::bytes_of(&[0, kind, 0, 0]),
-            usage: BufferUsages::UNIFORM,
-        });
+        let data = gpu.filled(
+            "card kind",
+            bytemuck::bytes_of(&[0, kind, 0, 0]),
+            BufferUsages::UNIFORM,
+        );
         let list = gpu.bind(list_layout, &[("draw", data.as_entire_binding())]);
-        let layer = |i: usize| {
-            atlas[i].create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2),
-                base_array_layer: kind,
-                array_layer_count: Some(1),
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
-        let layers = [layer(0), layer(1)];
+        let layers = [0, 1].map(|i: usize| layer_view(&atlas[i], kind));
         let color = |i: usize| {
             Some(RenderPassColorAttachment {
                 view: &layers[i],
@@ -756,19 +707,11 @@ fn capture(
     ]);
     let halve = gpu.compute(&gpu.module("cards"), "halve", &[&halve_layout]);
     for level in 1..ATLAS_LEVELS {
-        let mip = |i: usize, level| {
-            atlas[i].create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
         let views = [
-            mip(0, level - 1),
-            mip(1, level - 1),
-            mip(0, level),
-            mip(1, level),
+            mip_view(&atlas[0], level - 1),
+            mip_view(&atlas[1], level - 1),
+            mip_view(&atlas[0], level),
+            mip_view(&atlas[1], level),
         ];
         let group = gpu.bind(
             &halve_layout,
@@ -779,17 +722,9 @@ fn capture(
                 ("to_normal", BindingResource::TextureView(&views[3])),
             ],
         );
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&halve);
-        pass.set_bind_group(0, &group, &[]);
         let groups = (ATLAS >> level).div_ceil(8);
-        pass.dispatch_workgroups(groups, groups, CARDS);
+        dispatch(&mut encoder, &halve, 0, &[&group], [groups, groups, CARDS]);
     }
     gpu.queue.submit([encoder.finish()]);
-    atlas.map(|a| {
-        a.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        })
-    })
+    atlas.map(|a| array_view(&a))
 }

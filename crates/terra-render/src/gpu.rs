@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-use wgpu::{naga, *};
+use wgpu::{naga, util::DeviceExt, *};
 
 use crate::constants;
 
@@ -78,20 +78,68 @@ impl Gpu {
         format: TextureFormat,
         usage: TextureUsages,
     ) -> Texture {
+        self.device
+            .create_texture(&descriptor(label, size, 1, format, usage))
+    }
+
+    /// A texture with smaller copies of itself; in three dimensions if asked.
+    pub fn mipped(
+        &self,
+        label: &str,
+        size: [u32; 3],
+        levels: u32,
+        dimension: TextureDimension,
+        format: TextureFormat,
+        usage: TextureUsages,
+    ) -> Texture {
         self.device.create_texture(&TextureDescriptor {
-            label: Some(label),
-            size: Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: size[2],
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
+            dimension,
+            ..descriptor(label, size, levels, format, usage)
         })
+    }
+
+    /// A texture to sample, holding these texels: layer by layer, each with all its levels.
+    pub fn painted(
+        &self,
+        label: &str,
+        size: [u32; 3],
+        levels: u32,
+        format: TextureFormat,
+        texels: &[u8],
+    ) -> Texture {
+        self.device.create_texture_with_data(
+            &self.queue,
+            &descriptor(label, size, levels, format, TextureUsages::TEXTURE_BINDING),
+            util::TextureDataOrder::LayerMajor,
+            texels,
+        )
+    }
+
+    /// A buffer that starts with these bytes.
+    pub fn filled(&self, label: &str, bytes: &[u8], usage: BufferUsages) -> Buffer {
+        self.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytes,
+            usage,
+        })
+    }
+
+    /// Record some work and hand it to the GPU.
+    pub fn submit(&self, record: impl FnOnce(&mut CommandEncoder)) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        record(&mut encoder);
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Have `source` copied, at this point of the work, to a new buffer that can be read.
+    pub fn copy_out(&self, encoder: &mut CommandEncoder, source: &Buffer) -> Buffer {
+        let read = self.buffer(
+            "read back",
+            source.size(),
+            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        );
+        encoder.copy_buffer_to_buffer(source, 0, &read, 0, source.size());
+        read
     }
 
     pub fn buffer(&self, label: &str, size: u64, usage: BufferUsages) -> Buffer {
@@ -225,6 +273,85 @@ impl Gpu {
                 cache: None,
             })
     }
+}
+
+fn descriptor(
+    label: &str,
+    size: [u32; 3],
+    levels: u32,
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> TextureDescriptor<'_> {
+    TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: size[2],
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    }
+}
+
+/// The whole of a texture as an array, even one of a single layer.
+pub fn array_view(texture: &Texture) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// One level of a flat array or of a volume.
+pub fn mip_view(texture: &Texture, level: u32) -> TextureView {
+    let flat = texture.dimension() == TextureDimension::D2;
+    texture.create_view(&TextureViewDescriptor {
+        dimension: flat.then_some(TextureViewDimension::D2Array),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+/// The largest level of one layer, to draw into.
+pub fn layer_view(texture: &Texture, layer: u32) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+/// One compute pass: `groups` are bound from index `first` on.
+pub fn dispatch(
+    encoder: &mut CommandEncoder,
+    pipeline: &ComputePipeline,
+    first: u32,
+    groups: &[&BindGroup],
+    [x, y, z]: [u32; 3],
+) {
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    for (index, group) in (first..).zip(groups) {
+        pass.set_bind_group(index, *group, &[]);
+    }
+    pass.dispatch_workgroups(x, y, z);
+}
+
+/// Hand what a buffer of [`Gpu::copy_out`] holds to `then`, once the GPU has got there.
+pub fn on_read<T: bytemuck::Pod>(read: Buffer, then: impl FnOnce(Vec<T>) + Send + 'static) {
+    let mapped = read.clone();
+    read.map_async(MapMode::Read, .., move |result| {
+        result.expect("map readback");
+        let view = mapped.get_mapped_range(..).expect("mapped range");
+        then(bytemuck::pod_collect_to_vec(&view));
+    });
 }
 
 pub struct Module {

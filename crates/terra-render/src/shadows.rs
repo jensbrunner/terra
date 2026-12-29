@@ -1,7 +1,7 @@
 //! The cascaded shadow map: what stands between the ground and the sun.
 
 use glam::{DVec3, Mat4};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 use super::{
     View,
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     flora::Flora,
-    gpu::{Gpu, Layout, Raster, Slot},
+    gpu::{Gpu, Layout, Raster, Slot, layer_view},
     tree::Leaf,
 };
 
@@ -92,19 +92,13 @@ impl Shadows {
         );
         let cascades = (0..CASCADES as u32)
             .map(|c| {
-                let layer = shadows.create_view(&TextureViewDescriptor {
-                    dimension: Some(TextureViewDimension::D2),
-                    base_array_layer: c,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                });
-                let index = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                    label: Some("cascade"),
-                    contents: bytemuck::bytes_of(&[c, 0, 0, 0]),
-                    usage: BufferUsages::UNIFORM,
-                });
+                let index = gpu.filled(
+                    "cascade",
+                    bytemuck::bytes_of(&[c, 0, 0, 0]),
+                    BufferUsages::UNIFORM,
+                );
                 (
-                    layer,
+                    layer_view(&shadows, c),
                     gpu.bind(&cascade, &[("cascade", index.as_entire_binding())]),
                 )
             })

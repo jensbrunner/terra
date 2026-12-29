@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use glam::{DVec3, Vec3};
 use terra_world::{PLANET_RADIUS_M, cube};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 use super::{
     common::{ALBEDO, HDR},
@@ -15,7 +15,7 @@ use super::{
 use terra_world::carve::Maps;
 
 use crate::{
-    gpu::{Gpu, Layout, Raster, Slot},
+    gpu::{Gpu, Layout, Raster, Slot, dispatch, on_read},
     massif,
     probe::{Ground, Sounding},
     tree::{Leaf, Patch, TileKey, TileTree},
@@ -150,30 +150,13 @@ impl Tiles {
         let mut grid = grid_indices(1);
         let index_count = grid.len() as u32;
         grid.extend(grid_indices(4));
-        let indices = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("grid"),
-            contents: bytemuck::cast_slice(&grid),
-            usage: BufferUsages::INDEX,
-        });
+        let indices = gpu.filled("grid", bytemuck::cast_slice(&grid), BufferUsages::INDEX);
         let massif = gpu
-            .device
-            .create_texture_with_data(
-                &gpu.queue,
-                &TextureDescriptor {
-                    label: Some("massif"),
-                    size: Extent3d {
-                        width: massif::SIZE as u32,
-                        height: massif::SIZE as u32,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: massif::SIZE.ilog2() + 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: TextureFormat::Rg32Float,
-                    usage: TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                util::TextureDataOrder::LayerMajor,
+            .painted(
+                "massif",
+                [massif::SIZE as u32, massif::SIZE as u32, 1],
+                massif::SIZE.ilog2() + 1,
+                TextureFormat::Rg32Float,
                 bytemuck::cast_slice(&massif::mips(massif::load())),
             )
             .create_view(&Default::default());
@@ -270,25 +253,13 @@ impl Tiles {
                 (&self.pipelines.normals, [groups, groups, count]),
                 (&self.pipelines.reduce, [count, 1, 1]),
             ] {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.patch_group, &[]);
-                pass.set_bind_group(1, &self.out_group, &[]);
-                pass.dispatch_workgroups(size[0], size[1], size[2]);
+                let bound = [&self.patch_group, &self.out_group];
+                dispatch(&mut encoder, pipeline, 0, &bound, size);
             }
-            let read = gpu.buffer(
-                "bounds read",
-                (BATCH * 8) as u64,
-                BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-            );
-            encoder.copy_buffer_to_buffer(&self.bounds, 0, &read, 0, (BATCH * 8) as u64);
+            let read = gpu.copy_out(&mut encoder, &self.bounds);
             gpu.queue.submit([encoder.finish()]);
             let send = self.finished.0.clone();
-            let mapped = read.clone();
-            read.map_async(MapMode::Read, .., move |result| {
-                result.expect("map tile bounds");
-                let view = mapped.get_mapped_range(..).expect("mapped range");
-                let ranges: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&view);
+            on_read(read, move |ranges: Vec<[f32; 2]>| {
                 let ranges = ranges.iter().map(|r| r.map(f64::from));
                 // The receiver only disappears when the renderer shuts down.
                 let _ = send.send(keys.into_iter().zip(ranges).collect());
@@ -323,20 +294,15 @@ impl Tiles {
             .collect();
         gpu.queue
             .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
-        let read = gpu.buffer(
-            "probe read",
-            (PROBES * 16) as u64,
-            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-        );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.pipelines.probe);
-            pass.set_bind_group(0, &self.patch_group, &[]);
-            pass.set_bind_group(1, &self.probe_group, &[]);
-            pass.dispatch_workgroups(patches.len() as u32, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&self.probe_out, 0, &read, 0, (PROBES * 16) as u64);
+        dispatch(
+            &mut encoder,
+            &self.pipelines.probe,
+            0,
+            &[&self.patch_group, &self.probe_group],
+            [patches.len() as u32, 1, 1],
+        );
+        let read = gpu.copy_out(&mut encoder, &self.probe_out);
         gpu.queue.submit([encoder.finish()]);
         read
     }
@@ -372,11 +338,7 @@ impl Tiles {
             ],
         );
         let send = self.probed.0.clone();
-        let mapped = read.clone();
-        read.map_async(MapMode::Read, .., move |result| {
-            result.expect("map ground probe");
-            let view = mapped.get_mapped_range(..).expect("mapped range");
-            let v: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&view);
+        on_read(read, move |v: Vec<[f32; 4]>| {
             let h = |i: usize| f64::from(v[i][0]);
             // The receiver only disappears when the renderer shuts down.
             let ground = Ground {

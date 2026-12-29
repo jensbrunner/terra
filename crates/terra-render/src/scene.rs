@@ -2,12 +2,12 @@
 
 use half::f16;
 use terra_world::sphere::Padded;
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 use terra_world::carve::Maps;
 
 use crate::{
-    gpu::{Gpu, Layout, Slot},
+    gpu::{Gpu, Layout, Slot, array_view},
     materials,
 };
 
@@ -21,12 +21,9 @@ pub struct Uploaded {
 impl Uploaded {
     pub fn new(gpu: &Gpu, maps: Maps) -> Self {
         let store = |label, bytes: &[u8]| {
-            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some(label),
-                // A world without rivers still needs something to bind.
-                contents: if bytes.is_empty() { &[0; 64] } else { bytes },
-                usage: BufferUsages::STORAGE,
-            })
+            // A world without rivers still needs something to bind.
+            let bytes = if bytes.is_empty() { &[0; 64] } else { bytes };
+            gpu.filled(label, bytes, BufferUsages::STORAGE)
         };
         Self {
             textures: upload_maps(gpu, &maps),
@@ -43,30 +40,7 @@ impl Uploaded {
 fn upload_maps(gpu: &Gpu, maps: &Maps) -> [TextureView; 3] {
     let stride = Padded(maps.size).stride() as u32;
     let make = |label, format, bytes: &[u8]| {
-        gpu.device
-            .create_texture_with_data(
-                &gpu.queue,
-                &TextureDescriptor {
-                    label: Some(label),
-                    size: Extent3d {
-                        width: stride,
-                        height: stride,
-                        depth_or_array_layers: 6,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                util::TextureDataOrder::LayerMajor,
-                bytes,
-            )
-            .create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            })
+        array_view(&gpu.painted(label, [stride, stride, 6], 1, format, bytes))
     };
     let halves = |data: &[[f32; 4]]| -> Vec<f16> {
         data.iter().flatten().map(|&v| f16::from_f32(v)).collect()

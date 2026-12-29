@@ -2,35 +2,22 @@
 
 use wgpu::*;
 
-use crate::gpu::{Gpu, Slot};
+use crate::gpu::{Gpu, Slot, array_view, dispatch, mip_view};
 
 const SIZE: u32 = 1024;
 const LAYERS: u32 = 7;
 const LEVELS: u32 = 11;
 
 pub fn paint(gpu: &Gpu) -> TextureView {
-    let texture = gpu.device.create_texture(&TextureDescriptor {
-        label: Some("materials"),
-        size: Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: LAYERS,
-        },
-        mip_level_count: LEVELS,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let level = |i| {
-        texture.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            base_mip_level: i,
-            mip_level_count: Some(1),
-            ..Default::default()
-        })
-    };
+    let texture = gpu.mipped(
+        "materials",
+        [SIZE, SIZE, LAYERS],
+        LEVELS,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+    );
+    let level = |i| mip_view(&texture, i);
     let field = gpu.buffer(
         "material field",
         u64::from(SIZE * SIZE * LAYERS) * 8,
@@ -61,10 +48,8 @@ pub fn paint(gpu: &Gpu) -> TextureView {
             ],
         );
         let pipeline = gpu.compute(&module, entry, &[&layout]);
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), LAYERS);
+        let groups = [size.div_ceil(8), size.div_ceil(8), LAYERS];
+        dispatch(&mut encoder, &pipeline, 0, &[&group], groups);
     };
     run("paint", &level(0), &blank, SIZE);
     run("finish", &level(0), &blank, SIZE);
@@ -72,8 +57,5 @@ pub fn paint(gpu: &Gpu) -> TextureView {
         run("shrink", &level(i), &level(i - 1), SIZE >> i);
     }
     gpu.queue.submit([encoder.finish()]);
-    texture.create_view(&TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    })
+    array_view(&texture)
 }

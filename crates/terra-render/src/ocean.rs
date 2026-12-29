@@ -4,10 +4,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
 use std::f64::consts::TAU;
 use terra_world::{PLANET_RADIUS_M, cube};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 use crate::{
-    gpu::{Gpu, Layout, Slot},
+    gpu::{Gpu, Layout, Slot, array_view, dispatch, mip_view},
     tree::Patch,
 };
 
@@ -141,50 +141,24 @@ impl Ocean {
     /// `terrain` is the layout of the group that evaluates the ground.
     pub fn new(gpu: &Gpu, terrain: &Layout) -> Self {
         let array = |label, size: u32, layers, levels| {
-            gpu.device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: layers,
-                },
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: HDR,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
-        let whole = |texture: &Texture| {
-            texture.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            })
+            gpu.mipped(
+                label,
+                [size, size, layers],
+                levels,
+                TextureDimension::D2,
+                HDR,
+                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            )
         };
         let chain = |texture: &Texture| -> Vec<TextureView> {
             (0..texture.mip_level_count())
-                .map(|k| {
-                    texture.create_view(&TextureViewDescriptor {
-                        dimension: Some(TextureViewDimension::D2Array),
-                        base_mip_level: k,
-                        mip_level_count: Some(1),
-                        ..Default::default()
-                    })
-                })
+                .map(|k| mip_view(texture, k))
                 .collect()
         };
         let view = BindingResource::TextureView;
         let uniform = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
         let clock = gpu.buffer("sea clock", 16, uniform);
         let sea = gpu.buffer("sea", size_of::<Sea>() as u64, uniform);
-        let init = |label, contents: &[u8], usage| {
-            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
 
         let sheets = array("wave maps", SHEET, 3, SHEET_LEVELS);
         let lace = array("lace", LACE, 1, LACE.ilog2());
@@ -214,7 +188,7 @@ impl Ocean {
                 .collect()
         };
         let sheet_chain = chain(&sheets);
-        let spectrum = init(
+        let spectrum = gpu.filled(
             "spectrum",
             bytemuck::cast_slice(&spectrum()),
             BufferUsages::STORAGE,
@@ -231,22 +205,15 @@ impl Ocean {
         let shrink = gpu.compute(&module, "shrink", &[&empty, &layouts[1]]);
         let paint = gpu.compute(&module, "lace", &[&empty, &empty, &layouts[2]]);
         let lace_chain = chain(&lace);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&paint);
-            pass.set_bind_group(
-                2,
-                &gpu.bind(&layouts[2], &[("lace_out", view(&lace_chain[0]))]),
-                &[],
-            );
-            pass.dispatch_workgroups(LACE / 8, LACE / 8, 1);
-        }
-        shrink_all(&mut encoder, &shrink, &step(&lace_chain), LACE, 1);
-        gpu.queue.submit([encoder.finish()]);
+        let painted = gpu.bind(&layouts[2], &[("lace_out", view(&lace_chain[0]))]);
+        gpu.submit(|encoder| {
+            let groups = [LACE / 8, LACE / 8, 1];
+            dispatch(encoder, &paint, 2, &[&painted], groups);
+            shrink_all(encoder, &shrink, &step(&lace_chain), LACE, 1);
+        });
 
         let cells = u64::from(SIDE * SIDE);
-        let chart = whole(&array("shore charts", SIDE, 3, 1));
+        let chart = array_view(&array("shore charts", SIDE, 3, 1));
         let chart_layout = gpu.layout(&[
             ("bed", Slot::Write),
             ("seeds", Slot::Write),
@@ -275,7 +242,8 @@ impl Ocean {
                 std::array::from_fn(|k| {
                     let jump = (128 >> k.min(7)).max(1);
                     let pace = [jump, (k % 2) as i32, layer, 0];
-                    let buffer = init("pace", bytemuck::bytes_of(&pace), BufferUsages::UNIFORM);
+                    let buffer =
+                        gpu.filled("pace", bytemuck::bytes_of(&pace), BufferUsages::UNIFORM);
                     gpu.bind(&pace_layout, &[("pace", buffer.as_entire_binding())])
                 })
             })
@@ -287,8 +255,8 @@ impl Ocean {
             steps: step(&sheet_chain),
             sheet: gpu.compute(&module, "sheet", &[&layouts[0]]),
             shrink,
-            sheets: whole(&sheets),
-            lace: whole(&lace),
+            sheets: array_view(&sheets),
+            lace: array_view(&lace),
             chart,
             chart_group,
             paces,
@@ -358,24 +326,20 @@ impl Ocean {
             let patch = Patch::new(place.face, place.uv, half, REACH[k] / 128.0, 0, maps);
             gpu.queue
                 .write_buffer(patches, 0, bytemuck::bytes_of(&patch));
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let groups = SIDE.div_ceil(8);
-            let mut run = |pipeline: &ComputePipeline, pace: &BindGroup| {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, ground, &[]);
-                pass.set_bind_group(1, &self.chart_group, &[]);
-                pass.set_bind_group(2, pace, &[]);
-                pass.dispatch_workgroups(groups, groups, 1);
-            };
-            let [sound, waterline, flood, draw] = &self.survey;
-            run(sound, &self.paces[k][0]);
-            run(waterline, &self.paces[k][0]);
-            for pace in &self.paces[k][..9] {
-                run(flood, pace);
-            }
-            run(draw, &self.paces[k][9]);
-            gpu.queue.submit([encoder.finish()]);
+            gpu.submit(|encoder| {
+                let groups = [SIDE.div_ceil(8), SIDE.div_ceil(8), 1];
+                let mut run = |pipeline: &ComputePipeline, pace: &BindGroup| {
+                    let bound = [ground, &self.chart_group, pace];
+                    dispatch(encoder, pipeline, 0, &bound, groups);
+                };
+                let [sound, waterline, flood, draw] = &self.survey;
+                run(sound, &self.paces[k][0]);
+                run(waterline, &self.paces[k][0]);
+                for pace in &self.paces[k][..9] {
+                    run(flood, pace);
+                }
+                run(draw, &self.paces[k][9]);
+            });
         }
     }
 
@@ -462,11 +426,8 @@ fn shrink_all(
     layers: u32,
 ) {
     for (k, step) in steps.iter().enumerate() {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(1, step, &[]);
         let groups = (size >> (k + 1)).div_ceil(8);
-        pass.dispatch_workgroups(groups, groups, layers);
+        dispatch(encoder, pipeline, 1, &[step], [groups, groups, layers]);
     }
 }
 
