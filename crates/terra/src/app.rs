@@ -49,6 +49,13 @@ pub struct Options {
     pub height: Option<f64>,
 }
 
+impl Options {
+    /// Whether what happens to planets is written down: a scripted run leaves no trace.
+    fn keeps(&self) -> bool {
+        self.frames.is_none() || self.keep
+    }
+}
+
 struct Session {
     window: Arc<Window>,
     gpu: Gpu,
@@ -114,7 +121,7 @@ pub fn run(options: Options) {
     state.muted = scripted;
     let height = options.height.unwrap_or(VANTAGE);
     let mut app = App {
-        life: Life::open(world.seed, !scripted || options.keep),
+        life: Life::open(world.seed, options.keeps()),
         options,
         begun: false,
         travel: Travel::default(),
@@ -230,7 +237,7 @@ impl App {
 
     /// Watch another planet: from where it was left, or new.
     fn change_planet(&mut self, seed: i32) {
-        self.life = Life::open(seed, self.options.frames.is_none() || self.options.keep);
+        self.life = Life::open(seed, self.options.keeps());
         self.begun = false;
         self.clock.now = 0.0;
         self.scene = 0.0;
@@ -321,8 +328,7 @@ impl App {
                 );
             }
         }
-        let keep = self.options.frames.is_none() || self.options.keep;
-        match self.travel.found(&session.gpu, keep) {
+        match self.travel.found(&session.gpu, self.options.keeps()) {
             Some(Ok(found)) => {
                 session.renderer.settle_on(&session.gpu, found.world);
                 self.clock.take_up(found.years, self.state.pace.hand);
@@ -356,13 +362,44 @@ impl App {
         }
     }
 
+    /// One frame: move, let time pass, then show and sound what is there.
     fn draw(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
         let real = (now - self.last).as_secs_f64();
         self.last = now;
+        self.slow.push(real as f32 * 1e3);
         // A long stall should not fling the camera.
         let dt = real.min(0.05);
-        self.slow.push(real as f32 * 1e3);
+        self.steer(dt);
+        if self.session.is_none() {
+            return;
+        }
+        if self.frame == 120
+            && let Some(seed) = self.options.change
+        {
+            self.state.wanted = Some(seed);
+        }
+        if self.options.toggle == Some(self.frame) {
+            self.state.pace.toggle();
+        }
+        self.pass_time(dt);
+        let shown = f32::from(u8::from(self.state.plates));
+        self.state.plates_shown += (shown - self.state.plates_shown) * (dt as f32 * 6.0).min(1.0);
+        let view = self.view(dt as f32);
+        self.stream(&view);
+        if !self.show_frame(&view, dt) {
+            return;
+        }
+        self.frame += 1;
+        self.fresh += 1;
+        self.report(view.clearance);
+        if self.options.frames.is_some_and(|limit| self.frame >= limit) {
+            events.exit();
+        }
+    }
+
+    /// Keys and mouse into motion.
+    fn steer(&mut self, dt: f64) {
         let sun = self.held(KeyCode::BracketRight) - self.held(KeyCode::BracketLeft);
         self.clock.hours += sun * dt * 1.5;
         let faster = self.held(KeyCode::Period) - self.held(KeyCode::Comma);
@@ -403,18 +440,10 @@ impl App {
         if !self.travel.landed() {
             self.pilot.keep_above(WATCH_FLOOR);
         }
-        if self.frame == 120
-            && let Some(seed) = self.options.change
-        {
-            self.state.wanted = Some(seed);
-        }
-        if self.options.toggle == Some(self.frame) {
-            self.state.pace.toggle();
-        }
-        self.pass_time(dt);
-        let shown = f32::from(u8::from(self.state.plates));
-        self.state.plates_shown += (shown - self.state.plates_shown) * (dt as f32 * 6.0).min(1.0);
-        let view = self.view(dt as f32);
+    }
+
+    /// Bring in what the view needs: tiles of a carved world, and the maps of the globe.
+    fn stream(&mut self, view: &View) {
         let Some(session) = &mut self.session else {
             return;
         };
@@ -455,15 +484,22 @@ impl App {
                 self.state.facts = facts;
             }
         }
+    }
+
+    /// Picture, sound and panel. False if the window had nothing to draw into.
+    fn show_frame(&mut self, view: &View, dt: f64) -> bool {
+        let Some(session) = &mut self.session else {
+            return false;
+        };
         let texture = match session.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
                 session
                     .surface
                     .configure(&session.gpu.device, &session.config);
-                return;
+                return false;
             }
-            _ => return,
+            _ => return false,
         };
         let up = self.pilot.position.normalize();
         self.state.place = self
@@ -473,7 +509,7 @@ impl App {
         self.state.elapsed = self.clock.now;
         let points = session.input.egui_ctx().pixels_per_point();
         self.state.arrows = arrows(
-            &view,
+            view,
             &self.state.facts,
             [
                 session.config.width as f32 / points,
@@ -501,7 +537,7 @@ impl App {
         self.state.local_hours = before;
         let target = texture.texture.create_view(&Default::default());
         let size = [session.config.width, session.config.height];
-        session.renderer.render(&session.gpu, &target, size, &view);
+        session.renderer.render(&session.gpu, &target, size, view);
         let raw = session.input.take_egui_input(&session.window);
         let output = session
             .overlay
@@ -514,32 +550,33 @@ impl App {
         self.clock.hours += self.state.local_hours - before;
         session.window.pre_present_notify();
         session.gpu.queue.present(texture);
-        self.frame += 1;
-        self.fresh += 1;
-        if self.slow.len() >= 60 {
-            let mut times = std::mem::take(&mut self.slow);
-            times.sort_by(f32::total_cmp);
-            let clearance = view.clearance;
-            let height = if clearance > 10_000.0 {
-                format!("{:.0} km", clearance / 1000.0)
-            } else {
-                format!("{clearance:.0} m")
-            };
-            session.window.set_title(&format!(
-                "Terra · planet {} · {:.0} million years · {height} up · {:.0} fps",
-                self.state.seed,
-                self.clock.now,
-                1000.0 / times[30]
-            ));
-            if self.options.frames.is_some() {
-                println!(
-                    "frame {}: median {:.1} ms, worst {:.1} ms, {} tiles, {height} up, year {:.1} million",
-                    self.frame, times[30], times[59], session.renderer.stats.leaves, self.clock.now
-                );
-            }
+        true
+    }
+
+    /// Every sixty frames, say how fast they came.
+    fn report(&mut self, clearance: f64) {
+        let Some(session) = &self.session else { return };
+        if self.slow.len() < 60 {
+            return;
         }
-        if self.options.frames.is_some_and(|limit| self.frame >= limit) {
-            events.exit();
+        let mut times = std::mem::take(&mut self.slow);
+        times.sort_by(f32::total_cmp);
+        let height = if clearance > 10_000.0 {
+            format!("{:.0} km", clearance / 1000.0)
+        } else {
+            format!("{clearance:.0} m")
+        };
+        session.window.set_title(&format!(
+            "Terra · planet {} · {:.0} million years · {height} up · {:.0} fps",
+            self.state.seed,
+            self.clock.now,
+            1000.0 / times[30]
+        ));
+        if self.options.frames.is_some() {
+            println!(
+                "frame {}: median {:.1} ms, worst {:.1} ms, {} tiles, {height} up, year {:.1} million",
+                self.frame, times[30], times[59], session.renderer.stats.leaves, self.clock.now
+            );
         }
     }
 }

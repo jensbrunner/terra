@@ -38,16 +38,20 @@ pub fn moves_land(hand: f32) -> bool {
     rate(hand) > 50_000.0 * YEAR
 }
 
+/// 1 up to the pace `from`, gone smoothly at `times` that.
+fn fade(hand: f32, from: f64, times: f64) -> f64 {
+    let t = ((rate(hand) / from).ln() / times.ln()).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// How far the sun still crosses the sky: 1 up to a few hours a second, 0 once days would flicker.
 pub fn sun_moves(hand: f32) -> f64 {
-    let t = ((rate(hand) / (3.0 * HOUR)).ln() / 5.0_f64.ln()).clamp(0.0, 1.0);
-    1.0 - t * t * (3.0 - 2.0 * t)
+    fade(hand, 3.0 * HOUR, 5.0)
 }
 
 /// The same for the swing of the seasons, which would flicker beyond a few months a second.
 pub fn seasons_move(hand: f32) -> f64 {
-    let t = ((rate(hand) / (YEAR / 4.0)).ln() / 6.0_f64.ln()).clamp(0.0, 1.0);
-    1.0 - t * t * (3.0 - 2.0 * t)
+    fade(hand, YEAR / 4.0, 6.0)
 }
 
 /// Snow and leaves follow the sun by this share of a year.
@@ -62,8 +66,7 @@ pub fn year(season: f64) -> [f64; 2] {
 
 /// How far ice ages still come and go: 1 up to some thousand years a second, 0 once they would flicker.
 pub fn ice_ages(hand: f32) -> f64 {
-    let t = ((rate(hand) / (4_000.0 * YEAR)).ln() / 8.0_f64.ln()).clamp(0.0, 1.0);
-    1.0 - t * t * (3.0 - 2.0 * t)
+    fade(hand, 4_000.0 * YEAR, 8.0)
 }
 
 pub use terra_world::climate::{ICE_AGE, chill};
@@ -104,13 +107,9 @@ pub fn name(hand: f32) -> String {
         let short = format!("{count:.1}");
         short.strip_suffix(".0").map_or(short.clone(), String::from)
     };
-    let word = if number == "1" {
+    // "1 million years", but "1 day".
+    let word = if number == "1" && unit != MILLION_YEARS {
         word.strip_suffix('s').unwrap_or(word)
-    } else {
-        word
-    };
-    let word = if number == "1" && unit == MILLION_YEARS {
-        "million years"
     } else {
         word
     };

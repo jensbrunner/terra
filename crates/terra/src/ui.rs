@@ -213,10 +213,9 @@ impl Overlay {
                     .update_texture(&gpu.device, &gpu.queue, *id, delta);
             }
         }
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.painter
-            .update_buffers(&gpu.device, &gpu.queue, &mut encoder, &shapes, &screen);
-        {
+        gpu.submit(|encoder| {
+            self.painter
+                .update_buffers(&gpu.device, &gpu.queue, encoder, &shapes, &screen);
             let mut pass = encoder
                 .begin_render_pass(&RenderPassDescriptor {
                     label: Some("interface"),
@@ -233,8 +232,7 @@ impl Overlay {
                 })
                 .forget_lifetime();
             self.painter.render(&mut pass, &shapes, &screen);
-        }
-        gpu.queue.submit([encoder.finish()]);
+        });
         for id in &output.textures_delta.free {
             self.painter.free_texture(id);
         }
