@@ -37,6 +37,8 @@ pub(super) struct FrameData {
     drift: [f32; 4],
     show: [f32; 4],
     year: [f32; 4],
+    sky: [f32; 4],
+    moved: [f32; 4],
 }
 
 /// Where within its pixel each frame samples: Halton (2, 3), long enough to cover every output
@@ -54,6 +56,21 @@ fn jitter(frame: u32) -> [f32; 2] {
 }
 
 impl FrameData {
+    /// The same frame under a sky blended from two paintings, `sky`. The wind has `carried` its clouds so
+    /// far, and `moved` them since the frame before.
+    pub(super) fn under(self, view: &View, sky: [f32; 3], carried: DVec3, moved: DVec3) -> Self {
+        Self {
+            drift: (view.camera.position - carried)
+                .rem_euclid(DVec3::splat(clouds::PERIOD_M))
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
+            sky: [sky[0], sky[1], sky[2], 0.0],
+            moved: moved.as_vec3().extend(0.0).to_array(),
+            ..self
+        }
+    }
+
     /// The uniform of frame number `frame`, `size` pixels large. `previous` is the clip matrix and
     /// camera position of the frame before, `clip` the unjittered matrix of this one.
     pub(super) fn new(
@@ -109,13 +126,11 @@ impl FrameData {
             flags: u32::from(view.snap) | u32::from(fresh) << 1 | u32::from(show.globe) << 2,
             wind: cube::tangent(up).0.as_vec3(),
             clearance: view.clearance as f32,
-            drift: (camera.position + clouds::WIND * view.wind)
-                .rem_euclid(DVec3::splat(clouds::PERIOD_M))
-                .as_vec3()
-                .extend(0.0)
-                .to_array(),
+            drift: [0.0; 4],
             show: [show.cloud, show.plates, show.swirl.sin(), show.swirl.cos()],
             year: [show.year[0], show.year[1], show.year[2], 0.0],
+            sky: [0.0; 4],
+            moved: [0.0; 4],
         }
     }
 }
@@ -125,7 +140,7 @@ pub struct View {
     pub sun: DVec3,
     pub time: f64,
     pub delta: f32,
-    /// Seconds the wind has blown, which moves the clouds.
+    /// Seconds the wind has blown, which moves the clouds and the weather.
     pub wind: f64,
     /// Height of the eye above the solid ground, metres.
     pub clearance: f64,
@@ -189,6 +204,8 @@ mod tests {
                 ("origin", offset_of!(FrameData, origin)),
                 ("wind", offset_of!(FrameData, wind)),
                 ("year", offset_of!(FrameData, year)),
+                ("sky", offset_of!(FrameData, sky)),
+                ("moved", offset_of!(FrameData, moved)),
             ],
         );
     }

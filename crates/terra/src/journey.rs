@@ -1,9 +1,13 @@
 //! From watching the planet to standing on it: carving the moment one stopped at, arriving, the
 //! land growing older under one's feet, and leaving it.
 
-use std::{sync::mpsc, thread::JoinHandle};
+use std::{
+    sync::mpsc,
+    thread::JoinHandle,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use terra_render::Uploaded;
+use terra_render::{Renderer, Uploaded};
 use terra_render::{gpu::Gpu, painter};
 use terra_world::{
     land::Land,
@@ -21,14 +25,19 @@ pub struct Carving {
 }
 
 impl Carving {
-    fn start(gpu: &Gpu, painter: &painter::Painter, seed: i32, age: f64, leaving: Leaving) -> Self {
+    fn start(gpu: &Gpu, renderer: &Renderer, seed: i32, age: f64, leaving: Leaving) -> Self {
         let id = LandId {
             seed,
             age_myr: age as u32,
             size: painter::SIZE,
         };
-        let readback = painter.read_back(gpu);
+        let readback = renderer.painter.read_back(gpu);
         let gpu = gpu.clone();
+        let shape = renderer.shape().clone();
+        // Whoever comes back finds other weather.
+        let salt = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs() as u32 % 100_000);
         // Somebody waits for this, but the picture must stay smooth.
         let worker = Worker::start(Some(cores() - cores() / 6), move |_, answer| {
             // It may be the land just left that is asked for again.
@@ -40,7 +49,11 @@ impl Carving {
                 None => store::carve(id, &readback.read(&gpu)),
             };
             // Nobody listens once the window has closed.
-            let _ = answer.send(made.map(|(land, maps)| (Uploaded::new(&gpu, maps), land)));
+            let _ = answer.send(made.map(|(land, maps)| {
+                let mut world = Uploaded::new(&gpu, maps);
+                world.breathe(&gpu, &shape, salt);
+                (world, land)
+            }));
         });
         Self { id, worker }
     }
@@ -164,10 +177,10 @@ impl Travel {
     }
 
     /// Carve the moment on screen, if one is watching.
-    pub fn carve(&mut self, gpu: &Gpu, painter: &painter::Painter, seed: i32, age: f64) {
+    pub fn carve(&mut self, gpu: &Gpu, renderer: &Renderer, seed: i32, age: f64) {
         if matches!(self.at, Journey::Watching) {
             let leaving = std::mem::take(&mut self.leaving);
-            self.at = Journey::Carving(Carving::start(gpu, painter, seed, age, leaving));
+            self.at = Journey::Carving(Carving::start(gpu, renderer, seed, age, leaving));
         }
     }
 

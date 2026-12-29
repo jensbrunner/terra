@@ -1,6 +1,6 @@
 // Temporal anti-aliasing and upscaling. History lives at output resolution.
 //!include scene
-@group(1) @binding(0) var current: texture_2d<f32>;   // rgb, distance in km in a
+@group(1) @binding(0) var current: texture_2d<f32>;   // rgb, distance in km in a, below zero for clouds
 @group(1) @binding(1) var history: texture_2d<f32>;
 @group(1) @binding(2) var<storage, read> exposure: array<f32>;
 
@@ -49,6 +49,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     var m1 = vec3f(0.0);
     var m2 = vec3f(0.0);
     var near = 1e12;
+    var clouded = false;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(vec2<i32>(center) + vec2(x, y), vec2(0), vec2<i32>(size) - 1);
@@ -61,13 +62,16 @@ fn fragment(in: Screen) -> @location(0) vec4f {
             best = max(best, w);
             m1 += c;
             m2 += c * c;
-            near = min(near, s.a);
+            if (abs(s.a) < near) {
+                near = abs(s.a);
+                clouded = s.a < 0.0;
+            }
         }
     }
     let fresh = sum / weight;
     let mean = m1 / 9.0;
     let spread = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-    let at = view_ray(in.uv) * near * 1000.0;
+    let at = view_ray(in.uv) * near * 1000.0 - select(vec3f(0.0), frame.moved.xyz, clouded);
     let clip = frame.previous_clip * vec4f(at, 1.0);
     let uv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
     var out = fresh;

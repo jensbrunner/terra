@@ -3,6 +3,7 @@
 //! The frame: what is drawn each time, as a list of passes. Each part owns its pipelines, its
 //! images and its drawing; this binds them to one another.
 
+mod air;
 pub mod camera;
 mod clouds;
 mod common;
@@ -31,9 +32,12 @@ pub mod tree;
 mod view;
 mod volumes;
 
+use std::time::Duration;
+
 use glam::{DVec3, Mat4};
 use wgpu::*;
 
+pub use air::{Air, CHART};
 pub use scene::Uploaded;
 pub use tiles::{SPOTS, Tiles};
 pub use view::{Show, View};
@@ -88,6 +92,12 @@ pub struct Renderer {
     light: Light,
     post: Post,
     globe: Globe,
+    /// Over the ground, and over the globe.
+    pub air: Air,
+    veil: Air,
+    /// How far the wind has carried the clouds around the eye, metres, and `View::wind` by then.
+    carried: DVec3,
+    blown: Option<f64>,
     stored: Volumetric,
     targets: Option<Targets>,
     previous: Option<(Mat4, DVec3)>,
@@ -117,8 +127,9 @@ impl Renderer {
             size_of::<FrameData>() as u64,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
-        let weather = clouds::weather(gpu, &world.textures, &shared.linear);
-        // Weather painted for one instant would flicker as time runs: the globe keeps this one.
+        // Nobody sees the first; the other hangs over the globe.
+        let air = Air::young(gpu, &world.textures, shared.shape(), 0);
+        let veil = Air::new(gpu, &world.textures, shared.shape(), SALT, Duration::ZERO);
         let painter_textures = painter.textures.clone();
         let tiles = Tiles::new(gpu, &scene_layout, world);
         let bound = Bound {
@@ -127,8 +138,8 @@ impl Renderer {
             heights: &tiles.heights,
             normals: &tiles.normals,
         };
-        let painter_scene = shared.bind(gpu, &scene_layout, &bound, &painter_textures, &weather);
-        let scene = shared.bind(gpu, &scene_layout, &bound, &tiles.blank, &weather);
+        let painter_scene = shared.bind(gpu, &scene_layout, &bound, &painter_textures, &veil);
+        let scene = shared.bind(gpu, &scene_layout, &bound, &tiles.blank, &air);
         let flora = Flora::new(gpu, &scene_layout, &scene, &[ALBEDO, HDR]);
         let ocean = Ocean::new(gpu, tiles.terrain());
         let globe = Globe::new(gpu, &scene_layout, painter_scene, &painter.strata, output);
@@ -148,6 +159,10 @@ impl Renderer {
             flora,
             ocean,
             globe,
+            air,
+            veil,
+            carried: DVec3::ZERO,
+            blown: None,
             tiles,
             stored,
             targets: None,
@@ -168,17 +183,29 @@ impl Renderer {
         self.globe.reload(gpu, scene);
         self.flora.reload(gpu, scene, &[ALBEDO, HDR]);
         self.painter.reload(gpu);
+        self.air.reload(gpu);
+        self.veil.reload(gpu);
     }
 
     /// Replace the ground one can land on. Its tiles come in with the next calls to `stream`.
-    pub fn settle_on(&mut self, gpu: &Gpu, world: Uploaded) {
+    pub fn settle_on(&mut self, gpu: &Gpu, mut world: Uploaded) {
+        self.air = world
+            .air
+            .take()
+            .unwrap_or_else(|| Air::new(gpu, &world.textures, self.shape(), SALT, Duration::ZERO));
         self.bind_world(gpu, &world);
         self.tiles.settle_on(world.maps);
         self.flora.uproot();
     }
 
+    /// The noise that shapes clouds, for [`Uploaded::breathe`].
+    pub fn shape(&self) -> &TextureView {
+        self.shared.shape()
+    }
+
     /// The same land, some time later.
     pub fn renew(&mut self, gpu: &Gpu, world: Uploaded) {
+        self.air.over(gpu, &world.textures);
         self.bind_world(gpu, &world);
         self.tiles.tree.renew(world.maps);
     }
@@ -190,7 +217,6 @@ impl Renderer {
 
     fn bind_world(&mut self, gpu: &Gpu, world: &Uploaded) {
         self.stored.forget();
-        let weather = clouds::weather(gpu, &world.textures, &self.shared.linear);
         let bound = Bound {
             frame: &self.frame,
             tiles: &self.tiles.instances,
@@ -199,7 +225,7 @@ impl Renderer {
         };
         self.scene = self
             .shared
-            .bind(gpu, &self.scene_layout, &bound, &world.textures, &weather);
+            .bind(gpu, &self.scene_layout, &bound, &world.textures, &self.air);
         self.tiles.bind_land(gpu, world);
     }
 
@@ -294,7 +320,28 @@ impl Renderer {
         let show = view.show;
         let above_horizon = view.sun.dot(camera.position.normalize()) > -0.1;
         let shadowed = fit.applies && above_horizon && !show.globe;
-        let data = FrameData::new(view, self.count, size, clip, self.previous, &fit, shadowed);
+        let gone = view.wind - self.blown.unwrap_or(view.wind);
+        self.blown = Some(view.wind);
+        let above = if show.globe {
+            &mut self.veil
+        } else {
+            &mut self.air
+        };
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.timer.begin();
+        above.pass(gpu, &mut encoder, self.timer.compute("air"), gone);
+        let sky = above.seen();
+        // The clouds around the eye go where the wind blows there.
+        let breeze = above.wind_at(camera.position.normalize());
+        let moved = if view.cut {
+            self.carried = breeze * view.wind;
+            DVec3::ZERO
+        } else {
+            breeze * gone
+        };
+        self.carried += moved;
+        let data = FrameData::new(view, self.count, size, clip, self.previous, &fit, shadowed)
+            .under(view, sky, self.carried, moved);
         let (patches, group) = self.tiles.patches();
         self.ocean.update(
             gpu,
@@ -327,8 +374,6 @@ impl Renderer {
         self.stats.drawn = seen.iter().map(|r| r.len()).sum();
 
         let targets = self.targets.as_ref().expect("targets exist after resize");
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.timer.begin();
         let scene = if show.globe {
             &self.globe.scene
         } else {
@@ -399,7 +444,7 @@ impl Renderer {
             }
         }
         self.stored
-            .update(gpu, &mut encoder, &self.timer, scene, view);
+            .update(gpu, &mut encoder, &self.timer, scene, view, self.carried);
         let sky = [scene, &self.stored.draw];
         self.sky
             .draw_clouds(&mut encoder, &self.timer, sky, &targets.clouds);
@@ -431,6 +476,9 @@ impl Renderer {
 /// Tiles built each frame while moving. More brings detail sooner in a fast descent; above this the
 /// slowest frames pass 11 ms at 4K.
 pub const TILES_PER_FRAME: usize = 6;
+
+/// The weather of pictures that are compared.
+const SALT: u32 = 5;
 
 pub fn read_buffer(gpu: &Gpu, buffer: &Buffer) -> Vec<f32> {
     buffer.map_async(MapMode::Read, .., |result| result.expect("map readback"));

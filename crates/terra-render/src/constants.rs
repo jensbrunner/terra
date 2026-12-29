@@ -3,7 +3,7 @@
 
 use terra_world::{PLANET_RADIUS_M, climate, sphere::GUTTER};
 
-use crate::{clouds, flora, library, massif, ocean, shadows, tree};
+use crate::{air, clouds, flora, library, massif, ocean, shadows, tree};
 
 pub fn wgsl() -> String {
     let float = |name, v: f64| format!("const {name}: f32 = {v:?};\n");
@@ -14,17 +14,12 @@ pub fn wgsl() -> String {
         float("QUARTER_PI", std::f64::consts::FRAC_PI_4),
         float("LAPSE", f64::from(climate::LAPSE)),
         int("GUTTER", GUTTER),
+        int("AIR_CELLS", air::CELLS),
         count("OCTAVES", tree::OCTAVES as u64),
         float("COARSEST", tree::COARSEST),
         float("MASSIF", massif::SIZE as f64),
         float("MASSIF_CELL", f64::from(massif::CELL_M)),
         float("CLOUD_PERIOD", clouds::PERIOD_M),
-        format!(
-            "const WIND: vec3f = vec3f({:?}, {:?}, {:?});\n",
-            clouds::WIND.x,
-            clouds::WIND.y,
-            clouds::WIND.z
-        ),
         float("CELL", f64::from(library::CELL_M)),
         float("LIBRARY_EDGE", f64::from(library::EDGE_M)),
         float("LIBRARY_CELLS", f64::from(library::CELLS)),

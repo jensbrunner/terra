@@ -311,6 +311,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
     }
     color = color * cloud.light.a + cloud.light.rgb;
     // Clouds in front of the sky move with their own distance.
-    let place = select(distance * 0.001, min(distance * 0.001, cloud.place), cloud.light.a < 0.6);
-    return vec4f(color, min(place, 6.0e4));                 // kilometres fit half floats
+    // Kilometres fit half floats. Clouds, which move by themselves, have them below zero.
+    let clouded = cloud.light.a < 0.6 && cloud.place < distance * 0.001;
+    return vec4f(color, select(min(distance * 0.001, 6.0e4), -min(cloud.place, 6.0e4), clouded));
 }

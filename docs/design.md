@@ -158,8 +158,9 @@ pipelines, images and drawing.
   still sphere. Waves smaller than a pixel become roughness instead of noise. Reflections come
   from a small picture of the sky with its clouds (`mirror.wgsl`), then a short search on screen.
   The two sides of a crest must use the same wave number, or a crack of dark specks appears.
-- **Clouds.** `weather.wgsl` paints a planet map of cover, height and ice cloud from
-  simulated rain and the lie of the land, plus tileable 3D noise; `cloud.wgsl` arranges it in rows and cells. Up to 190 km
+- **Clouds.** `air.rs` keeps the weather going: two flat layers of air and the moisture in them, driven by the climate maps. It
+  never feeds back into the planet's life. `weather.wgsl` paints a planet map of cover, height and ice cloud from that
+  and the lie of the land, plus tileable 3D noise; `cloud.wgsl` arranges it in rows and cells. Up to 190 km
   away and 120 km up, single clouds stand by it: bodies grown once (`library.rs`), kept with their light in four boxes
   round the eye (`volumes.rs`, `fill.wgsl`, `glow.wgsl`) and drawn by `billows.wgsl`. View, mirror, beams and the shade on
   the land all read those. [clouds.md](clouds.md) has the reasons. Beyond, `march.wgsl` marches the field itself, at half
@@ -183,7 +184,7 @@ pipelines, images and drawing.
   until the ground is ready. A `Clock` (`clock.rs`) turns the slider into hours, season, ice age and
   million years, and both it and the journey are tested without a window.
 - **The pace of time.** `pace.rs` maps one slider to seconds per second, from 1 to 20 million years, on
-  an uneven logarithmic scale. Sun and clouds follow it to a few hours a second. Beyond that days would
+  an uneven logarithmic scale. The sun follows it to a few hours a second, the weather to 20 minutes, from high up 90. Beyond that days would
   flicker, so the sun settles on a clear morning wherever one looks; the seasons swing its height until
   years would flicker. Above 5,000 years a second the globe is drawn as a globe and the camera is
   lifted to orbit; below, the carved world stays, because land moves less than one can see.

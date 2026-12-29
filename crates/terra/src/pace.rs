@@ -71,9 +71,11 @@ pub fn ice_ages(hand: f32) -> f64 {
 
 pub use terra_world::climate::{ICE_AGE, chill};
 
-/// Seconds of wind each second. More would only smear the clouds.
-pub fn wind(hand: f32) -> f64 {
-    rate(hand).min(1_200.0) * sun_moves(hand)
+/// Seconds of wind and weather each second. However fast time runs they go no faster than the eye can
+/// follow, which is faster from high up; and they never stop.
+pub fn wind(hand: f32, altitude: f64) -> f64 {
+    let far = ((altitude - 2.0e5) / 2.8e6).clamp(0.0, 1.0);
+    rate(hand).min(1_200.0 + 4_200.0 * far)
 }
 
 /// The pace in words.
@@ -152,5 +154,12 @@ mod tests {
         assert_eq!(seasons_move(0.86), 0.0);
         assert_eq!(ice_ages(0.72), 1.0);
         assert_eq!(ice_ages(0.86), 0.0);
+    }
+
+    #[test]
+    fn the_weather_keeps_pace_until_the_eye_could_not_follow() {
+        assert_eq!(wind(0.0, 0.0), rate(0.0));
+        assert_eq!(wind(1.0, 0.0), 1_200.0);
+        assert_eq!(wind(1.0, 1.0e7), 5_400.0);
     }
 }

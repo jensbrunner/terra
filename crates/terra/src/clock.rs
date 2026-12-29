@@ -57,10 +57,10 @@ impl Clock {
     }
 
     /// Move the sun and the clouds as fast as time runs, but never so fast that they flicker.
-    /// `up` is where the watcher is.
-    pub fn pass(&mut self, hand: f32, up: DVec3, dt: f64) {
+    /// `up` is where the watcher is, and `altitude` how high, metres.
+    pub fn pass(&mut self, hand: f32, up: DVec3, altitude: f64, dt: f64) {
         let rate = pace::rate(hand);
-        self.wind += pace::wind(hand) * dt;
+        self.wind += pace::wind(hand, altitude) * dt;
         if pace::moves_land(hand) {
             // One storm for a hundred million years would look frozen.
             self.swirl = (self.swirl + dt * 0.05).rem_euclid(std::f64::consts::TAU);
@@ -113,7 +113,7 @@ mod tests {
     fn once_days_would_flicker_it_stays_a_morning() {
         let mut clock = Clock::new(0.0);
         for _ in 0..600 {
-            clock.pass(1.0, UP, 1.0 / 60.0);
+            clock.pass(1.0, UP, 0.0, 1.0 / 60.0);
         }
         assert!((clock.hours.rem_euclid(24.0) - 9.5).abs() < 0.01);
         assert_eq!(clock.aged, 0.0);
@@ -123,7 +123,7 @@ mod tests {
     fn an_hour_a_second_turns_the_sun() {
         let mut clock = Clock::new(6.0);
         let sun = clock.sun();
-        clock.pass(0.27, UP, 1.0);
+        clock.pass(0.27, UP, 0.0, 1.0);
         assert!((clock.hours - 7.0).abs() < 0.05, "{}", clock.hours);
         assert!(sun.angle_between(clock.sun()) > 0.2);
     }
@@ -133,7 +133,7 @@ mod tests {
         let mut clock = Clock::new(0.0);
         clock.take_up(pace::ICE_AGE * 3.5, 0.72);
         assert_eq!(clock.chill, pace::chill(0.5));
-        clock.pass(0.72, UP, 1.0);
+        clock.pass(0.72, UP, 0.0, 1.0);
         assert!((clock.aged - 1000.0).abs() < 1.0);
     }
 

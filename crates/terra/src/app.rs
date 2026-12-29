@@ -259,7 +259,9 @@ impl App {
             self.change_planet(seed);
         }
         let hand = self.state.pace.hand;
-        self.clock.pass(hand, self.pilot.position.normalize(), dt);
+        let altitude = self.pilot.altitude();
+        self.clock
+            .pass(hand, self.pilot.position.normalize(), altitude, dt);
         self.state.year = self.clock.year();
         self.state.growing = None;
         if !self.begun {
@@ -320,12 +322,8 @@ impl App {
                 .show(&session.gpu, &self.life, self.scene, None)
                 .is_some()
             {
-                self.travel.carve(
-                    &session.gpu,
-                    &session.renderer.painter,
-                    self.life.seed,
-                    self.scene,
-                );
+                self.travel
+                    .carve(&session.gpu, &session.renderer, self.life.seed, self.scene);
             }
         }
         match self.travel.found(&session.gpu, self.options.keeps()) {

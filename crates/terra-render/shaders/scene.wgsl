@@ -18,6 +18,8 @@ struct Frame {
     drift: vec4f,
     show: vec4f,                     // amount of cloud, plates shown 0..1, turn of the sky as sine and cosine
     year: vec4f,                     // northern summer -1..1, northern autumn -1..1, cold of an ice age in degrees
+    sky: vec4f,                      // the two paintings of the weather that are seen, and how far one has become the other
+    moved: vec4f,                    // how far the wind carried the clouds since the frame before, metres
 };
 
 struct Tile {

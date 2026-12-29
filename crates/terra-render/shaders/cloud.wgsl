@@ -5,6 +5,8 @@
 @group(0) @binding(14) var weather_map: texture_2d_array<f32>;
 @group(0) @binding(15) var cloud_shape: texture_3d<f32>;
 
+@group(0) @binding(16) var winds: texture_2d_array<f32>;
+
 const CLOUD_BASE: f32 = 1300.0;      // metres above the sea
 const CLOUD_TOP: f32 = 9500.0;
 const CLOUD_THICK: f32 = 0.030;      // extinction per metre
@@ -27,9 +29,20 @@ fn weather_at(place: vec3f) -> vec4f {
         face = select(4u, 5u, d.z < 0.0);
         p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
     }
-    let w = textureSampleLevel(weather_map, linear, atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5, face, 0.0);
+    let uv = atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5;
+    let w = mix(textureSampleLevel(weather_map, linear, uv, face + 6u * u32(frame.sky.x), 0.0),
+        textureSampleLevel(weather_map, linear, uv, face + 6u * u32(frame.sky.y), 0.0), frame.sky.z);
     // While millions of years rush by the sky is mostly clear.
     return clamp(vec4f(w.r * frame.show.x, w.g, w.b * frame.show.x, w.a), vec4f(0.0), vec4f(1.0));
+}
+
+// Which way the wind carries the clouds here; see `tell` in `air.wgsl`.
+fn way_at(place: vec3f) -> vec3f {
+    let at = locate(place);
+    let size = f32(textureDimensions(winds).x);
+    let uv = ((at.uv * 0.5 + 0.5) * (size - 2.0 * f32(GUTTER)) + f32(GUTTER)) / size;
+    let wind = mix(textureSampleLevel(winds, linear, uv, at.face, 0.0).xyz, textureSampleLevel(winds, linear, uv, at.face + 6u, 0.0).xyz, 0.30);
+    return wind / max(length(wind), 0.5);
 }
 
 // The grid of the noise lies along the axes of the planet and showed from above as a weave. This turns
@@ -45,7 +58,7 @@ struct Column { cover: f32, tall: f32, shift: vec3f };
 // How broken cloud arranges itself: long rows along the wind over land and warm sea, honeycombs over open
 // sea, closed ones where it is cold and open ones where it is warm. x: gain in cover, about 1 on average;
 // y: how much order there is.
-fn arranged(p: vec3f, a: vec3f, w: vec4f, shift: vec3f, bent: vec3f, blur: f32) -> vec2f {
+fn arranged(place: vec3f, p: vec3f, a: vec3f, w: vec4f, shift: vec3f, bent: vec3f, blur: f32) -> vec2f {
     // Where the pattern is too small to be seen, only the cloud is left. Storms have their own order.
     let broken = (1.0 - smoothstep(0.50, 0.75, w.r)) * (1.0 - smoothstep(500.0, 2200.0, blur));
     if (broken <= 0.0) { return vec2f(1.0, 0.0); }
@@ -57,11 +70,14 @@ fn arranged(p: vec3f, a: vec3f, w: vec4f, shift: vec3f, bent: vec3f, blur: f32) 
     let cells = broken * sea * (1.0 - rows);
     var gain = 1.0;
     if (rows > 0.01) {
-        // Both square to WIND, and whole, so that the pattern wraps: it is the same all along the wind.
+        // Lumps wiped out along the wind, whichever way that blows, leave rows.
         let q = p + shift * 1500.0;
-        let across = vec3f(dot(q, vec3f(1.0, 1.0, -2.0)) * 4.0, dot(q, vec3f(1.0, 2.0, 3.0)) * 3.0, p.x);
-        let crest = textureSampleLevel(cloud_shape, repeat, across / CLOUD_PERIOD, log2(max(blur / 220.0, 1.0))).r;
-        gain *= mix(1.0, mix(0.02, 3.0, smoothstep(0.42, 0.64, crest)), rows);
+        let along = way_at(place) * 7000.0;
+        var crest = 0.0;
+        for (var k = 0; k < 5; k++) {
+            crest += textureSampleLevel(cloud_shape, repeat, askew(q + along * (f32(k) - 2.0)) / CLOUD_PERIOD, log2(max(blur / 292.0, 1.0))).r * 0.2;
+        }
+        gain *= mix(1.0, mix(0.02, 3.0, smoothstep(0.44, 0.60, crest)), rows);
     }
     if (cells > 0.01) {
         let q = p + shift * 15000.0 + shift.zxy * shift.yzx * 9000.0 + bent * 14000.0;
@@ -86,8 +102,10 @@ fn column_at(at: vec3f, w: vec4f, blur: f32) -> Column {
     let clump = textureSampleLevel(cloud_shape, repeat, askew(p.zxy + shift * 12000.0) / 262144.0, log2(max(blur / 292.0, 1.0))).r;
     let far = smoothstep(0.30, 0.72, wide);
     let b = smoothstep(0.28, 0.74, clump);
-    let order = arranged(p, a, w, shift, vec3f(b, far, 1.0 - b) - 0.5, blur);
-    let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(mix(0.42, 1.62, b), 1.0, order.y * 0.30) * order.x, 0.0, 1.0);
+    let order = arranged(normalize(frame.up * (RADIUS + frame.altitude) + at), p, a, w, shift, vec3f(b, far, 1.0 - b) - 0.5, blur);
+    // From orbit the weather has finer threads of its own where cloud is dense.
+    let whole = 0.75 * smoothstep(1200.0, 4500.0, blur) * smoothstep(0.35, 0.80, w.r);
+    let cover = clamp(w.r * mix(0.70, 1.25, far) * mix(mix(0.42, 1.62, b), 1.0, max(order.y * 0.30, whole)) * order.x, 0.0, 1.0);
     // Heaps pile up where cloud is dense; storms build towers.
     // Neighbours differ: mats, humps and turrets stand side by side.
     let vigour = 0.5 - 0.5 * cos(6.2831853 * (b * 1.35 + far * 0.95));

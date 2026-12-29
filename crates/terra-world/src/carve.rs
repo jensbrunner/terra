@@ -78,14 +78,18 @@ impl Maps {
         Self {
             size,
             height: vec![-4000.0; count],
-            climate: vec![
-                Climate {
-                    warmth: 10.0,
-                    rain: 0.7,
-                    ..Default::default()
-                };
-                count
-            ],
+            // Warm at the waist, cold at the poles, and dry in between, for the weather over the globe.
+            climate: (0..count)
+                .map(|i| {
+                    let (face, x, y) = Padded(size).split(i);
+                    let high = Cells(size).direction_at(face, x, y).z.abs() as f32;
+                    Climate {
+                        warmth: 28.0 - 48.0 * high.powi(2),
+                        rain: 0.4 + 1.6 * (high * 5.0).cos().max(0.0) * (1.0 - high * 0.4),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
             drained: vec![0.0; count],
             ground: vec![Soil::default(); count],
             rivers: Rivers {

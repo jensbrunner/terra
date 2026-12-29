@@ -16,9 +16,9 @@ use terra::{
     sound::Scene,
     ui::{self, Overlay, State},
 };
-use terra_render::photo::{Studio, photograph};
+use terra_render::photo::{Studio, photograph, write_png};
 use terra_render::{
-    Renderer, Show, Uploaded, View,
+    CHART, Renderer, Show, Uploaded, View,
     camera::Camera,
     gpu::Gpu,
     probe::{Ground, Solid},
@@ -690,6 +690,93 @@ fn report(renderer: &Renderer, label: &str) {
     );
 }
 
+/// The weather of so many days, as flat maps, and in numbers: does it stay alive, and within bounds?
+pub fn weather(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &Path,
+    days: f64,
+    every: f64,
+    pictures: bool,
+) {
+    std::fs::create_dir_all(out).expect("folder");
+    let [wide, high] = CHART.map(|n| n as usize);
+    let started = Instant::now();
+    println!(
+        "  day  cover%   ice%   wind m/s  aloft m/s  strongest  storms  poles/middle/waist cover%   warmth changes"
+    );
+    let mut last: Option<Vec<f32>> = None;
+    for k in 0..=(days / every).round() as usize {
+        if k > 0 {
+            renderer.air.run(gpu, every * 86_400.0);
+        }
+        let chart = renderer.air.chart(gpu);
+        assert!(chart.iter().all(|v| v.is_finite()), "the air has blown up");
+        let point = |i: usize| &chart[i * 12..i * 12 + 12];
+        let mut sums = [0.0_f64; 12];
+        let mut weight = 0.0;
+        let mut bands = [[0.0_f64; 2]; 3];
+        let mut strongest = 0.0_f32;
+        let mut storms = 0.0;
+        for i in 0..wide * high {
+            let lat = ((i / wide) as f64 + 0.5) / high as f64 * 180.0 - 90.0;
+            let area = lat.to_radians().cos();
+            let p = point(i);
+            for (sum, v) in sums.iter_mut().zip(p) {
+                *sum += f64::from(*v) * area;
+            }
+            weight += area;
+            let band = &mut bands[2 - (lat.abs() / 30.001) as usize];
+            band[0] += f64::from(p[8]) * area;
+            band[1] += area;
+            strongest = strongest.max(p[10]);
+            storms += if p[10] > 20.0 { area } else { 0.0 };
+        }
+        // Between the tropics and the poles warmth comes and goes with every storm that passes.
+        let warmth: Vec<f32> = (0..wide * high)
+            .filter(|i| (high / 7..high / 3).contains(&(i / wide).min(high - 1 - i / wide)))
+            .map(|i| point(i)[11])
+            .collect();
+        let change = last.as_ref().map_or(0.0, |last| {
+            let gone = last
+                .iter()
+                .zip(&warmth)
+                .map(|(a, b)| f64::from(a - b).powi(2));
+            (gone.sum::<f64>() / warmth.len() as f64).sqrt()
+        });
+        last = Some(warmth);
+        let mean = |k: usize| sums[k] / weight;
+        println!(
+            "{:5.1}  {:5.1}  {:5.1}   {:7.1}  {:8.1}  {:9.1}   {:4.1}%   {:4.0} {:4.0} {:4.0}   {:.2} °C",
+            k as f64 * every,
+            mean(8) * 100.0,
+            mean(9) * 100.0,
+            mean(10),
+            mean(7),
+            strongest,
+            storms / weight * 100.0,
+            bands[0][0] / bands[0][1] * 100.0,
+            bands[1][0] / bands[1][1] * 100.0,
+            bands[2][0] / bands[2][1] * 100.0,
+            change,
+        );
+        if pictures {
+            for (name, first) in [("sky", 0), ("wind", 4)] {
+                let pixels: Vec<u8> = (0..wide * high)
+                    .flat_map(|i| {
+                        let p = point(i);
+                        [p[first], p[first + 1], p[first + 2], 1.0]
+                            .map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)
+                    })
+                    .collect();
+                let path = out.join(format!("{name}-{k:03}.png"));
+                write_png(&path, CHART, &pixels).expect("write the map");
+            }
+        }
+    }
+    println!("{days} days in {:.1} s", started.elapsed().as_secs_f32());
+}
+
 /// Fly from orbit to the ground and along it at a fixed 60 Hz step, streaming as the app does.
 pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], scale: f32) {
     const FRAMES: u32 = 1200;
@@ -952,4 +1039,58 @@ pub fn panel(gpu: &Gpu, renderer: &mut Renderer, id: LandId, size: [u32; 2], out
         overlay.draw(gpu, &studio.view, size, input(f64::from(k)), &mut state);
     }
     studio.save(gpu, out);
+}
+
+/// Time passing over one place, as the window would show it: a picture after every so many frames.
+#[allow(clippy::too_many_arguments)]
+pub fn hours(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &Path,
+    size: [u32; 2],
+    shot: &Shot,
+    pace: f64,
+    frames: u32,
+    every: u32,
+) {
+    let studio = Studio::new(gpu, renderer.output, size);
+    let site = find(&renderer.tiles.tree.maps, shot.site);
+    let direction = beside(site, shot.offset);
+    let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
+    let camera = Camera::looking(direction, ground + shot.clearance, shot.heading, shot.pitch);
+    renderer.settle(gpu, &camera, shot.clearance);
+    let sun = sun_for(direction, shot.heading, shot.sun);
+    let mut spent = Vec::new();
+    for frame in 0..=frames {
+        let gone = f64::from(frame) / 60.0;
+        let view = View {
+            time: gone,
+            wind: 100.0 + gone * pace,
+            snap: frame == 0,
+            cut: frame == 0,
+            ..still(camera, sun, shot.clearance)
+        };
+        let started = Instant::now();
+        renderer.render(gpu, &studio.view, size, &view);
+        gpu.device
+            .poll(PollType::wait_indefinitely())
+            .expect("wait for frame");
+        spent.push(started.elapsed().as_secs_f32() * 1e3);
+        if frame % every == 0 {
+            studio.save(gpu, &out.join(format!("{frame:04}.png")));
+            renderer.read_timings(gpu);
+            report(
+                renderer,
+                &format!("{frame:4} {:6.1} h", gone * pace / 3_600.0),
+            );
+        }
+    }
+    spent.sort_by(f32::total_cmp);
+    let at = |q: f32| spent[((spent.len() - 1) as f32 * q) as usize];
+    println!(
+        "whole frame: median {:.2} ms · p95 {:.2} · p99 {:.2}",
+        at(0.5),
+        at(0.95),
+        at(0.99)
+    );
 }

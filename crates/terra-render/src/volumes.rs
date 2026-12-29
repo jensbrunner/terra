@@ -415,6 +415,7 @@ impl Volumetric {
         timer: &Timer,
         scene: &BindGroup,
         view: &View,
+        carried: DVec3,
     ) {
         let blown = view.wind - self.wind;
         self.wind = view.wind;
@@ -459,7 +460,7 @@ impl Volumetric {
         self.count += 1;
 
         // Where the eye is on the map, which the wind carries along.
-        let there = self.chart.place(eye + clouds::WIND * view.wind);
+        let there = self.chart.place(eye - carried);
         let mut data = Volumes {
             east: self.chart.axes[0].as_vec3(),
             north: self.chart.axes[1].as_vec3(),

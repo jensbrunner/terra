@@ -17,6 +17,8 @@ look runs without a window: cargo run --release --bin look -- <command>
 look shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
                       at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
 look clouds          a sky from all sides and what it costs, to build/look/clouds   [--only a,b]
+look weather         weeks of weather as flat maps and numbers, to build/look/weather   [--days n] [--every days] [--plain: no pictures]
+look hours           time passing over one place, to build/look/hours   [--at …] [--pace seconds a second] [--frames n] [--every n]
 look check           a life, a carved land and the views against those kept  [--keep]
 look flight            orbit to ground, with frame times, to build/look/flight
 look ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
@@ -75,8 +77,8 @@ fn main() {
         "sheet" => return sheet(&args),
         "massif" => return massif::picture("build/look/massif.png".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
-        "shots" | "clouds" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film"
-        | "map" => {}
+        "shots" | "weather" | "hours" | "clouds" | "walls" | "check" | "ages" | "flight"
+        | "walk" | "panel" | "film" | "map" => {}
         _ => return println!("{HELP}"),
     }
     let mut id = LandId::default();
@@ -130,6 +132,24 @@ fn main() {
         "clouds" => {
             let out = args.out("build/look/clouds");
             shots::clouds(&gpu, renderer, &out, size, args.value("--only"));
+        }
+        "hours" => {
+            let at = args.value("--at").unwrap_or("temperate,0,0,3000,0,0,40,60");
+            shots::hours(
+                &gpu,
+                renderer,
+                &args.out("build/look/hours"),
+                size,
+                &shots::Shot::free(at),
+                args.number("--pace", 3_600.0),
+                args.number("--frames", 600),
+                args.number("--every", 120),
+            );
+        }
+        "weather" => {
+            let out = args.out("build/look/weather");
+            let (days, every) = (args.number("--days", 8.0), args.number("--every", 0.5));
+            shots::weather(&gpu, renderer, &out, days, every, !args.has("--plain"));
         }
         "panel" => shots::panel(&gpu, renderer, id, size, "build/look/panel.png".as_ref()),
         "walls" => {

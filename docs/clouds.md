@@ -1,6 +1,6 @@
 # Clouds: research and a plan to rebuild them
 
-Status: stages 1 to 3 are built, and are the sky of the window. Rule for every choice here: **beautiful and fast before realistic.**
+Status: stages 1 to 4 are built, and are the sky of the window. Rule for every choice here: **beautiful and fast before realistic.**
 Simulation goes in only where it is nearly free and shows. Figures marked *est.* are my estimates and
 have to be measured; the others come from the sources at the end or from this repository.
 
@@ -128,10 +128,10 @@ Each ends in pictures at full size beside the photos, and a measurement.
 1. **One cloud.** Done, and clearly better than today; see below.
 2. **Volumes and light grids** round the eye, filled from today's field first, then with bodies. Done; see below.
 3. **Order:** rows, cells, mountains, births and deaths. Shade, beams, mirror and orbit move over. Done; see below.
-4. **Weather** that moves and changes.
+4. **Weather** that moves and changes. Done; see below.
 5. **Storms:** anvils, rain under them, lightning inside; ice fibres on the wind.
 
-Stages 1–3 bring most of the beauty. 4 brings life to it, and can wait.
+Stages 1–3 bring most of the beauty, 4 brings life to it.
 
 ## What stage 1 found
 
@@ -208,6 +208,36 @@ Measured on the RTX 5070, at the window's 1440p before it is scaled up to 4K, si
 light 0.33–0.36. From within a layer of cloud (`14-river`, 1080p) the view takes 2.0 ms.
 `look flight` at 4K output, same hour: median frame 9.1–9.2 ms, old sky 9.6; worst 11.7–12.9 ms, old sky 11.4. The worst is over the 11 ms we allow
 with either; it falls where the land streams in.
+
+## What stage 4 found
+
+- **The air** (`air.rs`, `air.wgsl`): a cold layer below and a warm one above, 6 × 128² cells of some 80 km, ten steps of 120 s at
+  a time. The climate maps pull the slope between them steep in middle latitudes; there it breaks into storms by itself, which
+  wind up, travel and fade. Mountains and land slow the wind. Moisture (`moist.wgsl`, 6 × 1024², some 10 km) rides on it, rises
+  where winds meet, and rains out.
+- **The painting** (`weather.wgsl`) turns wind and moisture into cover, height and ice cloud. The sky blends two paintings while a
+  third is painted in slices. Fine noise in it is carried by the wind too. Rows follow the wind of the place (`way_at` in
+  `cloud.wgsl`): lumps averaged along it. The one constant wind is gone.
+- **Awake but not wild** was the work. Too gentle a slope, and all storms die within weeks. Too thin a layer anywhere, and
+  noise as small as a cell grows there and stays: it never blows up, it only crackles. Raising `DRIVE` did that over the cold seas of one planet
+  in three, unseen on the one looked at; a higher `TOP` cured it. So test several planets. `look weather` tells it by winds over 60 m/s.
+- **Pace.** Weather follows the clock up to 20 minutes a second near the ground, where faster clouds only smear, and 90 minutes a
+  second from high up. Beyond that it drifts on at that pace.
+- **Clouds that move need their own history.** The upscaler took their past from where the ground had been, which left
+  stippled edges. The frame now says how far the wind moved them, and pixels of cloud are marked by a distance below zero.
+- **Arrival:** 12 days are run ahead in some 2 s, on the thread that carves, so nothing waits. A carved moment gets other
+  weather each time; the pictures of `look` always the same. The globe has air of its own, over a planet without land.
+- **Not reached:** single clouds near the eye still all move with one wind, that of the place one stands at. Storm towers still
+  look like rocks, and nothing falls from them: stage 5.
+
+Health, `look weather`: one planet for 400 days, four others for 100 to 150. Cover stays between 23 and 33 % from day 25 on, the strongest
+wind between 21 and 36 m/s, and warmth at a place changes by 2.5–6.5 °C from one look to the next, with no trend.
+
+Measured on the RTX 5070: nothing at real speed, 0.1–0.2 ms a frame at 20 minutes a second, 0.4 ms at 90. `look flight` at 4K output,
+same hour: median frame 9.1 ms, stage 3 9.0; worst 13.5–13.7 ms, stage 3 12.4–25. How much cloud the way leads through
+matters more: under a cloudier sky the median was 9.5 ms. That is still over the 8.3 ms we want.
+In the window the new land still costs one frame of some 95 ms as it arrives, as before. Twice a frame took 0.3 and 0.7 s while
+the globe was up; 14 more runs did not show it again, and its cause is not known.
 
 ## Sources
 

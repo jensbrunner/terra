@@ -1,5 +1,7 @@
 //! What every pass can see: group 0 of `scene.wgsl`, and the land it is bound to.
 
+use std::time::Duration;
+
 use half::f16;
 use terra_world::sphere::Padded;
 use wgpu::*;
@@ -7,6 +9,7 @@ use wgpu::*;
 use terra_world::carve::Maps;
 
 use crate::{
+    air::Air,
     gpu::{Gpu, Layout, Slot, array_view},
     materials,
 };
@@ -16,6 +19,8 @@ pub struct Uploaded {
     pub(super) maps: Maps,
     pub(super) textures: [TextureView; 3],
     pub(super) rivers: [Buffer; 3],
+    /// Its weather, if it was made ahead.
+    pub(super) air: Option<Air>,
 }
 
 impl Uploaded {
@@ -33,7 +38,15 @@ impl Uploaded {
                 store("river lists", bytemuck::cast_slice(&maps.rivers.lists)),
             ],
             maps,
+            air: None,
         }
+    }
+
+    /// Let its weather come about; `shape` is that of the renderer. Another `salt` makes other weather.
+    /// It takes some seconds, with pauses in which a picture can be drawn.
+    pub fn breathe(&mut self, gpu: &Gpu, shape: &TextureView, salt: u32) {
+        let rest = Duration::from_millis(2);
+        self.air = Some(Air::new(gpu, &self.textures, shape, salt, rest));
     }
 }
 
@@ -98,6 +111,11 @@ impl Shared {
         }
     }
 
+    /// The noise that shapes every cloud.
+    pub fn shape(&self) -> &TextureView {
+        &self.shape
+    }
+
     pub fn layout(gpu: &Gpu) -> Layout {
         gpu.layout(&[
             ("frame", Slot::Uniform),
@@ -116,6 +134,7 @@ impl Shared {
             ("materials", Slot::FloatArray),
             ("weather_map", Slot::FloatArray),
             ("cloud_shape", Slot::Volume),
+            ("winds", Slot::FloatArray),
         ])
     }
 
@@ -125,7 +144,7 @@ impl Shared {
         layout: &Layout,
         bound: &Bound,
         maps: &[TextureView; 3],
-        weather: &TextureView,
+        air: &Air,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
         gpu.bind(
@@ -145,8 +164,9 @@ impl Shared {
                 ("repeat", BindingResource::Sampler(&self.repeat)),
                 ("compare", BindingResource::Sampler(&self.compare)),
                 ("materials", view(&self.materials)),
-                ("weather_map", view(weather)),
+                ("weather_map", view(&air.sky)),
                 ("cloud_shape", view(&self.shape)),
+                ("winds", view(air.winds())),
             ],
         )
     }
