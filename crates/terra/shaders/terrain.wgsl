@@ -1,11 +1,7 @@
 // The one definition of the planet's solid surface below the bake resolution.
 //!include noise
-
-const RADIUS: f32 = 6371000.0;
-const OCTAVES: u32 = 18u;
-const COARSEST: f32 = 16384.0;       // wavelength of octave 0, metres
-const GUTTER: i32 = 2;
-const QUARTER_PI: f32 = 0.78539816339;
+//!include sphere
+//!include maps
 
 // Everything a compute pass needs to evaluate the surface near one point.
 struct Patch {
@@ -41,18 +37,9 @@ struct Surface {
     water: f32,                      // depth of river water, negative on land
 };
 
-// GPU sine is only accurate in absolute terms, so small angles use the series.
-fn small_sin(d: f32) -> f32 { return select(sin(d), d * (1.0 - d * d / 6.0), abs(d) < 0.02); }
-fn tan_delta(a: f32, d: f32) -> f32 { return small_sin(d) / (cos(a) * cos(a + d)); }
-
 // Offset in metres from the patch centre to the sphere point at angular offset `d`.
 fn sphere_offset(p: u32, d: vec2f) -> vec3f {
-    let c = patches[p].normal + patches[p].u * tan(patches[p].au) + patches[p].v * tan(patches[p].av);
-    let e = patches[p].u * tan_delta(patches[p].au, d.x) + patches[p].v * tan_delta(patches[p].av, d.y);
-    let lc = length(c);
-    let lp = length(c + e);
-    let grow = (2.0 * dot(c, e) + dot(e, e)) / (lp + lc);
-    return (e - c / lc * grow) / lp * RADIUS;
+    return face_offset(patches[p].normal, patches[p].u, patches[p].v, patches[p].au, patches[p].av, d);
 }
 
 fn patch_up(p: u32) -> vec3f {
@@ -93,18 +80,18 @@ fn parent_height(face: u32, l: Lookup) -> vec3f {
     return r;
 }
 
-fn climate_at(face: u32, l: Lookup) -> vec4f {
+fn climate_at(face: u32, l: Lookup) -> Climate {
     let b = l.base + GUTTER;
-    return mix(
+    return climate_of(mix(
         mix(textureLoad(bake_climate, b, face, 0), textureLoad(bake_climate, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(bake_climate, b + vec2(0, 1), face, 0), textureLoad(bake_climate, b + vec2(1, 1), face, 0), l.f.x), l.f.y);
+        mix(textureLoad(bake_climate, b + vec2(0, 1), face, 0), textureLoad(bake_climate, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
 }
 
-fn ground_at(face: u32, l: Lookup) -> vec4f {
+fn soil_at(face: u32, l: Lookup) -> Soil {
     let b = l.base + GUTTER;
-    return mix(
+    return soil_of(mix(
         mix(textureLoad(bake_ground, b, face, 0), textureLoad(bake_ground, b + vec2(1, 0), face, 0), l.f.x),
-        mix(textureLoad(bake_ground, b + vec2(0, 1), face, 0), textureLoad(bake_ground, b + vec2(1, 1), face, 0), l.f.x), l.f.y);
+        mix(textureLoad(bake_ground, b + vec2(0, 1), face, 0), textureLoad(bake_ground, b + vec2(1, 1), face, 0), l.f.x), l.f.y));
 }
 
 fn octave(p: u32, o: u32, q: vec3f, scale: f32, seed: i32) -> vec4f {
@@ -134,8 +121,6 @@ fn gullies(cell: vec3<i32>, f: vec3f, across: vec3f) -> vec2f {
     return v / max(length(v), 0.35);
 }
 
-const MASSIF: f32 = 1024.0;           // cells along one edge of the massif
-const MASSIF_CELL: f32 = 48.0;       // metres
 const SHEET: f32 = 32768.0;          // spacing of massif sheets, metres
 const LEAN: f32 = 4800.0;            // how fast a sheet yields to its neighbours
 
@@ -343,8 +328,8 @@ fn surface(index: u32, d: vec2f) -> Surface {
     let face = patches[p].face;
     let base = parent_height(face, l);
     let climate = climate_at(face, l);
-    let ground = ground_at(face, l);
-    let relief = climate.w;
+    let soil = soil_at(face, l);
+    let relief = climate.relief;
 
     // Baked slope as a tangent vector. Texels are locally square to a few percent.
     let texel_m = RADIUS * 2.0 * QUARTER_PI / patches[p].bake;
@@ -360,9 +345,9 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Hills and ranges. Amplitude follows baked relief and fades across the shoreline.
     let dry = smoothstep(-80.0, 160.0, base.x);
-    let thick = select(0.0, ground.z, base.x > -500.0);
+    let thick = select(0.0, soil.ice, base.x > -500.0);
     let icy = smoothstep(150.0, 900.0, thick);
-    let shaped = clamp(climate.z, 0.0, 1.0);
+    let shaped = clamp(climate.shaped, 0.0, 1.0);
     let rugged = clamp(relief * 1.25 - 0.05, 0.0, 1.0);
     // Broad swells keep the plains from being flat.
     for (var o = 0u; o < 3u; o++) {
@@ -413,7 +398,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Erosion: each octave cuts gullies down the slope left by the previous ones.
     var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
-    var strength = 0.11 * mix(0.6, 1.0, ground.w) * mix(0.1, 1.0, dry) * calm * (1.0 - iced);
+    var strength = 0.11 * mix(0.6, 1.0, soil.hardness) * mix(0.1, 1.0, dry) * calm * (1.0 - iced);
     for (var o = 6u; o < 11u; o++) {
         let wave = COARSEST * exp2(-f32(o));
         if (wave < 3.0 * spacing) { break; }

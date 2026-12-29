@@ -12,7 +12,7 @@ use terra_core::{
 use wgpu::*;
 
 use crate::{
-    gpu::{Gpu, Slot},
+    gpu::{Gpu, Layout, Slot},
     life::{EVERY, Life},
 };
 
@@ -64,7 +64,7 @@ pub struct Facts {
 
 pub struct Film {
     paint: ComputePipeline,
-    layout: BindGroupLayout,
+    layout: Layout,
     group: Option<BindGroup>,
     uniform: Buffer,
     cells: Option<Buffer>,
@@ -112,17 +112,17 @@ fn color_of(id: u32) -> [f32; 4] {
 impl Film {
     pub fn new(gpu: &Gpu, linear: &Sampler) -> Self {
         let layout = gpu.layout(&[
-            Slot::Uniform,
-            Slot::Read,
-            Slot::Read,
-            Slot::Read,
-            Slot::FloatArray,
-            Slot::FloatArray,
-            Slot::Sampler,
-            Slot::StoreArray(TextureFormat::R32Float),
-            Slot::StoreArray(HALF),
-            Slot::StoreArray(HALF),
-            Slot::StoreArray(TextureFormat::Rgba8Unorm),
+            ("epoch", Slot::Uniform),
+            ("cells", Slot::Read),
+            ("turns", Slot::Read),
+            ("names", Slot::Read),
+            ("home_shape", Slot::FloatArray),
+            ("home_ground", Slot::FloatArray),
+            ("linear", Slot::Sampler),
+            ("height_out", Slot::StoreArray(TextureFormat::R32Float)),
+            ("climate_out", Slot::StoreArray(HALF)),
+            ("ground_out", Slot::StoreArray(HALF)),
+            ("strata_out", Slot::StoreArray(TextureFormat::Rgba8Unorm)),
         ]);
         let map = |label, size, format| {
             gpu.texture(
@@ -263,17 +263,17 @@ impl Film {
             self.group = Some(gpu.bind(
                 &self.layout,
                 &[
-                    self.uniform.as_entire_binding(),
-                    cells.as_entire_binding(),
-                    self.turns.as_entire_binding(),
-                    self.names.as_entire_binding(),
-                    view(&self.home[0]),
-                    view(&self.home[1]),
-                    BindingResource::Sampler(&self.linear),
-                    view(&self.maps[0]),
-                    view(&self.maps[1]),
-                    view(&self.maps[2]),
-                    view(&self.strata),
+                    ("epoch", self.uniform.as_entire_binding()),
+                    ("cells", cells.as_entire_binding()),
+                    ("turns", self.turns.as_entire_binding()),
+                    ("names", self.names.as_entire_binding()),
+                    ("home_shape", view(&self.home[0])),
+                    ("home_ground", view(&self.home[1])),
+                    ("linear", BindingResource::Sampler(&self.linear)),
+                    ("height_out", view(&self.maps[0])),
+                    ("climate_out", view(&self.maps[1])),
+                    ("ground_out", view(&self.maps[2])),
+                    ("strata_out", view(&self.strata)),
                 ],
             ));
         }
@@ -435,12 +435,15 @@ impl Exposure {
 }
 
 fn paint_home(gpu: &Gpu, out: &[TextureView; 2]) {
-    let layout = gpu.layout(&[Slot::StoreArray(HALF), Slot::StoreArray(HALF)]);
+    let layout = gpu.layout(&[
+        ("shape_out", Slot::StoreArray(HALF)),
+        ("ground_out", Slot::StoreArray(HALF)),
+    ]);
     let group = gpu.bind(
         &layout,
         &[
-            BindingResource::TextureView(&out[0]),
-            BindingResource::TextureView(&out[1]),
+            ("shape_out", BindingResource::TextureView(&out[0])),
+            ("ground_out", BindingResource::TextureView(&out[1])),
         ],
     );
     let pipeline = gpu.compute(&gpu.module("home"), "paint", &[&layout]);

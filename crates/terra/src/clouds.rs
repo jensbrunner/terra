@@ -46,14 +46,18 @@ pub fn weather(gpu: &Gpu, climate: &TextureView, linear: &Sampler) -> TextureVie
         dimension: Some(TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let layout = gpu.layout(&[Slot::FloatArray, Slot::Sampler, Slot::StoreArray(FORMAT)]);
+    let layout = gpu.layout(&[
+        ("bake_climate", Slot::FloatArray),
+        ("linear", Slot::Sampler),
+        ("weather_out", Slot::StoreArray(FORMAT)),
+    ]);
     let view = BindingResource::TextureView;
     let group = gpu.bind(
         &layout,
         &[
-            view(climate),
-            BindingResource::Sampler(linear),
-            view(&weather),
+            ("bake_climate", view(climate)),
+            ("linear", BindingResource::Sampler(linear)),
+            ("weather_out", view(&weather)),
         ],
     );
     let pipeline = gpu.compute(&gpu.module("weather"), "weather", &[&layout]);
@@ -81,9 +85,9 @@ pub fn shape(gpu: &Gpu) -> TextureView {
             })
         })
         .collect();
-    let layout = gpu.layout(&[Slot::StoreVolume(FORMAT)]);
+    let layout = gpu.layout(&[("shape_out", Slot::StoreVolume(FORMAT))]);
     let view = BindingResource::TextureView;
-    let group = gpu.bind(&layout, &[view(&chain[0])]);
+    let group = gpu.bind(&layout, &[("shape_out", view(&chain[0]))]);
     let module = gpu.module("weather");
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     {
@@ -97,10 +101,16 @@ pub fn shape(gpu: &Gpu) -> TextureView {
         pass.set_bind_group(2, &group, &[]);
         pass.dispatch_workgroups(SHAPE / 4, SHAPE / 4, SHAPE / 4);
     }
-    let step = gpu.layout(&[Slot::Volume, Slot::StoreVolume(FORMAT)]);
+    let step = gpu.layout(&[
+        ("finer", Slot::Volume),
+        ("coarser", Slot::StoreVolume(FORMAT)),
+    ]);
     let shrink = gpu.compute(&module, "shrink", &[&gpu.layout(&[]), &step]);
     for k in 1..chain.len() {
-        let group = gpu.bind(&step, &[view(&chain[k - 1]), view(&chain[k])]);
+        let group = gpu.bind(
+            &step,
+            &[("finer", view(&chain[k - 1])), ("coarser", view(&chain[k]))],
+        );
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&shrink);
         pass.set_bind_group(1, &group, &[]);

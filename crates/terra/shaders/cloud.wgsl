@@ -38,10 +38,10 @@ fn column_at(at: vec3f, w: vec3f, blur: f32) -> Column {
     if (w.r <= 0.01) { return Column(0.0, 0.0, vec3f(0.0)); }
     let p = frame.drift.xyz + at;
     // Clumps tens of kilometres and a few kilometres wide. The same ones from orbit and from below.
-    let wide = textureSampleLevel(cloud_shape, repeat, p.yzx / 262144.0, log2(max(blur / 2048.0, 1.0))).r;
+    let wide = textureSampleLevel(cloud_shape, repeat, p.yzx / CLOUD_PERIOD, log2(max(blur / 2048.0, 1.0))).r;
     // Computed, not sampled: texture filtering has 256 steps, which this would blow up to blocks.
     // Whole turns per period, so that it wraps with the noise.
-    let a = p * (6.2831853 / 262144.0);
+    let a = p * (6.2831853 / CLOUD_PERIOD);
     let shift = sin(a.yzx + 1.7 * sin(a.zxy)) * 0.7 + sin(a.zxy * 2.0 + a.yzx + 2.1) * 0.3;
     let clump = textureSampleLevel(cloud_shape, repeat, (p.zxy + shift * 24000.0) / 32768.0, log2(max(blur / 256.0, 1.0))).r;
     let far = smoothstep(0.30, 0.72, wide);

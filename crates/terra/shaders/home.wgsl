@@ -1,8 +1,7 @@
 // Noise fixed to the rock, painted once: what shapes coasts, ranges and hills below the
 // simulation's cells. Every plate reads the same sphere of it, from its own turned frame.
 //!include noise
-
-const QUARTER_PI: f32 = 0.78539816339;
+//!include sphere
 
 @group(0) @binding(0) var shape_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(1) var ground_out: texture_storage_2d_array<rgba16float, write>;
@@ -43,18 +42,6 @@ fn ridged(p: vec3f, octaves: i32, seed: i32) -> f32 {
 
 fn vector(p: vec3f, octaves: i32, seed: i32) -> vec3f {
     return vec3f(fbm(p, octaves, seed), fbm(p + 31.7, octaves, seed + 20), fbm(p - 17.3, octaves, seed + 40));
-}
-
-fn face_direction(face: u32, uv: vec2f) -> vec3f {
-    let t = tan(uv * QUARTER_PI);
-    switch face {
-        case 0u: { return normalize(vec3f(1.0, t.x, t.y)); }
-        case 1u: { return normalize(vec3f(-1.0, -t.x, t.y)); }
-        case 2u: { return normalize(vec3f(-t.x, 1.0, t.y)); }
-        case 3u: { return normalize(vec3f(t.x, -1.0, t.y)); }
-        case 4u: { return normalize(vec3f(-t.y, t.x, 1.0)); }
-        default: { return normalize(vec3f(t.y, t.x, -1.0)); }
-    }
 }
 
 @compute @workgroup_size(8, 8)

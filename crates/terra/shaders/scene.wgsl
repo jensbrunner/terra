@@ -1,5 +1,7 @@
 // Bind group 0, shared by every drawing and screen pass.
 //!include atmosphere
+//!include sphere
+//!include maps
 
 struct Frame {
     clip_from_view: mat4x4f,         // camera-relative planet axes to clip, jittered
@@ -45,41 +47,17 @@ struct Tile {
 @group(0) @binding(13) var materials: texture_2d_array<f32>;
 
 const SUN_LIGHT: vec3f = vec3f(20.0, 19.4, 18.6);
-const QUARTER_PI: f32 = 0.78539816339;
-const RADIUS: f32 = 6371000.0;
-
-// GPU sine is only accurate in absolute terms, so small angles use the series.
-fn small_sin(d: f32) -> f32 { return select(sin(d), d * (1.0 - d * d / 6.0), abs(d) < 0.02); }
-fn tan_delta(a: f32, d: f32) -> f32 { return small_sin(d) / (cos(a) * cos(a + d)); }
-
 fn sphere_offset(t: Tile, d: vec2f) -> vec3f {
-    let c = t.normal + t.u * tan(t.au) + t.v * tan(t.av);
-    let e = t.u * tan_delta(t.au, d.x) + t.v * tan_delta(t.av, d.y);
-    let lc = length(c);
-    let lp = length(c + e);
-    let grow = (2.0 * dot(c, e) + dot(e, e)) / (lp + lc);
-    return (e - c / lc * grow) / lp * RADIUS;
+    return face_offset(t.normal, t.u, t.v, t.au, t.av, d);
 }
 
 // Cube face and gutter-aware UV of a direction, for the baked maps.
 struct FaceUv { uv: vec2f, face: u32 };
 fn face_uv(d: vec3f) -> FaceUv {
-    let a = abs(d);
-    var face = 0u;
-    var p = vec3f(0.0);
-    if (a.x >= a.y && a.x >= a.z) {
-        face = select(0u, 1u, d.x < 0.0);
-        p = vec3f(select(d.y, -d.y, d.x < 0.0), d.z, a.x);
-    } else if (a.y >= a.z) {
-        face = select(2u, 3u, d.y < 0.0);
-        p = vec3f(select(-d.x, d.x, d.y < 0.0), d.z, a.y);
-    } else {
-        face = select(4u, 5u, d.z < 0.0);
-        p = vec3f(d.y, select(-d.x, d.x, d.z < 0.0), a.z);
-    }
+    let at = locate(d);
     let bake = f32(textureDimensions(bake_height).x);
-    let uv = (atan(p.xy / p.z) / QUARTER_PI * 0.5 + 0.5) * (bake - 4.0) + 2.0;
-    return FaceUv(uv / bake, face);
+    let uv = (at.uv * 0.5 + 0.5) * (bake - 2.0 * f32(GUTTER)) + f32(GUTTER);
+    return FaceUv(uv / bake, at.face);
 }
 
 fn sun_through(altitude_km: f32, mu: f32) -> vec3f {

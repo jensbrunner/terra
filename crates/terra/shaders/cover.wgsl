@@ -4,7 +4,7 @@
 
 struct Place {
     height: f32, steep: f32, crease: f32, water: f32,
-    climate: vec4f, life: vec4f, base: f32,
+    climate: Climate, soil: Soil, base: f32,
     broad: f32, patches: f32, small: f32,   // slow, medium and quick variation around zero
 };
 
@@ -37,18 +37,18 @@ fn cover_at(place: Place) -> Cover {
     c.iced = iced_at(s.crease);
     let free = 1.0 - c.iced;
     s.crease = select(s.crease, 0.0, c.iced > 0.0);
-    let wet = s.climate.y;
-    c.temperature = s.climate.x - 0.0062 * (s.height - max(s.base, 0.0));
+    let wet = s.climate.rain;
+    c.temperature = s.climate.warmth - LAPSE * (s.height - max(s.base, 0.0));
     let bare = s.steep + s.small * 0.10 + s.broad * 0.06 + s.crease * 0.02;
     c.arid = 1.0 - smoothstep(0.2, 0.9, wet);
     c.cold = smoothstep(4.0, -4.0, c.temperature + s.patches * 4.0);
     c.rock = smoothstep(mix(mix(0.25, 0.16, c.arid), 0.13, c.cold), mix(mix(0.36, 0.28, c.arid), 0.24, c.cold), bare);
     c.scree = smoothstep(0.12, 0.24, bare) * (1.0 - c.rock) * max(max(c.cold, c.arid * 0.6), 0.18);
-    c.growth = clamp((s.life.x + s.life.y) * 1.3 + s.patches * 0.5 - s.crease * 0.10, 0.0, 1.0)
+    c.growth = clamp((s.soil.trees + s.soil.grass) * 1.3 + s.patches * 0.5 - s.crease * 0.10, 0.0, 1.0)
         * smoothstep(-6.0, 1.0, c.temperature) * (1.0 - c.scree);
     c.shore = (1.0 - smoothstep(2.0, 6.0, s.height + s.small * 5.0)) * (1.0 - c.rock);
     c.bank = smoothstep(-0.9, -0.1, s.water) * (1.0 - c.rock);
-    c.wooded = smoothstep(0.30, 0.55, s.life.x * 1.05 + s.patches * 1.1 - s.crease * 0.12 + s.small * 0.25)
+    c.wooded = smoothstep(0.30, 0.55, s.soil.trees * 1.05 + s.patches * 1.1 - s.crease * 0.12 + s.small * 0.25)
         * smoothstep(1.5, 5.5, c.temperature + s.small * 6.0) * (1.0 - smoothstep(0.24, 0.36, s.steep + s.small * 0.10))
         * (1.0 - c.shore) * (1.0 - c.bank);
     c.rock *= free;
@@ -61,11 +61,11 @@ fn cover_at(place: Place) -> Cover {
         * (1.0 - smoothstep(0.20, 0.38, s.steep + s.small * 0.12)), 0.0, 1.0);
 
     // Colours, linear.
-    let warm = smoothstep(0.35, 0.75, s.life.w + s.broad * 0.6);
+    let warm = smoothstep(0.35, 0.75, s.soil.hardness + s.broad * 0.6);
     c.stone = mix(vec3f(0.17, 0.165, 0.16), vec3f(0.29, 0.225, 0.165), warm);
     c.dry = 1.0 - smoothstep(0.12, 0.95, wet + s.patches * 0.3);
     // Provinces: dark lava plains, red sandstone, ochre, pale sand and salt.
-    let province = s.life.w + s.broad * 0.25;
+    let province = s.soil.hardness + s.broad * 0.25;
     var dust = mix(vec3f(0.120, 0.088, 0.070), vec3f(0.300, 0.140, 0.072), smoothstep(0.16, 0.34, province));
     dust = mix(dust, vec3f(0.330, 0.215, 0.120), smoothstep(0.36, 0.52, province));
     dust = mix(dust, vec3f(0.440, 0.360, 0.235), smoothstep(0.58, 0.82, province));

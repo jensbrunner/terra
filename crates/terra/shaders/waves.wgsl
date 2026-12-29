@@ -1,9 +1,9 @@
 // The open sea: sums of travelling waves painted into three repeating height maps every frame.
 // Also paints, once, the lace that foam and sunlight draw on water.
+//!include constants
 //!include noise
 
 struct Wave { k: vec2f, amplitude: f32, speed: f32, phase: f32, a: f32, b: f32, c: f32 };
-const PER_SHEET: u32 = 40u;
 
 @group(0) @binding(0) var<storage, read> waves: array<Wave>;
 @group(0) @binding(1) var<uniform> clock: vec4f;             // time; edge of each sheet, metres

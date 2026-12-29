@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 /// Cells along one edge, and the edge of a cell in metres. Both match `terrain.wgsl`.
 pub const SIZE: usize = 1024;
-const CELL_M: f32 = 48.0;
+pub const CELL_M: f32 = 48.0;
 const VERSION: u32 = 2;
 
 /// `[height m, log2 of drained cells]` per cell.

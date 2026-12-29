@@ -45,9 +45,9 @@ pub fn paint(gpu: &Gpu) -> TextureView {
         )
         .create_view(&Default::default());
     let layout = gpu.layout(&[
-        Slot::StoreArray(TextureFormat::Rgba8Unorm),
-        Slot::Write,
-        Slot::FloatArray,
+        ("out", Slot::StoreArray(TextureFormat::Rgba8Unorm)),
+        ("field", Slot::Write),
+        ("source", Slot::FloatArray),
     ]);
     let module = gpu.module("materials");
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -55,9 +55,9 @@ pub fn paint(gpu: &Gpu) -> TextureView {
         let group = gpu.bind(
             &layout,
             &[
-                BindingResource::TextureView(target),
-                field.as_entire_binding(),
-                BindingResource::TextureView(source),
+                ("out", BindingResource::TextureView(target)),
+                ("field", field.as_entire_binding()),
+                ("source", BindingResource::TextureView(source)),
             ],
         );
         let pipeline = gpu.compute(&module, entry, &[&layout]);

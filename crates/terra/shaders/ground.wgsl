@@ -91,9 +91,9 @@ fn fragment(in: Vertex) -> Gbuffer {
     let bank = mix(water, -1.0, smoothstep(8.0, 40.0, t.texel));
 
     let uv = t.uv + in.angle * t.uv_scale;
-    var climate = textureSampleLevel(bake_climate, linear, uv, t.face, 0.0);
-    climate.x -= chill_at(up);
-    let life = textureSampleLevel(bake_ground, linear, uv, t.face, 0.0);
+    var climate = climate_of(textureSampleLevel(bake_climate, linear, uv, t.face, 0.0));
+    climate.warmth -= chill_at(up);
+    let soil = soil_of(textureSampleLevel(bake_ground, linear, uv, t.face, 0.0));
     let base = textureSampleLevel(bake_height, linear, uv, t.face, 0.0).x;
     let steep = 1.0 - dot(n, up);
 
@@ -106,7 +106,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let patches = patches_of(sample_at(j, SNOW, 512.0).height - 0.5, broad, wander);
     let small = sample_at(j, SOIL, 64.0).tone - 0.5;
 
-    let here = Place(in.height, steep, crease, bank, climate, life, base, broad, patches, small);
+    let here = Place(in.height, steep, crease, bank, climate, soil, base, broad, patches, small);
     let annual = cover_at(here);
     let c = cover_now(annual, here, up);
     let rock = c.rock;

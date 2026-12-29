@@ -102,7 +102,7 @@ fn march(ray: vec3f, scene: f32, blur_of: f32, dither: f32) -> Sheet {
         if (w > 0.01) {
             let p = frame.drift.xyz + ray * sheet * 1000.0;
             let veil_lod = log2(max(sheet * blur_of / 32.0, 1.0));
-            let wide = textureSampleLevel(cloud_shape, repeat, p / vec3f(262144.0, 262144.0, 87381.33), veil_lod - 4.0).r;
+            let wide = textureSampleLevel(cloud_shape, repeat, p / vec3f(CLOUD_PERIOD, CLOUD_PERIOD, 87381.33), veil_lod - 4.0).r;
             let comb = textureSampleLevel(cloud_shape, repeat, p / vec3f(37449.14, 37449.14, 10922.67), veil_lod - 1.5).r;
             let hair = textureSampleLevel(cloud_shape, repeat, p / vec3f(8192.0, 8192.0, 2048.0), veil_lod).r;
             // Fibres sharpen as they come within sight; from afar only the broad sweep is left.

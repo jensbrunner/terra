@@ -3,8 +3,8 @@
 // Crust is followed along with its plate, so continents slide instead of fading, and the finer
 // landscape is noise fixed to the rock, so a range keeps its shape wherever it drifts.
 //!include noise
-
-const QUARTER_PI: f32 = 0.78539816339;
+//!include sphere
+//!include maps
 
 struct Epoch {
     mix_: f32, n: i32, size: i32, spare: f32,
@@ -25,29 +25,6 @@ struct Turn { home: vec4f, a: vec4f, b: vec4f, plate: vec4f };   // plate: colou
 @group(0) @binding(8) var climate_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(9) var ground_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(10) var strata_out: texture_storage_2d_array<rgba8unorm, write>;
-
-fn face_direction(face: u32, uv: vec2f) -> vec3f {
-    let t = tan(uv * QUARTER_PI);
-    switch face {
-        case 0u: { return normalize(vec3f(1.0, t.x, t.y)); }
-        case 1u: { return normalize(vec3f(-1.0, -t.x, t.y)); }
-        case 2u: { return normalize(vec3f(-t.x, 1.0, t.y)); }
-        case 3u: { return normalize(vec3f(t.x, -1.0, t.y)); }
-        case 4u: { return normalize(vec3f(-t.y, t.x, 1.0)); }
-        default: { return normalize(vec3f(t.y, t.x, -1.0)); }
-    }
-}
-
-struct Spot { uv: vec2f, face: u32 };   // uv in -1..1
-fn locate(d: vec3f) -> Spot {
-    let a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        return Spot(atan(vec2f(select(d.y, -d.y, d.x < 0.0), d.z) / a.x) / QUARTER_PI, select(0u, 1u, d.x < 0.0));
-    } else if (a.y >= a.z) {
-        return Spot(atan(vec2f(select(-d.x, d.x, d.y < 0.0), d.z) / a.y) / QUARTER_PI, select(2u, 3u, d.y < 0.0));
-    }
-    return Spot(atan(vec2f(d.y, select(-d.x, d.x, d.z < 0.0)) / a.z) / QUARTER_PI, select(4u, 5u, d.z < 0.0));
-}
 
 fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 
@@ -159,8 +136,8 @@ fn land_of(r: Rock, shape: vec4f, ground: vec4f) -> Land {
     // Woods end in groves and clearings, not at a line.
     let grove = clamp(wet.y + (ground.y * 0.9 + ground.x * 0.7) * 4.0 * wet.y * (1.0 - wet.y), 0.0, 1.0);
     let moist = wet.x * (1.0 + 0.5 * clamp(ground.y + ground.x * 0.5, -0.8, 0.8));
-    return Land(h, vec4f(warmth, moist, 0.0, relief),
-        vec4f(grove, clamp(wet.z + (wet.y - grove) * 0.6, 0.0, 1.0), ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0)), r.edge * k);
+    return Land(h, climate_texel(Climate(warmth, moist, 0.0, relief)),
+        soil_texel(Soil(grove, clamp(wet.z + (wet.y - grove) * 0.6, 0.0, 1.0), ice, clamp(0.5 + 0.9 * ground.z, 0.0, 1.0))), r.edge * k);
 }
 
 // Which terranes may lie at a point: whatever covers the four nearest cells at either moment. Every

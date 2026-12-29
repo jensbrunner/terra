@@ -41,8 +41,8 @@ fn wood_lift(t: Tile, g: vec2<i32>, height: f32, distance: f32) -> f32 {
     let patches = patches_of(wood_mask(p, n, 5u, 512.0, step).r - 0.5, broad, wander);
     let small = wood_mask(p, n, 2u, 64.0, step).a - 0.5;
     let c = cover_at(Place(height, 1.0 - local.z, data.z, data.w,
-        textureSampleLevel(bake_climate, linear, map, t.face, 0.0) - vec4f(chill_at(up), 0.0, 0.0, 0.0),
-        textureSampleLevel(bake_ground, linear, map, t.face, 0.0),
+        climate_of(textureSampleLevel(bake_climate, linear, map, t.face, 0.0) - vec4f(chill_at(up), 0.0, 0.0, 0.0)),
+        soil_of(textureSampleLevel(bake_ground, linear, map, t.face, 0.0)),
         textureSampleLevel(bake_height, linear, map, t.face, 0.0).x, broad, patches, small));
     let crowns = wood_mask(p, n, 6u, 128.0, step).r;
     let tall = 15.0 * smoothstep(1.0, 9.0, c.temperature) * mix(0.55, 1.0, c.wooded);

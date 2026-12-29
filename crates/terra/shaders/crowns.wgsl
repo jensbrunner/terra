@@ -2,7 +2,7 @@
 // Runs the rule of plant.wgsl for the cells a ray passes over, so every tree keeps its place, size
 // and colour when the painted one gives way to the planted one. Change both files together.
 
-const PLANTED: f32 = 3300.0;         // where the last planted tree ends, metres
+// PLANTED is where the last planted tree ends, metres.
 const CELLS: i32 = 64;               // cells along one side of a planted tile
 const PLANTED_TILES: f32 = 16384.0;  // planted tiles along one side of a cube face
 

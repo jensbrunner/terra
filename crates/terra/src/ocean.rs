@@ -7,7 +7,7 @@ use terra_core::{PLANET_RADIUS_M, cube};
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
-    gpu::{Gpu, Slot},
+    gpu::{Gpu, Layout, Slot},
     planet::Patch,
 };
 
@@ -20,9 +20,9 @@ const SPANS: [f64; 3] = [437.0, 97.0, 23.0];
 const LENGTHS: [[f64; 2]; 3] = [[24.0, 150.0], [5.0, 24.0], [0.7, 5.0]];
 /// Mean square slope each map contributes.
 pub const SLOPES: [f64; 3] = [0.0022, 0.0075, 0.0120];
-const WAVES: usize = 40;
+pub const WAVES: usize = 40;
 const LACE: u32 = 512;
-const SIDE: u32 = 257;
+pub const SIDE: u32 = 257;
 /// Half the edge of each chart, metres.
 const REACH: [f64; 3] = [256.0, 1536.0, 9216.0];
 /// Above this clearance no surf can be seen, metres.
@@ -139,7 +139,7 @@ fn spectrum() -> Vec<Wave> {
 
 impl Ocean {
     /// `terrain` is the layout of the group that evaluates the ground.
-    pub fn new(gpu: &Gpu, terrain: &BindGroupLayout) -> Self {
+    pub fn new(gpu: &Gpu, terrain: &Layout) -> Self {
         let array = |label, size: u32, layers, levels| {
             gpu.device.create_texture(&TextureDescriptor {
                 label: Some(label),
@@ -191,9 +191,13 @@ impl Ocean {
         let module = gpu.module("waves");
         let store = Slot::StoreArray(HDR);
         let layouts = [
-            gpu.layout(&[Slot::Read, Slot::Uniform, store]),
-            gpu.layout(&[Slot::DataArray, store]),
-            gpu.layout(&[store]),
+            gpu.layout(&[
+                ("waves", Slot::Read),
+                ("clock", Slot::Uniform),
+                ("sheet_out", store),
+            ]),
+            gpu.layout(&[("finer", Slot::DataArray), ("coarser", store)]),
+            gpu.layout(&[("lace_out", store)]),
         ];
         let step = |chain: &[TextureView]| -> Vec<BindGroup> {
             chain
@@ -202,8 +206,8 @@ impl Ocean {
                     gpu.bind(
                         &layouts[1],
                         &[
-                            BindingResource::TextureView(&w[0]),
-                            BindingResource::TextureView(&w[1]),
+                            ("finer", BindingResource::TextureView(&w[0])),
+                            ("coarser", BindingResource::TextureView(&w[1])),
                         ],
                     )
                 })
@@ -218,9 +222,9 @@ impl Ocean {
         let waves = gpu.bind(
             &layouts[0],
             &[
-                spectrum.as_entire_binding(),
-                clock.as_entire_binding(),
-                view(&sheet_chain[0]),
+                ("waves", spectrum.as_entire_binding()),
+                ("clock", clock.as_entire_binding()),
+                ("sheet_out", view(&sheet_chain[0])),
             ],
         );
         let empty = gpu.layout(&[]);
@@ -231,7 +235,11 @@ impl Ocean {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&paint);
-            pass.set_bind_group(2, &gpu.bind(&layouts[2], &[view(&lace_chain[0])]), &[]);
+            pass.set_bind_group(
+                2,
+                &gpu.bind(&layouts[2], &[("lace_out", view(&lace_chain[0]))]),
+                &[],
+            );
             pass.dispatch_workgroups(LACE / 8, LACE / 8, 1);
         }
         shrink_all(&mut encoder, &shrink, &step(&lace_chain), LACE, 1);
@@ -239,16 +247,26 @@ impl Ocean {
 
         let cells = u64::from(SIDE * SIDE);
         let chart = whole(&array("shore charts", SIDE, 3, 1));
-        let chart_layout = gpu.layout(&[Slot::Write, Slot::Write, store]);
-        let pace_layout = gpu.layout(&[Slot::Uniform]);
+        let chart_layout = gpu.layout(&[
+            ("bed", Slot::Write),
+            ("seeds", Slot::Write),
+            ("chart", store),
+        ]);
+        let pace_layout = gpu.layout(&[("pace", Slot::Uniform)]);
         let chart_group = gpu.bind(
             &chart_layout,
             &[
-                gpu.buffer("sea floor", cells * 4, BufferUsages::STORAGE)
-                    .as_entire_binding(),
-                gpu.buffer("waterline", cells * 16, BufferUsages::STORAGE)
-                    .as_entire_binding(),
-                view(&chart),
+                (
+                    "bed",
+                    gpu.buffer("sea floor", cells * 4, BufferUsages::STORAGE)
+                        .as_entire_binding(),
+                ),
+                (
+                    "seeds",
+                    gpu.buffer("waterline", cells * 16, BufferUsages::STORAGE)
+                        .as_entire_binding(),
+                ),
+                ("chart", view(&chart)),
             ],
         );
         // Jumps halve from 128 to 1, then once more to mend the few misses; the tenth is for drawing.
@@ -258,7 +276,7 @@ impl Ocean {
                     let jump = (128 >> k.min(7)).max(1);
                     let pace = [jump, (k % 2) as i32, layer, 0];
                     let buffer = init("pace", bytemuck::bytes_of(&pace), BufferUsages::UNIFORM);
-                    gpu.bind(&pace_layout, &[buffer.as_entire_binding()])
+                    gpu.bind(&pace_layout, &[("pace", buffer.as_entire_binding())])
                 })
             })
             .collect();
@@ -286,19 +304,19 @@ impl Ocean {
     }
 
     /// Layout of [`Ocean::resources`].
-    pub const SLOTS: [Slot; 4] = [
-        Slot::Uniform,
-        Slot::FloatArray,
-        Slot::FloatArray,
-        Slot::FloatArray,
+    pub const SLOTS: [(&'static str, Slot); 4] = [
+        ("sea", Slot::Uniform),
+        ("wave_maps", Slot::FloatArray),
+        ("lace", Slot::FloatArray),
+        ("shore_charts", Slot::FloatArray),
     ];
 
-    pub fn resources(&self) -> [BindingResource<'_>; 4] {
+    pub fn resources(&self) -> [(&'static str, BindingResource<'_>); 4] {
         [
-            self.sea.as_entire_binding(),
-            BindingResource::TextureView(&self.sheets),
-            BindingResource::TextureView(&self.lace),
-            BindingResource::TextureView(&self.chart),
+            ("sea", self.sea.as_entire_binding()),
+            ("wave_maps", BindingResource::TextureView(&self.sheets)),
+            ("lace", BindingResource::TextureView(&self.lace)),
+            ("shore_charts", BindingResource::TextureView(&self.chart)),
         ]
     }
 

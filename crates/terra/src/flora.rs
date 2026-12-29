@@ -14,7 +14,7 @@ use glam::DVec3;
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
-    gpu::{Gpu, Raster, Slot},
+    gpu::{Gpu, Layout, Raster, Slot},
     pilot::Solid,
     planet::{Planet, Tile, TileKey},
     plants,
@@ -25,12 +25,12 @@ pub const LAYERS: [(u8, f64); 3] = [(14, 3300.0), (16, 720.0), (18, 85.0)];
 /// Most groves asked for solids, and most solids answered.
 const NEAR_GROVES: usize = 16;
 const NEAR_SOLIDS: usize = 96;
-const PER_GROVE: u64 = 4096;
+pub const PER_GROVE: u64 = 4096;
 const SLOTS: usize = 640;
 const MAX_GROVES: usize = 512;
-const LIST: u64 = 131_072;
-const MESHES: u32 = 8;
-const CARDS: u32 = 5;
+pub const LIST: u64 = 131_072;
+pub const MESHES: u32 = 8;
+pub const CARDS: u32 = 5;
 const SHADOWS: u32 = 3;
 /// Mesh and card lists for the eye, then kinds 0 to 6 for each shadow cascade.
 const LISTS: u32 = MESHES + CARDS + SHADOWS * 7;
@@ -77,11 +77,11 @@ struct Pipelines {
 }
 
 struct Layouts {
-    plant: BindGroupLayout,
-    cull: BindGroupLayout,
-    near: BindGroupLayout,
-    draw: BindGroupLayout,
-    list: BindGroupLayout,
+    plant: Layout,
+    cull: Layout,
+    near: Layout,
+    draw: Layout,
+    list: Layout,
 }
 
 pub struct Flora {
@@ -118,25 +118,35 @@ struct Near {
 impl Flora {
     pub fn new(
         gpu: &Gpu,
-        scene_layout: &BindGroupLayout,
+        scene_layout: &Layout,
         scene: &BindGroup,
         targets: &[TextureFormat; 2],
     ) -> Self {
         let layouts = Layouts {
-            plant: gpu.layout(&[Slot::Read, Slot::Write]),
-            cull: gpu.layout(&[Slot::Read, Slot::Read, Slot::Read, Slot::Write, Slot::Write]),
-            near: gpu.layout(&[Slot::Read, Slot::Read, Slot::Write]),
-            draw: gpu.layout(&[
-                Slot::Read,
-                Slot::Read,
-                Slot::Read,
-                Slot::Read,
-                Slot::Read,
-                Slot::FloatArray,
-                Slot::FloatArray,
-                Slot::FloatArray,
+            plant: gpu.layout(&[("jobs", Slot::Read), ("pool", Slot::Write)]),
+            cull: gpu.layout(&[
+                ("groves", Slot::Read),
+                ("pool", Slot::Read),
+                ("kinds", Slot::Read),
+                ("visible", Slot::Write),
+                ("draws", Slot::Write),
             ]),
-            list: gpu.layout(&[Slot::Uniform]),
+            near: gpu.layout(&[
+                ("groves", Slot::Read),
+                ("pool", Slot::Read),
+                ("found", Slot::Write),
+            ]),
+            draw: gpu.layout(&[
+                ("groves", Slot::Read),
+                ("pool", Slot::Read),
+                ("kinds", Slot::Read),
+                ("visible", Slot::Read),
+                ("vertices", Slot::Read),
+                ("leaf", Slot::FloatArray),
+                ("card_color", Slot::FloatArray),
+                ("card_normal", Slot::FloatArray),
+            ]),
+            list: gpu.layout(&[("draw", Slot::Uniform)]),
         };
         let pipelines = Pipelines::new(gpu, scene_layout, &layouts, targets);
 
@@ -181,7 +191,7 @@ impl Flora {
                 bytemuck::bytes_of(&[list, kind, cascade, 0]),
                 BufferUsages::UNIFORM,
             );
-            gpu.bind(&layouts.list, &[data.as_entire_binding()])
+            gpu.bind(&layouts.list, &[("draw", data.as_entire_binding())])
         };
         let mut lists = Vec::new();
         let mut blank = Vec::new();
@@ -236,9 +246,9 @@ impl Flora {
             group: gpu.bind(
                 &layouts.near,
                 &[
-                    near_groves.as_entire_binding(),
-                    pool.as_entire_binding(),
-                    found.as_entire_binding(),
+                    ("groves", near_groves.as_entire_binding()),
+                    ("pool", pool.as_entire_binding()),
+                    ("found", found.as_entire_binding()),
                 ],
             ),
             groves: near_groves,
@@ -262,29 +272,32 @@ impl Flora {
         Self {
             plant_group: gpu.bind(
                 &layouts.plant,
-                &[jobs.as_entire_binding(), pool.as_entire_binding()],
+                &[
+                    ("jobs", jobs.as_entire_binding()),
+                    ("pool", pool.as_entire_binding()),
+                ],
             ),
             cull_group: gpu.bind(
                 &layouts.cull,
                 &[
-                    groves.as_entire_binding(),
-                    pool.as_entire_binding(),
-                    kinds.as_entire_binding(),
-                    visible.as_entire_binding(),
-                    draws.as_entire_binding(),
+                    ("groves", groves.as_entire_binding()),
+                    ("pool", pool.as_entire_binding()),
+                    ("kinds", kinds.as_entire_binding()),
+                    ("visible", visible.as_entire_binding()),
+                    ("draws", draws.as_entire_binding()),
                 ],
             ),
             draw_group: gpu.bind(
                 &layouts.draw,
                 &[
-                    groves.as_entire_binding(),
-                    pool.as_entire_binding(),
-                    kinds.as_entire_binding(),
-                    visible.as_entire_binding(),
-                    corners.as_entire_binding(),
-                    view(&leaf),
-                    view(&color),
-                    view(&normal),
+                    ("groves", groves.as_entire_binding()),
+                    ("pool", pool.as_entire_binding()),
+                    ("kinds", kinds.as_entire_binding()),
+                    ("visible", visible.as_entire_binding()),
+                    ("vertices", corners.as_entire_binding()),
+                    ("leaf", view(&leaf)),
+                    ("card_color", view(&color)),
+                    ("card_normal", view(&normal)),
                 ],
             ),
             layouts,
@@ -304,12 +317,7 @@ impl Flora {
         }
     }
 
-    pub fn reload(
-        &mut self,
-        gpu: &Gpu,
-        scene_layout: &BindGroupLayout,
-        targets: &[TextureFormat; 2],
-    ) {
+    pub fn reload(&mut self, gpu: &Gpu, scene_layout: &Layout, targets: &[TextureFormat; 2]) {
         self.pipelines = Pipelines::new(gpu, scene_layout, &self.layouts, targets);
         self.uproot();
     }
@@ -571,12 +579,7 @@ impl Flora {
 }
 
 impl Pipelines {
-    fn new(
-        gpu: &Gpu,
-        scene: &BindGroupLayout,
-        layouts: &Layouts,
-        targets: &[TextureFormat; 2],
-    ) -> Self {
+    fn new(gpu: &Gpu, scene: &Layout, layouts: &Layouts, targets: &[TextureFormat; 2]) -> Self {
         let foliage = gpu.module("foliage");
         let groups = [scene, &layouts.draw, &layouts.list];
         let raster = |vertex, fragment, targets| {
@@ -637,9 +640,9 @@ fn leaf_texture(gpu: &Gpu) -> TextureView {
 #[allow(clippy::too_many_arguments)]
 fn capture(
     gpu: &Gpu,
-    scene_layout: &BindGroupLayout,
+    scene_layout: &Layout,
     scene: &BindGroup,
-    list_layout: &BindGroupLayout,
+    list_layout: &Layout,
     kinds: &Buffer,
     corners: &Buffer,
     indices: &Buffer,
@@ -673,13 +676,17 @@ fn capture(
             TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
-    let layout = gpu.layout(&[Slot::Read, Slot::Read, Slot::FloatArray]);
+    let layout = gpu.layout(&[
+        ("kinds", Slot::Read),
+        ("vertices", Slot::Read),
+        ("leaf", Slot::FloatArray),
+    ]);
     let group = gpu.bind(
         &layout,
         &[
-            kinds.as_entire_binding(),
-            corners.as_entire_binding(),
-            BindingResource::TextureView(leaf),
+            ("kinds", kinds.as_entire_binding()),
+            ("vertices", corners.as_entire_binding()),
+            ("leaf", BindingResource::TextureView(leaf)),
         ],
     );
     let pipeline = gpu.raster(
@@ -698,7 +705,7 @@ fn capture(
             contents: bytemuck::bytes_of(&[0, kind, 0, 0]),
             usage: BufferUsages::UNIFORM,
         });
-        let list = gpu.bind(list_layout, &[data.as_entire_binding()]);
+        let list = gpu.bind(list_layout, &[("draw", data.as_entire_binding())]);
         let layer = |i: usize| {
             atlas[i].create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2),
@@ -742,10 +749,10 @@ fn capture(
         pass.draw_indexed(first..first + count, 0, 0..64);
     }
     let halve_layout = gpu.layout(&[
-        Slot::FloatArray,
-        Slot::FloatArray,
-        Slot::StoreArray(CARD),
-        Slot::StoreArray(CARD),
+        ("from_color", Slot::FloatArray),
+        ("from_normal", Slot::FloatArray),
+        ("to_color", Slot::StoreArray(CARD)),
+        ("to_normal", Slot::StoreArray(CARD)),
     ]);
     let halve = gpu.compute(&gpu.module("cards"), "halve", &[&halve_layout]);
     for level in 1..ATLAS_LEVELS {
@@ -765,7 +772,12 @@ fn capture(
         ];
         let group = gpu.bind(
             &halve_layout,
-            &views.each_ref().map(BindingResource::TextureView),
+            &[
+                ("from_color", BindingResource::TextureView(&views[0])),
+                ("from_normal", BindingResource::TextureView(&views[1])),
+                ("to_color", BindingResource::TextureView(&views[2])),
+                ("to_normal", BindingResource::TextureView(&views[3])),
+            ],
         );
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&halve);

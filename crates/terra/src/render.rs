@@ -15,7 +15,7 @@ use crate::{
     ear::Sounding,
     film::Film,
     flora::Flora,
-    gpu::{Gpu, Raster, Slot},
+    gpu::{Gpu, Layout, Raster, Slot},
     massif, materials,
     ocean::Ocean,
     pilot::{Ground, Solid},
@@ -171,15 +171,15 @@ struct Targets {
 }
 
 struct Layouts {
-    scene: BindGroupLayout,
-    light: BindGroupLayout,
-    clouds: BindGroupLayout,
-    expose: BindGroupLayout,
-    taa: BindGroupLayout,
-    post: BindGroupLayout,
-    cascade: BindGroupLayout,
-    nothing: BindGroupLayout,
-    strata: BindGroupLayout,
+    scene: Layout,
+    light: Layout,
+    clouds: Layout,
+    expose: Layout,
+    taa: Layout,
+    post: Layout,
+    cascade: Layout,
+    nothing: Layout,
+    strata: Layout,
 }
 
 /// What every world shares of the scene's bindings.
@@ -221,7 +221,7 @@ pub struct Renderer {
     strata: BindGroup,
     shared: Shared,
     layouts: Layouts,
-    tile_groups: [BindGroupLayout; 3],
+    tile_groups: [Layout; 3],
     pipelines: Pipelines,
     frame: Buffer,
     tiles: Buffer,
@@ -328,7 +328,7 @@ impl Shared {
     fn scene(
         &self,
         gpu: &Gpu,
-        layout: &BindGroupLayout,
+        layout: &Layout,
         [frame, tiles]: [&Buffer; 2],
         maps: &[TextureView; 3],
         weather: &TextureView,
@@ -337,45 +337,39 @@ impl Shared {
         gpu.bind(
             layout,
             &[
-                frame.as_entire_binding(),
-                tiles.as_entire_binding(),
-                view(&self.heights),
-                view(&self.normals),
-                view(&maps[0]),
-                view(&maps[1]),
-                view(&maps[2]),
-                view(&self.luts[0]),
-                view(&self.luts[1]),
-                view(&self.luts[2]),
-                BindingResource::Sampler(&self.linear),
-                BindingResource::Sampler(&self.repeat),
-                BindingResource::Sampler(&self.compare),
-                view(&self.materials),
-                view(weather),
-                view(&self.shape),
+                ("frame", frame.as_entire_binding()),
+                ("tiles", tiles.as_entire_binding()),
+                ("heights", view(&self.heights)),
+                ("normals", view(&self.normals)),
+                ("bake_height", view(&maps[0])),
+                ("bake_climate", view(&maps[1])),
+                ("bake_ground", view(&maps[2])),
+                ("transmittance", view(&self.luts[0])),
+                ("multi", view(&self.luts[1])),
+                ("irradiance", view(&self.luts[2])),
+                ("linear", BindingResource::Sampler(&self.linear)),
+                ("repeat", BindingResource::Sampler(&self.repeat)),
+                ("compare", BindingResource::Sampler(&self.compare)),
+                ("materials", view(&self.materials)),
+                ("weather_map", view(weather)),
+                ("cloud_shape", view(&self.shape)),
             ],
         )
     }
 
-    fn patches(
-        &self,
-        gpu: &Gpu,
-        layout: &BindGroupLayout,
-        world: &Prepared,
-        patches: &Buffer,
-    ) -> BindGroup {
+    fn patches(&self, gpu: &Gpu, layout: &Layout, world: &Prepared, patches: &Buffer) -> BindGroup {
         let view = BindingResource::TextureView;
         gpu.bind(
             layout,
             &[
-                view(&world.maps[0]),
-                view(&world.maps[1]),
-                view(&world.maps[2]),
-                patches.as_entire_binding(),
-                world.rivers[0].as_entire_binding(),
-                world.rivers[1].as_entire_binding(),
-                world.rivers[2].as_entire_binding(),
-                view(&self.massif),
+                ("bake_height", view(&world.maps[0])),
+                ("bake_climate", view(&world.maps[1])),
+                ("bake_ground", view(&world.maps[2])),
+                ("patches", patches.as_entire_binding()),
+                ("reaches", world.rivers[0].as_entire_binding()),
+                ("river_bins", world.rivers[1].as_entire_binding()),
+                ("river_lists", world.rivers[2].as_entire_binding()),
+                ("massif", view(&self.massif)),
             ],
         )
     }
@@ -431,62 +425,66 @@ impl Renderer {
 
         let layouts = Layouts {
             scene: gpu.layout(&[
-                Slot::Uniform,
-                Slot::Read,
-                Slot::DataArray,
-                Slot::FloatArray,
-                Slot::FloatArray,
-                Slot::FloatArray,
-                Slot::FloatArray,
-                Slot::Float,
-                Slot::Float,
-                Slot::Float,
-                Slot::Sampler,
-                Slot::Sampler,
-                Slot::Compare,
-                Slot::FloatArray,
-                Slot::FloatArray,
-                Slot::Volume,
+                ("frame", Slot::Uniform),
+                ("tiles", Slot::Read),
+                ("heights", Slot::DataArray),
+                ("normals", Slot::FloatArray),
+                ("bake_height", Slot::FloatArray),
+                ("bake_climate", Slot::FloatArray),
+                ("bake_ground", Slot::FloatArray),
+                ("transmittance", Slot::Float),
+                ("multi", Slot::Float),
+                ("irradiance", Slot::Float),
+                ("linear", Slot::Sampler),
+                ("repeat", Slot::Sampler),
+                ("compare", Slot::Compare),
+                ("materials", Slot::FloatArray),
+                ("weather_map", Slot::FloatArray),
+                ("cloud_shape", Slot::Volume),
             ]),
             light: gpu.layout(&[
-                Slot::DepthArray,
-                Slot::Float,
-                Slot::Float,
-                Slot::Depth,
-                Slot::Float,
-                Slot::Float,
+                ("shadow_map", Slot::DepthArray),
+                ("gbuffer_albedo", Slot::Float),
+                ("gbuffer_normal", Slot::Float),
+                ("depth", Slot::Depth),
+                ("cloud_light", Slot::Float),
+                ("cloud_place", Slot::Float),
                 Ocean::SLOTS[0],
                 Ocean::SLOTS[1],
                 Ocean::SLOTS[2],
                 Ocean::SLOTS[3],
-                Slot::Float,
+                ("mirror", Slot::Float),
             ]),
-            clouds: gpu.layout(&[Slot::Depth]),
-            expose: gpu.layout(&[Slot::Float, Slot::Write]),
-            taa: gpu.layout(&[Slot::Float, Slot::Float, Slot::Read]),
-            post: gpu.layout(&[Slot::Float, Slot::Read]),
-            cascade: gpu.layout(&[Slot::Uniform]),
+            clouds: gpu.layout(&[("depth", Slot::Depth)]),
+            expose: gpu.layout(&[("hdr", Slot::Float), ("exposure", Slot::Write)]),
+            taa: gpu.layout(&[
+                ("current", Slot::Float),
+                ("history", Slot::Float),
+                ("exposure", Slot::Read),
+            ]),
+            post: gpu.layout(&[("hdr", Slot::Float), ("exposure", Slot::Read)]),
+            cascade: gpu.layout(&[("cascade", Slot::Uniform)]),
             nothing: gpu.layout(&[]),
-            strata: gpu.layout(&[Slot::FloatArray]),
+            strata: gpu.layout(&[("strata", Slot::FloatArray)]),
         };
         let tile_groups = [
             gpu.layout(&[
-                Slot::DataArray,
-                Slot::DataArray,
-                Slot::DataArray,
-                Slot::Read,
-                Slot::Read,
-                Slot::Read,
-                Slot::Read,
-                Slot::Float,
+                ("bake_height", Slot::DataArray),
+                ("bake_climate", Slot::DataArray),
+                ("bake_ground", Slot::DataArray),
+                ("patches", Slot::Read),
+                ("reaches", Slot::Read),
+                ("river_bins", Slot::Read),
+                ("river_lists", Slot::Read),
+                ("massif", Slot::Float),
             ]),
             gpu.layout(&[
-                Slot::StoreArray(TextureFormat::Rg32Float),
-                Slot::Write,
-                Slot::StoreArray(HDR),
-                Slot::Write,
+                ("heights_out", Slot::StoreArray(TextureFormat::Rg32Float)),
+                ("scratch", Slot::Write),
+                ("normals_out", Slot::StoreArray(HDR)),
+                ("bounds", Slot::Write),
             ]),
-            gpu.layout(&[Slot::Write]),
+            gpu.layout(&[("result", Slot::Write)]),
         ];
         let pipelines = Pipelines::new(gpu, &layouts, &tile_groups, output);
 
@@ -567,7 +565,7 @@ impl Renderer {
         let scene = bind(&world.maps, &weather);
         // Weather painted for one instant would flicker as time runs: the film keeps this one.
         let film_scene = bind(&film.maps, &weather);
-        let strata = gpu.bind(&layouts.strata, &[view(&film.strata)]);
+        let strata = gpu.bind(&layouts.strata, &[("strata", view(&film.strata))]);
         let flora = Flora::new(gpu, &layouts.scene, &scene, &[ALBEDO, HDR]);
         let ocean = Ocean::new(gpu, &tile_groups[0]);
         let mirror = gpu
@@ -601,7 +599,7 @@ impl Renderer {
                 });
                 (
                     layer,
-                    gpu.bind(&layouts.cascade, &[index.as_entire_binding()]),
+                    gpu.bind(&layouts.cascade, &[("cascade", index.as_entire_binding())]),
                 )
             })
             .collect();
@@ -609,13 +607,16 @@ impl Renderer {
         let tile_out = gpu.bind(
             &tile_groups[1],
             &[
-                view(&shared.heights),
-                scratch.as_entire_binding(),
-                view(&shared.normals),
-                bounds.as_entire_binding(),
+                ("heights_out", view(&shared.heights)),
+                ("scratch", scratch.as_entire_binding()),
+                ("normals_out", view(&shared.normals)),
+                ("bounds", bounds.as_entire_binding()),
             ],
         );
-        let probe_group = gpu.bind(&tile_groups[2], &[probe_out.as_entire_binding()]);
+        let probe_group = gpu.bind(
+            &tile_groups[2],
+            &[("result", probe_out.as_entire_binding())],
+        );
         Self {
             planet: Planet::new(world.bake, TILE_LAYERS),
             stats: Stats::default(),
@@ -724,36 +725,44 @@ impl Renderer {
         ];
         let view = BindingResource::TextureView;
         let [sea, waves, lace, charts] = self.ocean.resources();
-        let exposure = || self.exposure.as_entire_binding();
+        let exposure = || ("exposure", self.exposure.as_entire_binding());
         self.targets = Some(Targets {
             size,
             output,
             light: gpu.bind(
                 &self.layouts.light,
                 &[
-                    view(&self.shadow_map),
-                    view(&albedo),
-                    view(&normal),
-                    view(&depth),
-                    view(&cloud_light),
-                    view(&cloud_place),
+                    ("shadow_map", view(&self.shadow_map)),
+                    ("gbuffer_albedo", view(&albedo)),
+                    ("gbuffer_normal", view(&normal)),
+                    ("depth", view(&depth)),
+                    ("cloud_light", view(&cloud_light)),
+                    ("cloud_place", view(&cloud_place)),
                     sea,
                     waves,
                     lace,
                     charts,
-                    view(&self.mirror),
+                    ("mirror", view(&self.mirror)),
                 ],
             ),
-            clouds: gpu.bind(&self.layouts.clouds, &[view(&depth)]),
-            expose: gpu.bind(&self.layouts.expose, &[view(&hdr), exposure()]),
+            clouds: gpu.bind(&self.layouts.clouds, &[("depth", view(&depth))]),
+            expose: gpu.bind(&self.layouts.expose, &[("hdr", view(&hdr)), exposure()]),
             taa: [1, 0].map(|old: usize| {
                 gpu.bind(
                     &self.layouts.taa,
-                    &[view(&hdr), view(&history[old]), exposure()],
+                    &[
+                        ("current", view(&hdr)),
+                        ("history", view(&history[old])),
+                        exposure(),
+                    ],
                 )
             }),
-            post: [0, 1]
-                .map(|new: usize| gpu.bind(&self.layouts.post, &[view(&history[new]), exposure()])),
+            post: [0, 1].map(|new: usize| {
+                gpu.bind(
+                    &self.layouts.post,
+                    &[("hdr", view(&history[new])), exposure()],
+                )
+            }),
             albedo,
             normal,
             depth,
@@ -1257,15 +1266,10 @@ fn attachment(view: &TextureView, ops: Operations<Color>) -> Option<RenderPassCo
 }
 
 impl Pipelines {
-    fn new(
-        gpu: &Gpu,
-        layouts: &Layouts,
-        tiles: &[BindGroupLayout; 3],
-        output: TextureFormat,
-    ) -> Self {
+    fn new(gpu: &Gpu, layouts: &Layouts, tiles: &[Layout; 3], output: TextureFormat) -> Self {
         let tile = gpu.module("tile");
         let generate = [&tiles[0], &tiles[1]];
-        let screen = |name: &str, layout: &BindGroupLayout, format| {
+        let screen = |name: &str, layout: &Layout, format| {
             gpu.raster(
                 &gpu.module(name),
                 &[&layouts.scene, layout],
@@ -1353,8 +1357,16 @@ fn build_luts(gpu: &Gpu, luts: &[TextureView; 3], linear: &Sampler) {
     };
     let tiny = spare(4, 4);
     let spares = [spare(256, 64), spare(32, 32), spare(64, 32)];
-    let write = gpu.layout(&[Slot::Store(HDR); 3]);
-    let read = gpu.layout(&[Slot::Float, Slot::Float, Slot::Sampler]);
+    let write = gpu.layout(&[
+        ("transmittance_out", Slot::Store(HDR)),
+        ("multi_out", Slot::Store(HDR)),
+        ("irradiance_out", Slot::Store(HDR)),
+    ]);
+    let read = gpu.layout(&[
+        ("transmittance", Slot::Float),
+        ("multi", Slot::Float),
+        ("linear", Slot::Sampler),
+    ]);
     for (i, (entry, size)) in [
         ("build_transmittance", [256_u32, 64]),
         ("build_multi", [32, 32]),
@@ -1365,17 +1377,26 @@ fn build_luts(gpu: &Gpu, luts: &[TextureView; 3], linear: &Sampler) {
     {
         let out = |k| view(if k == i { &luts[k] } else { &spares[k] });
         let input = |k: usize| view(if k < i { &luts[k] } else { &spares[2] });
-        let outputs = if i == 2 {
-            gpu.bind(
-                &write,
-                &[view(&spares[0]), view(&spares[1]), view(&luts[2])],
-            )
+        let [a, b, c] = if i == 2 {
+            [view(&spares[0]), view(&spares[1]), view(&luts[2])]
         } else {
-            gpu.bind(&write, &[out(0), out(1), view(&tiny)])
+            [out(0), out(1), view(&tiny)]
         };
+        let outputs = gpu.bind(
+            &write,
+            &[
+                ("transmittance_out", a),
+                ("multi_out", b),
+                ("irradiance_out", c),
+            ],
+        );
         let inputs = gpu.bind(
             &read,
-            &[input(0), input(1), BindingResource::Sampler(linear)],
+            &[
+                ("transmittance", input(0)),
+                ("multi", input(1)),
+                ("linear", BindingResource::Sampler(linear)),
+            ],
         );
         let pipeline = gpu.compute(&module, entry, &[&write, &read]);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());

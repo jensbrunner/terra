@@ -35,9 +35,9 @@ fn fragment(in: Screen) -> Out {
     d = normalize(frame.up * (GROUND_KM + altitude) + ray * level);
     let at = face_uv(d);
     let h = textureSampleLevel(bake_height, linear, at.uv, at.face, 0.0).x;
-    var climate = textureSampleLevel(bake_climate, linear, at.uv, at.face, 0.0);
-    climate.x -= chill_at(d);
-    let life = textureSampleLevel(bake_ground, linear, at.uv, at.face, 0.0);
+    var climate = climate_of(textureSampleLevel(bake_climate, linear, at.uv, at.face, 0.0));
+    climate.warmth -= chill_at(d);
+    let soil = soil_of(textureSampleLevel(bake_ground, linear, at.uv, at.face, 0.0));
 
     let e = max(10000.0, level * 1000.0 / frame.focal) / RADIUS;
     let x = normalize(select(cross(vec3f(0.0, 0.0, 1.0), d), vec3f(0.0, 1.0, 0.0), abs(d.z) > 0.9999));
@@ -55,11 +55,11 @@ fn fragment(in: Screen) -> Out {
     let small = soft(d * 700.0, 6) * 0.5;
     let patches = soft(d * 160.0, 7) * 0.30 + soft(d * 90.0, 8) * 0.25 + broad * 0.4;
     let steep = clamp(length(slope) * 2.6, 0.0, 0.5);
-    let here = Place(h, steep, select(clamp(hollow * 0.0025, -1.0, 1.0), 3.0, h > 0.0 && life.z > 120.0), -1.0, climate, life, h, broad, patches * 0.35, small * 0.3);
+    let here = Place(h, steep, select(clamp(hollow * 0.0025, -1.0, 1.0), 3.0, h > 0.0 && soil.ice > 120.0), -1.0, climate, soil, h, broad, patches * 0.35, small * 0.3);
     let c = cover_now(cover_at(here), here, d);
 
     // Scattered trees darken grassland long before it becomes a wood.
-    let park = mix(c.turf, c.leaves * 0.9, clamp(life.x * 1.1 + patches * 0.3, 0.0, 0.8) * (1.0 - c.wooded));
+    let park = mix(c.turf, c.leaves * 0.9, clamp(soil.trees * 1.1 + patches * 0.3, 0.0, 0.8) * (1.0 - c.wooded));
     var albedo = mix(c.earth, park, clamp(c.growth * 1.35, 0.0, 0.95));
     albedo = mix(albedo, c.stone, max(c.rock, c.scree * 0.7));
     albedo = mix(albedo, c.leaves * 0.62, c.wooded * (1.0 - c.rock));

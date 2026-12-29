@@ -1,8 +1,10 @@
-//! Thin wgpu layer: device setup, shader includes, bindings that declare their own layout.
+//! Thin wgpu layer: device setup, shader includes, and bindings by the names the shaders give them.
 
 use std::{fs, path::PathBuf};
 
-use wgpu::*;
+use wgpu::{naga, *};
+
+use crate::constants;
 
 #[derive(Clone)]
 pub struct Gpu {
@@ -43,11 +45,30 @@ impl Gpu {
         }
     }
 
-    pub fn module(&self, name: &str) -> ShaderModule {
-        self.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(name),
-            source: ShaderSource::Wgsl(self.shaders.source(name).into()),
-        })
+    pub fn module(&self, name: &str) -> Module {
+        let source = self.shaders.source(name);
+        // A shader that does not parse gets its message from the device, below.
+        let globals = naga::front::wgsl::parse_str(&source).map_or_else(
+            |_| Vec::new(),
+            |module| {
+                module
+                    .global_variables
+                    .iter()
+                    .filter_map(|(_, v)| {
+                        let at = v.binding?;
+                        Some((at.group, at.binding, v.name.clone()?))
+                    })
+                    .collect()
+            },
+        );
+        Module {
+            raw: self.device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(name),
+                source: ShaderSource::Wgsl(source.into()),
+            }),
+            name: name.to_owned(),
+            globals,
+        }
     }
 
     pub fn texture(
@@ -82,37 +103,63 @@ impl Gpu {
         })
     }
 
-    pub fn layout(&self, slots: &[Slot]) -> BindGroupLayout {
+    pub fn layout(&self, slots: &[(&'static str, Slot)]) -> Layout {
         let entries: Vec<_> = slots
             .iter()
             .enumerate()
-            .map(|(i, slot)| slot.entry(i as u32))
+            .map(|(i, (_, slot))| slot.entry(i as u32))
             .collect();
-        self.device
-            .create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: None,
-                entries: &entries,
-            })
+        Layout {
+            raw: self
+                .device
+                .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &entries,
+                }),
+            names: slots.iter().map(|s| s.0).collect(),
+        }
     }
 
-    pub fn bind(&self, layout: &BindGroupLayout, resources: &[BindingResource]) -> BindGroup {
-        let entries: Vec<_> = resources
+    /// Bind each resource to the slot of its name, in whatever order they come.
+    pub fn bind(&self, layout: &Layout, resources: &[(&str, BindingResource)]) -> BindGroup {
+        assert_eq!(resources.len(), layout.names.len(), "{:?}", layout.names);
+        let entries: Vec<_> = layout
+            .names
             .iter()
             .enumerate()
-            .map(|(i, r)| BindGroupEntry {
+            .map(|(i, name)| BindGroupEntry {
                 binding: i as u32,
-                resource: r.clone(),
+                resource: resources
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("nothing to bind to {name}"))
+                    .1
+                    .clone(),
             })
             .collect();
         self.device.create_bind_group(&BindGroupDescriptor {
             label: None,
-            layout,
+            layout: &layout.raw,
             entries: &entries,
         })
     }
 
-    fn pipeline_layout(&self, groups: &[&BindGroupLayout]) -> PipelineLayout {
-        let groups: Vec<_> = groups.iter().map(|g| Some(*g)).collect();
+    /// The layout of a pipeline, after making sure the shader means by each binding what the
+    /// layout calls it.
+    fn pipeline_layout(&self, module: &Module, groups: &[&Layout]) -> PipelineLayout {
+        for (group, binding, name) in &module.globals {
+            let there = groups
+                .get(*group as usize)
+                .and_then(|g| g.names.get(*binding as usize));
+            if let Some(there) = there {
+                assert_eq!(
+                    there, name,
+                    "{}.wgsl, group {group}, binding {binding}",
+                    module.name
+                );
+            }
+        }
+        let groups: Vec<_> = groups.iter().map(|g| Some(&g.raw)).collect();
         self.device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: None,
@@ -121,29 +168,19 @@ impl Gpu {
             })
     }
 
-    pub fn compute(
-        &self,
-        module: &ShaderModule,
-        entry: &str,
-        groups: &[&BindGroupLayout],
-    ) -> ComputePipeline {
+    pub fn compute(&self, module: &Module, entry: &str, groups: &[&Layout]) -> ComputePipeline {
         self.device
             .create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&self.pipeline_layout(groups)),
-                module,
+                layout: Some(&self.pipeline_layout(module, groups)),
+                module: &module.raw,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             })
     }
 
-    pub fn raster(
-        &self,
-        module: &ShaderModule,
-        groups: &[&BindGroupLayout],
-        options: Raster,
-    ) -> RenderPipeline {
+    pub fn raster(&self, module: &Module, groups: &[&Layout], options: Raster) -> RenderPipeline {
         let targets: Vec<_> = options
             .targets
             .iter()
@@ -158,9 +195,9 @@ impl Gpu {
         self.device
             .create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(options.vertex),
-                layout: Some(&self.pipeline_layout(groups)),
+                layout: Some(&self.pipeline_layout(module, groups)),
                 vertex: VertexState {
-                    module,
+                    module: &module.raw,
                     entry_point: Some(options.vertex),
                     compilation_options: Default::default(),
                     buffers: &[],
@@ -179,7 +216,7 @@ impl Gpu {
                 }),
                 multisample: Default::default(),
                 fragment: options.fragment.map(|entry| FragmentState {
-                    module,
+                    module: &module.raw,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &targets,
@@ -188,6 +225,19 @@ impl Gpu {
                 cache: None,
             })
     }
+}
+
+pub struct Module {
+    raw: ShaderModule,
+    name: String,
+    /// Group, binding and name of everything it declares to be bound.
+    globals: Vec<(u32, u32, String)>,
+}
+
+/// A bind group layout that knows what each of its slots is called.
+pub struct Layout {
+    raw: BindGroupLayout,
+    names: Vec<&'static str>,
 }
 
 pub struct Raster<'a> {
@@ -316,6 +366,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "home",
     "light",
     "luts",
+    "maps",
     "march",
     "materials",
     "mirror",
@@ -330,6 +381,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "season",
     "shadow",
     "shore",
+    "sphere",
     "sunlight",
     "taa",
     "terrain",
@@ -367,6 +419,11 @@ impl Shaders {
             return;
         }
         done.push(name.to_owned());
+        // The one include that is not a file: the numbers Rust goes by as well.
+        if name == "constants" {
+            out.push_str(&constants::wgsl());
+            return;
+        }
         let text = self
             .directory
             .as_ref()

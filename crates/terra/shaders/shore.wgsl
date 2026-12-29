@@ -1,7 +1,6 @@
 // A small chart of the sea floor around the camera, with the distance to the waterline.
 //!include terrain
 
-const SIDE: i32 = 257;
 
 @group(1) @binding(0) var<storage, read_write> bed: array<f32>;
 @group(1) @binding(1) var<storage, read_write> seeds: array<vec2f>;   // two generations, one after the other

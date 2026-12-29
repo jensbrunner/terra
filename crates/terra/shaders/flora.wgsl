@@ -1,11 +1,9 @@
+//!include constants
 // Plants and stones: records shared by planting, culling and drawing.
 //!include scene
 //!include noise
 
-const PER_GROVE: u32 = 4096u;
-const LIST: u32 = 131072u;           // most instances one draw can show
-const MESHES: u32 = 8u;
-const CARDS: u32 = 5u;               // the first kinds also exist as impostors
+// The first CARDS kinds also exist as impostors.
 const GRASS: u32 = 7u;
 const VIEWS: f32 = 8.0;              // impostor views along each side of the atlas
 

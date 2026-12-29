@@ -14,7 +14,7 @@ use crate::{bake::Bake, flora::LAYERS};
 
 pub const OCTAVES: usize = 18;
 /// Wavelength of detail octave 0, metres. Matches `terrain.wgsl`.
-const COARSEST: f64 = 16384.0;
+pub const COARSEST: f64 = 16384.0;
 /// Tile edges at the deepest level are about 38 m.
 const MAX_LEVEL: u8 = 18;
 /// A tile splits when nearer than this many of its own edges.
