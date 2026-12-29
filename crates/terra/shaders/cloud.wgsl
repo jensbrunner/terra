@@ -65,13 +65,14 @@ fn column_density(at: vec3f, altitude: f32, c: Column, blur: f32, fine: bool) ->
     let body = textureSampleLevel(cloud_shape, repeat, (p + c.shift * 10000.0) / 8192.0, lod).r;
     // Noise sits around a half; stretch it so cover 1 fills the sky.
     var over = smoothstep(0.22, 0.80, body) - (1.0 - cover);
-    if (fine && over > 0.0 && blur < 260.0) {
-        // Billows on top, wisps underneath, bitten out of the rim.
+    if (fine && over > -0.22 && blur < 260.0) {
+        // Billows on top, wisps underneath. The rim gains as much as it loses: when it was only
+        // bitten, small clouds vanished as one came closer and left their shadows behind.
         let puff = textureSampleLevel(cloud_shape, repeat, p / 1024.0, log2(max(blur / 8.0, 1.0))).g;
-        var eat = mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) * 0.42 * (1.0 - smoothstep(60.0, 260.0, blur));
+        var eat = (mix(puff, 1.0 - puff, smoothstep(0.1, 0.4, rise)) - 0.5) * 0.42 * (1.0 - smoothstep(60.0, 260.0, blur));
         if (blur < 30.0) {
             let curl = textureSampleLevel(cloud_shape, repeat, p.zxy / 256.0, 0.0).g;
-            eat += (1.0 - curl) * 0.17 * (1.0 - smoothstep(8.0, 30.0, blur));
+            eat += (0.5 - curl) * 0.17 * (1.0 - smoothstep(8.0, 30.0, blur));
         }
         over -= eat * (1.0 - smoothstep(0.0, 0.45, over));
     }

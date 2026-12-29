@@ -103,6 +103,8 @@ another landscape than before, so not a like for like comparison.
 - *Solid trees.* The graphics card lists trunks and boulders within 24 m, a walker slides around them.
 - *Sound.* Wind, leaves, surf, rivers, birds, crickets, steps and lava, all synthesised. Checked by
   level and spectrum only; nobody has judged it by ear yet.
+- *Clouds.* Small ones vanished on the way down while their shadows stayed, because fine detail only
+  ever bit into them. It now adds as much as it removes.
 - *Fixed.* Stopping before the first rain asked for more memory than the graphics card allows.
 
 The flight now starts at a real coast and crosses forest, a harder route than before. 4K, two runs:
