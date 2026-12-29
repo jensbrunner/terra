@@ -29,6 +29,7 @@ const HELP: &str = "\
 terra                 explore (Tab opens the panel)
 terra shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
 terra flight          orbit to ground, with frame times, to build/look/flight
+terra walk            through a wood from trunk to trunk, to build/look/walk, and how close they let one come
 terra panel           the interface, to build/look/panel.png
 terra film            a planet's life from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat] [--plates]
 terra map | massif    debug pictures
@@ -87,7 +88,10 @@ fn main() {
     }
     let scale = value("--scale").map(|s| s.parse().expect("--scale expects a number"));
     let command = args.first().map_or("", String::as_str);
-    if !matches!(command, "shots" | "flight" | "panel" | "film" | "map") {
+    if !matches!(
+        command,
+        "shots" | "flight" | "walk" | "panel" | "film" | "map"
+    ) {
         app::run(app::Options {
             world: id,
             aged: value("--age").is_some(),
@@ -101,7 +105,9 @@ fn main() {
         let (w, h) = s.split_once('x').expect("--size expects WIDTHxHEIGHT");
         [w.parse().expect("width"), h.parse().expect("height")]
     });
-    let folder = if command == "flight" {
+    let folder = if command == "walk" {
+        "build/look/walk"
+    } else if command == "flight" {
         "build/look/flight"
     } else {
         "build/look/now"
@@ -166,6 +172,8 @@ fn main() {
     if command == "panel" {
         let path = std::path::Path::new("build/look/panel.png");
         shots::panel(&gpu, &mut renderer, &chronicle, id, size, path);
+    } else if command == "walk" {
+        shots::walk(&gpu, &mut renderer, &out, size, now);
     } else if command == "flight" {
         shots::flight(&gpu, &mut renderer, &out, size, scale.unwrap_or(1.0), now);
     } else {

@@ -9,6 +9,8 @@ use crate::bake::{Flow, Map, direction_of, index_of};
 
 /// Rain-weighted km² (roughly a million m³ of rain a year) needed for a drawn stream.
 const SPRING: f32 = 160.0;
+/// Most cells of the bake that may hold a river; the graphics card stores them all.
+const STREAMS: usize = 1_100_000;
 /// Fewest and most straight pieces per curve.
 const PIECES: [usize; 2] = [6, 56];
 /// Rain-weighted km² from which a stream starts to have large meanders, and has them in full.
@@ -111,8 +113,29 @@ impl Knot {
     }
 }
 
+/// Drained area, scaled down where a planet is so wet that it would be all rivers. While the first
+/// steam still hangs over dry rock there are none: the rain has no sea to run to.
+fn thin_out(height: &[f32], drained: &[f32]) -> Vec<f32> {
+    let sea = height.par_iter().filter(|h| **h <= 0.0).count();
+    if sea < height.len() / 20 {
+        return vec![0.0; height.len()];
+    }
+    let mut most: Vec<f32> = (0..height.len())
+        .into_par_iter()
+        .filter(|&i| height[i] > 0.0 && drained[i] > SPRING)
+        .map(|i| drained[i])
+        .collect();
+    let mut ease = 1.0;
+    if most.len() > STREAMS {
+        let (_, least, _) = most.select_nth_unstable_by(STREAMS, |a, b| b.total_cmp(a));
+        ease = SPRING / *least;
+    }
+    drained.par_iter().map(|d| d * ease).collect()
+}
+
 pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> Rivers {
-    let wet = |i: usize| height[i] > 0.0 && flow.drained[i] > SPRING;
+    let drained = thin_out(height, &flow.drained);
+    let wet = |i: usize| height[i] > 0.0 && drained[i] > SPRING;
     // Rivers wander inside their cell instead of joining cell centres.
     let place = |i: usize| {
         let d = direction_of(size, i);
@@ -151,14 +174,14 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
         let next = flow.receiver[here] as usize;
         level[next] = level[next].min(level[here]);
         let best = main[next];
-        if best == u32::MAX || flow.drained[best as usize] < flow.drained[here] {
+        if best == u32::MAX || drained[best as usize] < drained[here] {
             main[next] = i;
         }
     }
     let knot = |i: usize| Knot {
         at: place(i),
         level: if height[i] > 0.0 { level[i] } else { 0.0 },
-        flow: flow.drained[i],
+        flow: drained[i],
     };
     let course = |i: usize| {
         let here = knot(i);
@@ -222,11 +245,11 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
         let next = flow.receiver[here] as usize;
         let far = (place(here) - place(next)).length() * PLANET_RADIUS_M;
         let mood = noise::noise(place(here) * (PLANET_RADIUS_M / 23e3), 78);
-        let wave = (f64::from(width_m(flow.drained[here])) * 14.0).clamp(4200.0, 11e3)
+        let wave = (f64::from(width_m(drained[here])) * 14.0).clamp(4200.0, 11e3)
             * (1.0 + 0.6 * f64::from(mood));
         sway[here] = Sway {
             turns: sway[next].turns + far / wave,
-            reach_m: 0.25 * wave * calm[here] * grown(flow.drained[here]),
+            reach_m: 0.25 * wave * calm[here] * grown(drained[here]),
         };
     }
     let swing = |i: usize, t: f64| {
@@ -277,7 +300,7 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
         .flat_map_iter(|i| {
             let next = flow.receiver[i] as usize;
             let turns = (swing(i, 0.0).turns - swing(i, 1.0).turns).abs();
-            let pieces = if calm[i] * grown(flow.drained[i]) > 0.05 {
+            let pieces = if calm[i] * grown(drained[i]) > 0.05 {
                 ((turns * 18.0) as usize).clamp(8, PIECES[1])
             } else {
                 PIECES[0]
@@ -295,13 +318,13 @@ pub(crate) fn trace(size: usize, height: &[f32], surface: &Map, flow: &Flow) -> 
             if mouth {
                 points.push(Knot {
                     level: 0.0,
-                    flow: flow.drained[i],
+                    flow: drained[i],
                     ..knot(next)
                 });
             } else if joins {
                 // A tributary runs on to meet the main stem.
                 points.push(Knot {
-                    flow: flow.drained[i],
+                    flow: drained[i],
                     ..bend(next, 0.5, 1.0)
                 });
             }

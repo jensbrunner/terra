@@ -12,6 +12,7 @@ use crate::{
     chronicle::Chronicle,
     gpu::Gpu,
     image,
+    pilot::{EYE_M, Ground, Input, Pilot, Solid},
     render::{Era, Prepared, Renderer, View, read_buffer},
     ui::{self, Overlay, State},
     world::{self, WorldId},
@@ -599,6 +600,105 @@ pub fn flight(
         at(0.95),
         at(0.99),
         at(1.0)
+    );
+}
+
+/// Walk through a wood as the window would, heading for another trunk or boulder every few seconds,
+/// and report how close the walker came.
+pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], now: f32) {
+    const HZ: f64 = 60.0;
+    let site = foothold(
+        gpu,
+        renderer,
+        find(&renderer.planet.bake, Site::Forest),
+        false,
+    );
+    let height = renderer.probe(gpu, &[site])[0].max(0.0);
+    let mut pilot = Pilot::new(site, height + EYE_M, 30.0, -4.0);
+    let mut ground = Ground {
+        at: site,
+        height,
+        slope: DVec3::ZERO,
+    };
+    let sun = sun_for(site, 0.0, [38.0, 70.0]);
+    let studio = Studio::new(gpu, renderer.output, size);
+    let mut solids: Vec<Solid> = Vec::new();
+    let (mut walked, mut met, mut most, mut closest, mut held) = (0.0, 0, 0, f64::INFINITY, 0);
+    let mut touching = false;
+    renderer.settle(gpu, &pilot.camera(), EYE_M);
+    for frame in 0..(40.0 * HZ) as u32 {
+        ground = renderer
+            .ground(gpu, pilot.position.normalize())
+            .unwrap_or(ground);
+        if let Some(new) = renderer.solids(gpu, pilot.position) {
+            solids = new;
+        }
+        most = most.max(solids.len());
+        let before = pilot.position;
+        let mut input = Input {
+            thrust: DVec3::Z,
+            ..Default::default()
+        };
+        if frame % 300 == 30 {
+            let camera = pilot.camera();
+            let right = camera.forward.cross(camera.up);
+            let ahead = |s: &Solid| {
+                let d = s.foot - pilot.position;
+                (d.dot(right), d.dot(camera.forward))
+            };
+            let goal = solids
+                .iter()
+                .map(ahead)
+                .filter(|(x, z)| *z > 0.0 && x.hypot(*z) > 4.0)
+                .min_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
+            if let Some((x, z)) = goal {
+                input.look[0] = x.atan2(z);
+            }
+        }
+        // Let the first answers arrive.
+        if frame > 10 {
+            pilot.update(input, ground, &solids, 1.0 / HZ);
+        }
+        let went = (pilot.position - before).length();
+        walked += went;
+        held += u32::from(frame > 30 && went < 0.01);
+        let up = pilot.position.normalize();
+        let gap = solids
+            .iter()
+            .map(|s| {
+                let d = pilot.position - s.foot;
+                (d - up * d.dot(up)).length() - s.radius
+            })
+            .fold(f64::INFINITY, f64::min);
+        closest = closest.min(gap);
+        if gap < 0.36 && !touching {
+            met += 1;
+        }
+        let view = View {
+            camera: pilot.camera(),
+            sun,
+            time: f64::from(frame) / HZ,
+            delta: 1.0 / HZ as f32,
+            clearance: pilot.clearance(ground),
+            snap: frame == 0,
+            cut: frame == 0,
+            scale: 1.0,
+            era: Era::at(now),
+        };
+        renderer.stream(gpu, &view.camera, view.clearance, 10);
+        renderer.render(gpu, &studio.view, size, &view);
+        gpu.device
+            .poll(PollType::wait_indefinitely())
+            .expect("wait for frame");
+        if gap < 0.36 && !touching && met <= 4 {
+            studio.save(gpu, &out.join(format!("met{met}.png")));
+        }
+        touching = gap < 0.40;
+    }
+    println!(
+        "walked {walked:.0} m, {:.0} m from the start; up to {most} solid things near; met {met}; \
+         closest {closest:.2} m from a surface; stood still for {held} frames",
+        (pilot.position.normalize() - site).length() * terra_core::PLANET_RADIUS_M
     );
 }
 

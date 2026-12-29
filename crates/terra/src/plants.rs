@@ -458,6 +458,18 @@ pub fn models() -> [Model; 8] {
     ]
 }
 
+/// Radius and height of what stops a walker, for a model of size 1. Bushes and grass give way.
+pub const SOLID: [Option<[f64; 2]>; 8] = [
+    Some([0.30, 14.0]),
+    Some([0.36, 11.0]),
+    Some([0.24, 7.0]),
+    Some([0.45, 14.0]),
+    None,
+    Some([0.86, 0.60]),
+    Some([0.95, 0.36]),
+    None,
+];
+
 pub const LEAF_SIZE: usize = 512;
 pub const LEAF_LAYERS: usize = 3;
 

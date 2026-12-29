@@ -20,7 +20,7 @@ use crate::{
     gpu::{Gpu, Raster, Slot},
     massif, materials,
     ocean::Ocean,
-    pilot::Ground,
+    pilot::{Ground, Solid},
     planet::{Leaf, Patch, Planet, TileKey, frustum},
 };
 
@@ -818,6 +818,11 @@ impl Renderer {
         });
         self.probed.1.try_iter().last()
     }
+    /// Trunks and boulders within some 24 m of the camera, a few frames old.
+    pub fn solids(&mut self, gpu: &Gpu, camera: DVec3) -> Option<Vec<Solid>> {
+        self.flora.solids(gpu, &self.scene, &self.planet, camera)
+    }
+
     /// Generate up to `budget` missing tiles for a camera. Returns how many are outstanding.
     pub fn stream(&mut self, gpu: &Gpu, camera: &Camera, clearance: f64, budget: usize) -> usize {
         let _ = gpu.device.poll(PollType::Poll);

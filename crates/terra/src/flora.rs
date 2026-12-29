@@ -4,7 +4,7 @@
 //! `plant.wgsl` fills once. Every frame `cull.wgsl` sorts the groves near the camera
 //! into indirect draws: meshes up close, captured views further out, and shadows.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::mpsc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -12,12 +12,16 @@ use wgpu::{util::DeviceExt, *};
 
 use crate::{
     gpu::{Gpu, Raster, Slot},
+    pilot::Solid,
     planet::{Planet, Tile, TileKey},
     plants,
 };
 
 /// Tile level and reach in metres of trees, of bushes and stones, and of grass.
 pub const LAYERS: [(u8, f64); 3] = [(14, 3300.0), (16, 720.0), (18, 85.0)];
+/// Most groves asked for solids, and most solids answered.
+const NEAR_GROVES: usize = 16;
+const NEAR_SOLIDS: usize = 96;
 const PER_GROVE: u64 = 4096;
 const SLOTS: usize = 640;
 const MAX_GROVES: usize = 512;
@@ -62,6 +66,7 @@ struct Job {
 struct Pipelines {
     plant: ComputePipeline,
     cull: ComputePipeline,
+    near: ComputePipeline,
     mesh: RenderPipeline,
     card: RenderPipeline,
     mesh_shadow: RenderPipeline,
@@ -71,6 +76,7 @@ struct Pipelines {
 struct Layouts {
     plant: BindGroupLayout,
     cull: BindGroupLayout,
+    near: BindGroupLayout,
     draw: BindGroupLayout,
     list: BindGroupLayout,
 }
@@ -92,6 +98,16 @@ pub struct Flora {
     free: Vec<usize>,
     clock: u64,
     count: u32,
+    near: Near,
+}
+
+/// Trunks and boulders around the camera, asked for now and answered a few frames later.
+struct Near {
+    groves: Buffer,
+    found: Buffer,
+    group: BindGroup,
+    answers: (mpsc::Sender<Vec<Solid>>, mpsc::Receiver<Vec<Solid>>),
+    asked: bool,
 }
 
 impl Flora {
@@ -104,6 +120,7 @@ impl Flora {
         let layouts = Layouts {
             plant: gpu.layout(&[Slot::Read, Slot::Write]),
             cull: gpu.layout(&[Slot::Read, Slot::Read, Slot::Read, Slot::Write, Slot::Write]),
+            near: gpu.layout(&[Slot::Read, Slot::Read, Slot::Write]),
             draw: gpu.layout(&[
                 Slot::Read,
                 Slot::Read,
@@ -200,6 +217,30 @@ impl Flora {
             storage | BufferUsages::INDIRECT,
         );
 
+        let near_groves = gpu.buffer(
+            "near groves",
+            (NEAR_GROVES * size_of::<Grove>()) as u64,
+            storage,
+        );
+        let found = gpu.buffer(
+            "near solids",
+            16 + 16 * NEAR_SOLIDS as u64 + 16,
+            storage | BufferUsages::COPY_SRC,
+        );
+        let near = Near {
+            group: gpu.bind(
+                &layouts.near,
+                &[
+                    near_groves.as_entire_binding(),
+                    pool.as_entire_binding(),
+                    found.as_entire_binding(),
+                ],
+            ),
+            groves: near_groves,
+            found,
+            answers: mpsc::channel(),
+            asked: false,
+        };
         let leaf = leaf_texture(gpu);
         let [color, normal] = capture(
             gpu,
@@ -253,6 +294,7 @@ impl Flora {
             free: (0..SLOTS).rev().collect(),
             clock: 0,
             count: 0,
+            near,
         }
     }
 
@@ -271,6 +313,86 @@ impl Flora {
         self.slots.clear();
         self.free = (0..SLOTS).rev().collect();
         self.count = 0;
+        self.near.answers = mpsc::channel();
+        self.near.asked = false;
+    }
+
+    /// Ask what stands around the camera; returns the newest answer, if one has come.
+    pub fn solids(
+        &mut self,
+        gpu: &Gpu,
+        scene: &BindGroup,
+        planet: &Planet,
+        camera: DVec3,
+    ) -> Option<Vec<Solid>> {
+        let answer = self.near.answers.1.try_iter().last();
+        if answer.is_some() {
+            self.near.asked = false;
+        }
+        if self.near.asked {
+            return answer;
+        }
+        let groves: Vec<Grove> = planet
+            .stands
+            .iter()
+            .filter(|stand| stand.kind < 2 && stand.gap < 30.0)
+            .filter_map(|stand| {
+                let slot = self.slots.get(&(stand.key, stand.part))?.0 as u32;
+                Some(Grove {
+                    center: (stand.key.point() - camera).as_vec3().to_array(),
+                    slot,
+                })
+            })
+            .take(NEAR_GROVES)
+            .collect();
+        if groves.is_empty() {
+            return answer.or(Some(Vec::new()));
+        }
+        self.near.asked = true;
+        gpu.queue
+            .write_buffer(&self.near.groves, 0, bytemuck::cast_slice(&groves));
+        gpu.queue.write_buffer(&self.near.found, 0, &[0; 16]);
+        let size = self.near.found.size();
+        let read = gpu.buffer(
+            "near read",
+            size,
+            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        );
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipelines.near);
+            pass.set_bind_group(0, scene, &[]);
+            pass.set_bind_group(1, &self.near.group, &[]);
+            pass.dispatch_workgroups(PER_GROVE as u32 / 64, groves.len() as u32, 1);
+        }
+        encoder.copy_buffer_to_buffer(&self.near.found, 0, &read, 0, size);
+        gpu.queue.submit([encoder.finish()]);
+        let send = self.near.answers.0.clone();
+        let mapped = read.clone();
+        read.map_async(MapMode::Read, .., move |result| {
+            result.expect("map near solids");
+            let view = mapped.get_mapped_range(..).expect("mapped range");
+            let words: Vec<[u32; 4]> = bytemuck::pod_collect_to_vec(&view);
+            // The spare words of the header round it up to two rows.
+            let count = (words[0][0] as usize).min(NEAR_SOLIDS);
+            let solids = words[2..2 + count]
+                .iter()
+                .filter_map(|w| {
+                    let [radius, height] = plants::SOLID[(w[3] & 15) as usize]?;
+                    let size = f64::from(w[3] >> 4 & 63) / 63.0 * 2.0;
+                    let at = |k: usize| f64::from(f32::from_bits(w[k]));
+                    Some(Solid {
+                        foot: camera + DVec3::new(at(0), at(1), at(2)),
+                        radius: radius * size,
+                        height: height * size,
+                    })
+                })
+                .collect();
+            // The receiver is gone once the ground has changed.
+            let _ = send.send(solids);
+        });
+        answer
     }
 
     /// Plant up to `budget` new groves near the camera; returns how many still wait.
@@ -437,6 +559,7 @@ impl Pipelines {
         Self {
             plant: gpu.compute(&gpu.module("plant"), "plant", &[scene, &layouts.plant]),
             cull: gpu.compute(&gpu.module("cull"), "cull", &[scene, &layouts.cull]),
+            near: gpu.compute(&gpu.module("near"), "near", &[scene, &layouts.near]),
             mesh: raster("mesh", Some("mesh_color"), targets),
             card: raster("card", Some("card_paint"), targets),
             mesh_shadow: raster("mesh_shadow", None, &[]),

@@ -40,6 +40,18 @@ impl Ground {
     }
 }
 
+/// An upright trunk or boulder.
+#[derive(Clone, Copy, Debug)]
+pub struct Solid {
+    /// Where it leaves the ground, metres from the planet's centre.
+    pub foot: DVec3,
+    pub radius: f64,
+    pub height: f64,
+}
+
+/// Half the width of a walker, metres.
+const GIRTH_M: f64 = 0.35;
+
 pub struct Pilot {
     pub position: DVec3,
     /// Horizontal unit heading, carried along the sphere.
@@ -106,7 +118,7 @@ impl Pilot {
         (4.0 + (clearance - EYE_M).max(0.0) * 0.8).min(6_000_000.0) * self.throttle
     }
 
-    pub fn update(&mut self, input: Input, ground: Ground, dt: f64) {
+    pub fn update(&mut self, input: Input, ground: Ground, solids: &[Solid], dt: f64) {
         let up = self.position.normalize();
         self.heading = DQuat::from_axis_angle(up, -input.look[0]) * self.heading;
         let limit = 89.5_f64.to_radians();
@@ -147,7 +159,23 @@ impl Pilot {
         let climb = self.velocity.dot(up);
         let along = self.velocity - up * climb;
         let step = along * dt / radius;
-        let direction = (up + step.normalize_or_zero() * step.length().min(1.0).tan()).normalize();
+        let mut direction =
+            (up + step.normalize_or_zero() * step.length().min(1.0).tan()).normalize();
+        // Slide around trunks and boulders. Twice, because leaving one may lead into the next.
+        for solid in solids.iter().chain(solids) {
+            let feet = radius - EYE_M - solid.foot.length();
+            if feet > solid.height || feet < -solid.height - 3.0 {
+                continue;
+            }
+            let away = direction * solid.foot.length() - solid.foot;
+            let away = away - direction * away.dot(direction);
+            let gap = solid.radius + GIRTH_M - away.length();
+            if gap > 0.0 {
+                let out = away.normalize_or(-self.heading);
+                direction = (direction + out * (gap / radius)).normalize();
+                self.velocity -= out * self.velocity.dot(out).min(0.0);
+            }
+        }
         let floor = ground.below(direction);
         let mut altitude = radius - PLANET_RADIUS_M + climb * dt;
         let height = altitude - floor;
@@ -179,7 +207,7 @@ mod tests {
                 thrust,
                 ..Default::default()
             };
-            pilot.update(input, FLAT, 1.0 / hz);
+            pilot.update(input, FLAT, &[], 1.0 / hz);
         }
     }
 
@@ -211,6 +239,39 @@ mod tests {
             let up = pilot.clearance(FLAT);
             assert!(up > 8.0, "pitch {pitch}, throttle {throttle}: {up} m up");
         }
+    }
+
+    #[test]
+    fn trunks_stop_a_walker_who_can_go_around_or_fly_over() {
+        let east = DVec3::Y / PLANET_RADIUS_M;
+        let trunk = |ahead: f64, side: f64| Solid {
+            foot: (DVec3::X + east * ahead + DVec3::Z / PLANET_RADIUS_M * side).normalize()
+                * (PLANET_RADIUS_M + 119.7),
+            radius: 0.4,
+            height: 10.0,
+        };
+        let walk = |altitude: f64, side: f64| {
+            let mut pilot = Pilot::new(DVec3::X, altitude, 90.0, 0.0);
+            let solid = trunk(5.0, side);
+            let mut nearest = f64::INFINITY;
+            for _ in 0..360 {
+                let input = Input {
+                    thrust: DVec3::Z,
+                    ..Default::default()
+                };
+                pilot.update(input, FLAT, &[solid], 1.0 / 120.0);
+                let gap = pilot.position - solid.foot;
+                let up = solid.foot.normalize();
+                nearest = nearest.min((gap - up * gap.dot(up)).length());
+            }
+            (nearest, pilot.position.normalize().y * PLANET_RADIUS_M)
+        };
+        let (nearest, went) = walk(120.0 + EYE_M, 0.0);
+        assert!(nearest > 0.74 && went < 5.0, "{nearest} m, walked {went} m");
+        let (nearest, went) = walk(120.0 + EYE_M, 0.3);
+        assert!(nearest > 0.74 && went > 8.0, "{nearest} m, walked {went} m");
+        let (nearest, _) = walk(150.0, 0.0);
+        assert!(nearest < 0.3, "{nearest} m");
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::{
     chronicle::{Chronicle, END},
     film,
     gpu::Gpu,
-    pilot::{Ground, Input, Pilot},
+    pilot::{Ground, Input, Pilot, Solid},
     render::{Era, Prepared, Renderer, View},
     shots,
     ui::{self, Overlay, State},
@@ -55,6 +55,7 @@ struct Session {
     config: SurfaceConfiguration,
     renderer: Renderer,
     ground: Ground,
+    solids: Vec<Solid>,
 }
 
 /// Below this the film is too coarse to look at, metres.
@@ -420,7 +421,11 @@ impl App {
         if input.thrust != DVec3::ZERO {
             self.state.hint = (self.state.hint - dt as f32 * 0.5).max(0.0);
         }
-        self.pilot.update(input, session.ground, dt);
+        if let Some(solids) = session.renderer.solids(&session.gpu, self.pilot.position) {
+            session.solids = solids;
+        }
+        self.pilot
+            .update(input, session.ground, &session.solids, dt);
         if !matches!(self.stage, Stage::Land(_)) {
             self.pilot.keep_above(FILM_FLOOR);
         }
@@ -631,6 +636,7 @@ impl ApplicationHandler for App {
             surface,
             config,
             renderer,
+            solids: Vec::new(),
             ground: Ground {
                 at: direction,
                 height: 0.0,
