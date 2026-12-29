@@ -7,8 +7,6 @@
 @group(0) @binding(2) var source: texture_2d_array<f32>;
 
 const SIZE: i32 = 1024;
-const LAYERS: u32 = 7u;
-
 fn wrap(c: vec2<i32>, n: i32) -> vec2<i32> { return ((c % n) + n) % n; }
 
 // Periodic gradient noise with `n` cells across the texture.

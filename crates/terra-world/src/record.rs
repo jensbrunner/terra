@@ -71,21 +71,8 @@ impl Cell {
         }
     }
 
-    /// Kind of plate edge here, if any, as [`Edge`] numbers them.
-    pub fn edge_kind(self) -> u8 {
-        self.edge / 32
-    }
     pub fn height_m(self) -> f32 {
         f32::from(self.height) - 32_768.0
-    }
-    pub fn warmth_c(self) -> f32 {
-        f32::from(self.warmth) * 0.5 - 64.0
-    }
-    pub fn rain_m(self) -> f32 {
-        f32::from(self.rain) / 32.0
-    }
-    pub fn ice_m(self) -> f32 {
-        (f32::from(self.ice) / 4.0).powi(2)
     }
 }
 

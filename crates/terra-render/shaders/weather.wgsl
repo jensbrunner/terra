@@ -8,11 +8,6 @@
 @group(0) @binding(2) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
 @group(2) @binding(0) var shape_out: texture_storage_3d<rgba8unorm, write>;
 
-fn noise(p: vec3f, seed: i32) -> f32 {
-    let c = floor(p);
-    return noised(vec3<i32>(c) + seed * 57, p - c).x;
-}
-
 fn fbm(p: vec3f, octaves: i32, seed: i32) -> f32 {
     var s = 0.0;
     var a = 0.5;

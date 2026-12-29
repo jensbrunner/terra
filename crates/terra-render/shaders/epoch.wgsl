@@ -28,12 +28,6 @@ struct Turn { home: vec4f, a: vec4f, b: vec4f, plate: vec4f };   // plate: colou
 
 fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 
-fn cubic(t: f32) -> vec4f {
-    let s = 1.0 - t;
-    return vec4f(s * s * s, 3.0 * t * t * t - 6.0 * t * t + 4.0,
-        3.0 * s * s * s - 6.0 * s * s + 4.0, t * t * t) / 6.0;
-}
-
 fn cell_at(moment: u32, face: u32, at: vec2<i32>) -> vec4<u32> {
     let stride = epoch.n + 4;
     let c = clamp(at + 2, vec2(0), vec2(stride - 1));

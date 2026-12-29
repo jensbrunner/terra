@@ -48,26 +48,18 @@ pub fn noise(p: DVec3, seed: u32) -> f32 {
     lerp(plane(0), plane(1), w.z)
 }
 
+/// 0 up to `a`, 1 from `b` on, and an even rise between.
+pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub fn fbm(p: DVec3, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut amplitude, mut q) = (0.0, 0.5, p);
     for octave in 0..octaves {
         sum += amplitude * noise(q, seed.wrapping_add(octave * 131));
         amplitude *= 0.5;
         q *= 2.03;
-    }
-    sum
-}
-
-/// Ridged multifractal in `[0, 1]`, sharp at crests.
-pub fn ridged(p: DVec3, octaves: u32, seed: u32) -> f32 {
-    let (mut sum, mut amplitude, mut weight, mut q) = (0.0, 0.5, 1.0, p);
-    for octave in 0..octaves {
-        let n = 1.0 - noise(q, seed.wrapping_add(octave * 197)).abs() * 1.6;
-        let n = n.clamp(0.0, 1.0).powi(2) * weight;
-        sum += n * amplitude;
-        weight = (n * 1.8).clamp(0.0, 1.0);
-        amplitude *= 0.5;
-        q *= 2.07;
     }
     sum
 }

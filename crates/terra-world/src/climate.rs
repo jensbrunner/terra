@@ -8,7 +8,7 @@ use std::io;
 use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::{cube, grid::Grid, noise, tape::Tape};
+use crate::{cube, grid::Grid, noise, noise::smoothstep, tape::Tape};
 
 /// Degrees lost for every metre up.
 pub const LAPSE: f32 = 0.0062;
@@ -67,11 +67,6 @@ pub struct Climate {
     pub white: f32,
     /// Whether the winds have been left to fill the air once.
     blown: bool,
-}
-
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 impl Climate {

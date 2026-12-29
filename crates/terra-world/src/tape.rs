@@ -19,7 +19,8 @@ impl Tape<'_> {
         self.some(std::slice::from_mut(value))
     }
 
-    fn some<T: Pod>(&mut self, values: &mut [T]) -> io::Result<()> {
+    /// As many values as there already is room for.
+    pub fn some<T: Pod>(&mut self, values: &mut [T]) -> io::Result<()> {
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(values);
         match self {
             Self::Write(out) => out.write_all(bytes),

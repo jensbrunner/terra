@@ -2,13 +2,15 @@
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use std::{
-    fs,
-    io::{self, Read, Write},
+    fs, io,
     path::{Path, PathBuf},
     time::Instant,
 };
 
-use crate::sphere::{Cells, Padded};
+use crate::{
+    sphere::{Cells, Padded},
+    tape::Tape,
+};
 
 use crate::{
     carve::{self, Maps},
@@ -58,9 +60,9 @@ pub fn known(id: LandId) -> Option<(Land, Maps)> {
     let land = Land::read(&mut input, id.size).ok()?;
     // A land that has changed since it was last looked at has no maps yet.
     let maps = read(&path(id, "maps"), id.size).unwrap_or_else(|_| {
-        let maps = land.maps();
+        let mut maps = land.maps();
         // Only the next visit is slower if this fails.
-        let _ = write(&path(id, "maps"), &maps);
+        let _ = write(&path(id, "maps"), &mut maps);
         maps
     });
     Some((land, maps))
@@ -70,14 +72,14 @@ pub fn known(id: LandId) -> Option<(Land, Maps)> {
 pub fn carve(id: LandId, fields: &carve::Fields) -> io::Result<(Land, Maps)> {
     let started = Instant::now();
     let mut land = carve::carve(fields);
-    let maps = land.maps();
+    let mut maps = land.maps();
     println!(
         "carved year {} million in {:.1} s",
         id.age_myr,
         started.elapsed().as_secs_f32()
     );
     keep(id, &mut land)?;
-    write(&path(id, "maps"), &maps)?;
+    write(&path(id, "maps"), &mut maps)?;
     prune(&cache_directory())?;
     Ok((land, maps))
 }
@@ -101,52 +103,54 @@ pub fn keep(id: LandId, land: &mut Land) -> io::Result<()> {
 /// Maps are half a gigabyte: drop old formats and all but the latest few lands.
 fn prune(directory: &Path) -> io::Result<()> {
     let current = format!(".v{CACHE_VERSION}.land");
-    let mut kept = Vec::new();
-    let mut others = Vec::new();
+    let mut lands = Vec::new();
+    let mut files = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(&current) {
-            kept.push((entry.metadata()?.modified()?, entry.path()));
-        } else if [".bake", ".maps", ".land"]
+            lands.push((entry.metadata()?.modified()?, entry.path()));
+        }
+        if [".bake", ".maps", ".land"]
             .iter()
             .any(|e| name.ends_with(e))
         {
-            others.push(entry.path());
+            files.push(entry.path());
         }
     }
-    kept.sort();
-    let latest: Vec<PathBuf> = kept.iter().rev().take(KEPT).map(|k| k.1.clone()).collect();
-    for (_, path) in &kept {
-        if !latest.contains(path) {
-            fs::remove_file(path)?;
-        }
-    }
-    for path in others {
-        if !latest
-            .iter()
-            .any(|land| land.with_extension("maps") == path)
-        {
+    lands.sort();
+    let latest = lands.into_iter().rev().take(KEPT);
+    let kept: Vec<PathBuf> = latest
+        .flat_map(|(_, land)| [land.with_extension("maps"), land])
+        .collect();
+    for path in files {
+        if !kept.contains(&path) {
             fs::remove_file(path)?;
         }
     }
     Ok(())
 }
 
-fn write(path: &Path, maps: &Maps) -> io::Result<()> {
+/// The maps file: the fields, the numbers of reaches and of listed ones, and the rivers.
+fn tape(maps: &mut Maps, tape: &mut Tape) -> io::Result<()> {
+    tape.some(&mut maps.height)?;
+    tape.some(&mut maps.climate)?;
+    tape.some(&mut maps.ground)?;
+    tape.some(&mut maps.drained)?;
+    let rivers = &mut maps.rivers;
+    let mut counts = [rivers.reaches.len() as u64, rivers.lists.len() as u64];
+    tape.one(&mut counts)?;
+    rivers.reaches.resize(counts[0] as usize, Reach::default());
+    rivers.lists.resize(counts[1] as usize, 0);
+    tape.some(&mut rivers.reaches)?;
+    tape.some(&mut rivers.bins)?;
+    tape.some(&mut rivers.lists)
+}
+
+fn write(path: &Path, maps: &mut Maps) -> io::Result<()> {
     let partial = path.with_extension("partial");
     let mut file = io::BufWriter::new(fs::File::create(&partial)?);
-    file.write_all(bytemuck::cast_slice(&maps.height))?;
-    file.write_all(bytemuck::cast_slice(&maps.climate))?;
-    file.write_all(bytemuck::cast_slice(&maps.ground))?;
-    file.write_all(bytemuck::cast_slice(&maps.drained))?;
-    let rivers = &maps.rivers;
-    for count in [rivers.reaches.len(), rivers.lists.len()] {
-        file.write_all(&(count as u64).to_le_bytes())?;
-    }
-    file.write_all(bytemuck::cast_slice(&rivers.reaches))?;
-    file.write_all(bytemuck::cast_slice(&rivers.bins))?;
-    file.write_all(bytemuck::cast_slice(&rivers.lists))?;
+    tape(maps, &mut Tape::Write(&mut file))?;
     file.into_inner()?.sync_all()?;
     fs::rename(partial, path)
 }
@@ -160,25 +164,12 @@ fn read(path: &Path, size: usize) -> io::Result<Maps> {
         climate: vec![Default::default(); count],
         ground: vec![Default::default(); count],
         drained: vec![0.0; count],
-        rivers: Rivers::default(),
+        rivers: Rivers {
+            bins: vec![0; Cells(size).count() + 1],
+            ..Default::default()
+        },
     };
-    file.read_exact(bytemuck::cast_slice_mut(&mut maps.height))?;
-    file.read_exact(bytemuck::cast_slice_mut(&mut maps.climate))?;
-    file.read_exact(bytemuck::cast_slice_mut(&mut maps.ground))?;
-    file.read_exact(bytemuck::cast_slice_mut(&mut maps.drained))?;
-    let mut counts = [0; 2];
-    for count in &mut counts {
-        let mut bytes = [0; 8];
-        file.read_exact(&mut bytes)?;
-        *count = u64::from_le_bytes(bytes) as usize;
-    }
-    let rivers = &mut maps.rivers;
-    rivers.reaches = vec![Reach::default(); counts[0]];
-    rivers.bins = vec![0; Cells(size).count() + 1];
-    rivers.lists = vec![0; counts[1]];
-    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.reaches))?;
-    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.bins))?;
-    file.read_exact(bytemuck::cast_slice_mut(&mut rivers.lists))?;
+    tape(&mut maps, &mut Tape::Read(&mut file))?;
     Ok(maps)
 }
 
@@ -201,7 +192,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("terra-test-{}", std::process::id()));
         fs::create_dir_all(&folder).expect("make a folder");
         let file = folder.join("world.textures");
-        write(&file, &maps).expect("write");
+        write(&file, &mut maps).expect("write");
         let back = read(&file, maps.size).expect("read");
         fs::remove_dir_all(&folder).expect("clear up");
         let all = |b: &Maps| b.digests(|bytes| bytes.iter().map(|&v| u64::from(v)).sum());

@@ -1,8 +1,6 @@
 // Fills one tile's height, normal and attribute layers.
 //!include terrain
 
-const SAMPLES: i32 = 257;            // plus one border texel on each side
-
 @group(1) @binding(0) var heights_out: texture_storage_2d_array<rg32float, write>;
 @group(1) @binding(1) var<storage, read_write> scratch: array<vec4f>;
 @group(1) @binding(2) var normals_out: texture_storage_2d_array<rgba16float, write>;

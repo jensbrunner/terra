@@ -6,11 +6,6 @@
 @group(0) @binding(0) var shape_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(1) var ground_out: texture_storage_2d_array<rgba16float, write>;
 
-fn noise(p: vec3f, seed: i32) -> f32 {
-    let c = floor(p);
-    return noised(vec3<i32>(c) + seed * 57, p - c).x;
-}
-
 fn fbm(p: vec3f, octaves: i32, seed: i32) -> f32 {
     var s = 0.0;
     var a = 0.5;

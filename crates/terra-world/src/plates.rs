@@ -10,7 +10,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Mat3, Vec3};
 use rayon::prelude::*;
 
-use crate::{cube, grid::Grid, noise, tape::Tape};
+use crate::{cube, grid::Grid, noise, noise::smoothstep, tape::Tape};
 
 /// Felsic crust thicker than this floats and cannot be subducted, km.
 pub const BUOYANT: f32 = 13.0;
@@ -262,11 +262,6 @@ impl Random {
         let r = (1.0 - z * z).sqrt();
         Vec3::new(r * a.cos(), r * a.sin(), z)
     }
-}
-
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Height in km of crust floating on the mantle, before any water is poured on.

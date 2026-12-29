@@ -10,6 +10,7 @@ use crate::{
     climate::Climate,
     grid::Grid,
     noise,
+    noise::smoothstep,
     plates::{Edge, Plates, floats_at},
     record::{Cell, Moment, Shell},
     tape::Tape,
@@ -47,11 +48,6 @@ fn country(home: DVec3, seed: u32) -> f32 {
     let trough = 1.0 - smoothstep(0.02, 0.13, noise::noise(bent * 2.9, seed ^ 0x52).abs());
     let torn = smoothstep(-0.05, 0.22, noise::noise(bent * 2.1, seed ^ 0x53));
     swell - 2.1 * trough * torn
-}
-
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 impl Planet {

@@ -24,7 +24,6 @@ fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) tile: u32) -> 
 struct Gbuffer { @location(0) albedo: vec4f, @location(1) normal: vec4f };
 
 const ROCK: u32 = 0u;
-const SCREE: u32 = 1u;
 const SOIL: u32 = 2u;
 const GRASS: u32 = 3u;
 const SAND: u32 = 4u;

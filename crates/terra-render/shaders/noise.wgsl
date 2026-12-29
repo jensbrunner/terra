@@ -13,6 +13,12 @@ fn hash3(c: vec3<i32>) -> vec3f {
     return vec3f(pcg3(bitcast<vec3<u32>>(c)) >> vec3(8u)) / 16777216.0;
 }
 
+// Gradient noise of a point, its lattice shifted for every seed.
+fn noise(p: vec3f, seed: i32) -> f32 {
+    let c = floor(p);
+    return noised(vec3<i32>(c) + seed * 57, p - c).x;
+}
+
 // Gradient noise: value in roughly [-1, 1] in x, derivative in yzw.
 fn noised(cell: vec3<i32>, f: vec3f) -> vec4f {
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
