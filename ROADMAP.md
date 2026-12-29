@@ -159,11 +159,20 @@ Weak: new maps take 4 s, so at fast paces the land changes in visible steps; dra
 river is most of that. Large lakes are drawn as wide rivers. Moraines are only broad mounds. Snow
 edges show a faint grid from orbit. Crust does not sink under ice. Fjords have not been looked at closely.
 
-Wrong: lakes made by the last ice age vanish once ice ages run on a landed world, and what ice changed
-there is forgotten on leaving. Both come from storing the picture of the land instead of the land.
+**Refactoring, lowlands and speed (29 December 2026).** The code is three crates (the world, the
+renderer, the program) with its own program for pictures and measurements; up to the lowlands work
+the pictures stayed as they were. A landed world now keeps the land itself, so the lakes and marks
+the ice leaves are still there afterwards. Lowlands that are neither mountain nor ice now roll in
+patches, with rounded hills 8 to 1 km across, narrow wooded draws and flat country between.
+- 4K flight: median 7.71 ms · p95 9.11 · p99 10.63 · worst 11.04, from 8.96 and 13.7. The median is
+  inside the budget and the worst at it. Saved by integrating the air over near ground in fewer
+  steps, longer strides through empty cloud layer, and building at most six tiles a frame.
+- The cost of six: in a very fast descent 45 of 1,200 frames wait for tiles, instead of 2.
+- The hills brought out an old seam, mended now: thin pale lines where a river's valley changed
+  width at once.
 
-Next: a fundamental refactoring (docs/refactoring.md), which mends that as well. After that: the
-lowlands, which are too flat and even, and speed back under budget.
+Weak: lowland near the sea is still flat, hollows there being kept shallow so as not to drown it; dry
+flat country in the desert looks much as before.
 
 Still weak in moving time: where plates collide, terrain changes by fading.
 
