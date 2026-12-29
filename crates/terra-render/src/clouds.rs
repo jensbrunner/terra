@@ -40,9 +40,14 @@ pub fn weather(gpu: &Gpu, climate: &TextureView, linear: &Sampler) -> TextureVie
 
 /// The noise that shapes every cloud.
 pub fn shape(gpu: &Gpu) -> TextureView {
+    noise(gpu, "cloud shape", "shape")
+}
+
+/// A tileable volume of noise painted by `entry` of `weather.wgsl`, with smaller copies of itself.
+pub fn noise(gpu: &Gpu, label: &str, entry: &str) -> TextureView {
     let levels = SHAPE.ilog2() + 1;
     let dimension = TextureDimension::D3;
-    let volume = gpu.mipped("cloud shape", [SHAPE; 3], levels, dimension, FORMAT, USAGE);
+    let volume = gpu.mipped(label, [SHAPE; 3], levels, dimension, FORMAT, USAGE);
     let chain: Vec<_> = (0..levels).map(|k| mip_view(&volume, k)).collect();
     let layout = gpu.layout(&[("shape_out", Slot::StoreVolume(FORMAT))]);
     let view = BindingResource::TextureView;
@@ -51,7 +56,7 @@ pub fn shape(gpu: &Gpu) -> TextureView {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let pipeline = gpu.compute(
         &module,
-        "shape",
+        entry,
         &[&gpu.layout(&[]), &gpu.layout(&[]), &layout],
     );
     dispatch(&mut encoder, &pipeline, 2, &[&group], [SHAPE / 4; 3]);

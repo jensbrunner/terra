@@ -123,3 +123,19 @@ fn shrink(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     textureStore(coarser, id, sum / 8.0);
 }
+
+// Distance to the nearest of points strewn one to a cell, tileable: round bumps with sharp creases between.
+fn bumps(p: vec3f, n: i32, seed: i32) -> f32 { return 1.0 - puffs(p, n, seed); }
+
+// What eats into the skin of cloud bodies. r: frays it, g: leaves it in heaps.
+@compute @workgroup_size(4, 4, 4)
+fn detail(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = (vec3f(id) + 0.5) / 128.0;
+    let heap = bumps(p, 5, 21) * 0.52 + bumps(p, 11, 22) * 0.30 + bumps(p, 23, 23) * 0.18;
+    // Threads: the same, drawn out along a slow swirl.
+    let bend = vec3f(tiled(p, 4, 31), tiled(p, 4, 32), tiled(p, 4, 33)) * 0.16
+        + vec3f(tiled(p, 9, 34), tiled(p, 9, 35), tiled(p, 9, 36)) * 0.06;
+    let q = p + bend;
+    let fray = puffs(q, 6, 24) * 0.50 + puffs(q, 13, 25) * 0.30 + puffs(q, 27, 26) * 0.20;
+    textureStore(shape_out, id, vec4f(fray, heap, 0.0, 1.0));
+}

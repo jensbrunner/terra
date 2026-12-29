@@ -307,7 +307,7 @@ fn fragment(in: Screen) -> @location(0) vec4f {
         let disc = smoothstep(0.999985, 0.99999, c);
         color += disc * SUN_LIGHT * 900.0 * a.through;
         // Stars, where the air before them is dark.
-        color += stars(ray) * a.through * (1.0 - smoothstep(0.0, 0.25, dot(a.light, vec3f(0.3, 0.6, 0.1))));
+        color += stars(ray) * a.through * (1.0 - smoothstep(0.0, 0.02, dot(a.light, vec3f(0.3, 0.6, 0.1))));
     }
     color = color * cloud.light.a + cloud.light.rgb;
     // Clouds in front of the sky move with their own distance.

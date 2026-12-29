@@ -8,7 +8,7 @@ use std::{fmt::Debug, path::PathBuf, str::FromStr};
 
 use glam::DVec2;
 use terra::{pace, sound};
-use terra_render::{Renderer, gpu, massif};
+use terra_render::{Renderer, body::Growth, gpu, massif};
 use terra_world::{life::Life, store::LandId};
 
 const HELP: &str = "\
@@ -16,6 +16,8 @@ look runs without a window: cargo run --release --bin look -- <command>
 
 look shots           fixed views to build/look/now   [--only a,b] [--at site,east,north,up,heading,pitch,sun,azimuth] [--clear]
                       at a time of year or in an ice age   [--season 0..1 from northern spring] [--chill degrees]
+look cloud           one cloud as a solid body, to build/look/cloud
+                      [--ages seconds] [--which 6,2] [--only a,b] [--today]
 look check           a life, a carved land and the views against those kept  [--keep]
 look flight            orbit to ground, with frame times, to build/look/flight
 look ages            one place as an ice age comes and goes   [--at …] [--years a,b,c]
@@ -74,7 +76,8 @@ fn main() {
         "sheet" => return sheet(&args),
         "massif" => return massif::picture("build/look/massif.png".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
-        "shots" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film" | "map" => {}
+        "shots" | "cloud" | "walls" | "check" | "ages" | "flight" | "walk" | "panel" | "film"
+        | "map" => {}
         _ => return println!("{HELP}"),
     }
     let mut id = LandId::default();
@@ -123,6 +126,22 @@ fn main() {
             let shot = shots::Shot::free(at);
             let out = args.out("build/look/now");
             shots::ages(&gpu, renderer, &out, size, land, &shot, &years);
+        }
+        "cloud" => {
+            let out = args.out("build/look/cloud");
+            let which: Vec<u32> = args.list("--which", "6");
+            let ages: Vec<f32> = args.list("--ages", "950");
+            let grown = ages.into_iter().flat_map(|seconds| {
+                which
+                    .iter()
+                    .map(move |&which| Some(Growth { seconds, which }))
+            });
+            let clouds: Vec<_> = if args.has("--today") {
+                vec![None]
+            } else {
+                grown.collect()
+            };
+            shots::cloud(&gpu, renderer, &out, size, &clouds, args.value("--only"));
         }
         "panel" => shots::panel(&gpu, renderer, id, size, "build/look/panel.png".as_ref()),
         "walls" => {

@@ -3,6 +3,7 @@
 //! The frame: what is drawn each time, as a list of passes. Each part owns its pipelines, its
 //! images and its drawing; this binds them to one another.
 
+pub mod body;
 pub mod camera;
 mod clouds;
 mod common;
@@ -85,6 +86,7 @@ pub struct Renderer {
     light: Light,
     post: Post,
     globe: Globe,
+    body: Option<body::Body>,
     targets: Option<Targets>,
     previous: Option<(Mat4, DVec3)>,
     count: u32,
@@ -144,6 +146,7 @@ impl Renderer {
             ocean,
             globe,
             tiles,
+            body: None,
             targets: None,
             previous: None,
             count: 0,
@@ -174,6 +177,11 @@ impl Renderer {
     pub fn renew(&mut self, gpu: &Gpu, world: Uploaded) {
         self.bind_world(gpu, &world);
         self.tiles.tree.renew(world.maps);
+    }
+
+    /// Draw one cloud as a solid body instead of the sky's own; its base `base` metres above the sea.
+    pub fn set_body(&mut self, gpu: &Gpu, growth: body::Growth, at: DVec3, base: f64) {
+        self.body = Some(body::Body::new(gpu, &self.scene_layout, growth, at, base));
     }
 
     fn bind_world(&mut self, gpu: &Gpu, world: &Uploaded) {
@@ -385,8 +393,13 @@ impl Renderer {
                 }
             }
         }
-        self.sky
-            .draw_clouds(&mut encoder, &self.timer, scene, &targets.clouds);
+        if let Some(body) = &self.body {
+            let seen = (camera.position, view.sun);
+            body.draw(gpu, &mut encoder, &self.timer, scene, &targets.clouds, seen);
+        } else {
+            self.sky
+                .draw_clouds(&mut encoder, &self.timer, scene, &targets.clouds);
+        }
         self.ocean.draw(&mut encoder, self.timer.compute("waves"));
         self.sky.draw_mirror(&mut encoder, &self.timer, scene);
         self.light

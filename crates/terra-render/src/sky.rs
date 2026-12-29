@@ -97,7 +97,7 @@ struct Pipelines {
 pub struct Clouds {
     pub light: TextureView,
     pub place: TextureView,
-    group: BindGroup,
+    pub group: BindGroup,
 }
 
 pub struct Sky {
