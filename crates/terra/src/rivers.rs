@@ -3,9 +3,12 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3};
 use rayon::prelude::*;
-use terra_core::{PLANET_RADIUS_M, cube, noise};
+use terra_core::{
+    PLANET_RADIUS_M, cube, noise,
+    sphere::{Cells, Padded},
+};
 
-use crate::bake::{Flow, Map, direction_of, index_of};
+use crate::bake::Flow;
 
 /// Rain-weighted km² (roughly a million m³ of rain a year) needed for a drawn stream.
 const SPRING: f32 = 160.0;
@@ -152,17 +155,19 @@ fn thin_out(height: &[f32], drained: &[f32]) -> Vec<f32> {
 pub(crate) fn trace(
     size: usize,
     height: &[f32],
-    surface: &Map,
+    surface: &[f32],
     flow: &Flow,
     ice: &[f32],
     lakes: &[f32],
 ) -> Rivers {
+    let cells = Cells(size);
+    let padded = Padded(size);
     let drained = thin_out(height, &flow.drained);
     // Under ice water runs unseen, and a river begins at the snout.
     let wet = |i: usize| height[i] > 0.0 && drained[i] > SPRING && ice[i] < 30.0;
     // Rivers wander inside their cell instead of joining cell centres.
     let place = |i: usize| {
-        let d = direction_of(size, i);
+        let d = cells.direction(i);
         let (face, uv) = cube::locate(d);
         let hash = |k: u32| {
             let mut h = (i as u32).wrapping_mul(0x9e37_79b9) ^ k.wrapping_mul(0x85eb_ca6b);
@@ -182,7 +187,7 @@ pub(crate) fn trace(
         .into_par_iter()
         .map(|i| {
             if wet(i) {
-                surface.sample(place(i))
+                padded.sample(surface, place(i))
             } else {
                 0.0
             }
@@ -227,7 +232,7 @@ pub(crate) fn trace(
     let flatness = |at: DVec3| {
         let (east, north) = cube::tangent(at);
         let around = [east, -east, north, -north]
-            .map(|way| surface.sample((at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
+            .map(|way| padded.sample(surface, (at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
         let relief = around.iter().copied().fold(f32::MIN, f32::max)
             - around.iter().copied().fold(f32::MAX, f32::min);
         let t = ((relief - 60.0) / 500.0).clamp(0.0, 1.0);
@@ -302,7 +307,7 @@ pub(crate) fn trace(
         Knot {
             at,
             // Sink into hollows between knots where that still runs downhill.
-            level: level.min(surface.sample(at) - 1.5).max(c.level.min(level)),
+            level: level.min(padded.sample(surface, at) - 1.5).max(c.level.min(level)),
             flow: mix(a.flow, b.flow, c.flow),
             lake: mix(a.lake, b.lake, c.lake),
         }
@@ -386,17 +391,17 @@ pub(crate) fn trace(
             let center = (a + b) * 0.5;
             let radius = (a - b).length() * 0.5 + f64::from(reach.valley) + MEANDER_M;
             let (east, north) = cube::tangent(center.normalize());
-            let mut cells = [0; 9];
+            let mut held = [0; 9];
             let mut count = 0;
             for k in 0..9 {
                 let [x, y] = [k % 3, k / 3].map(|v| f64::from(v) - 1.0);
-                let cell = index_of(size, center + (east * x + north * y) * radius) as u32;
-                if !cells[..count].contains(&cell) {
-                    cells[count] = cell;
+                let cell = cells.index(center + (east * x + north * y) * radius) as u32;
+                if !held[..count].contains(&cell) {
+                    held[count] = cell;
                     count += 1;
                 }
             }
-            (cells, count)
+            (held, count)
         })
         .collect();
     let mut bins = vec![0_u32; height.len() + 1];

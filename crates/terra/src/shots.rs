@@ -2,12 +2,15 @@
 
 use std::{path::Path, time::Instant};
 
-use glam::{DVec2, DVec3};
-use terra_core::cube;
+use glam::DVec3;
+use terra_core::{
+    cube,
+    sphere::{Cells, Padded},
+};
 use wgpu::*;
 
 use crate::{
-    bake::{Bake, Country, GUTTER},
+    bake::{Bake, Country},
     camera::Camera,
     ear::{Around, Ear},
     gpu::Gpu,
@@ -147,16 +150,12 @@ impl Shot {
 
 fn find(bake: &Bake, site: Site) -> DVec3 {
     let n = bake.size;
-    let stride = n + 2 * GUTTER;
+    let padded = Padded(n);
     let mut best = (f32::NEG_INFINITY, DVec3::X);
     for face in 0..6 {
         for y in (3..n - 3).step_by(2) {
             for x in (3..n - 3).step_by(2) {
-                let at = |dx: isize, dy: isize| {
-                    (face * stride + (y as isize + dy) as usize + GUTTER) * stride
-                        + (x as isize + dx) as usize
-                        + GUTTER
-                };
+                let at = |dx: isize, dy: isize| padded.at(face, x as isize + dx, y as isize + dy);
                 let i = at(0, 0);
                 let h = bake.height[i];
                 let [temperature, rain, shaped, relief] = bake.climate[i];
@@ -205,8 +204,7 @@ fn find(bake: &Bake, site: Site) -> DVec3 {
                     _ => continue,
                 };
                 if score > best.0 {
-                    let uv = |i: usize| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-                    best = (score, cube::direction(face, DVec2::new(uv(x), uv(y))));
+                    best = (score, Cells(n).direction_at(face, x as isize, y as isize));
                 }
             }
         }

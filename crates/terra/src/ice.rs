@@ -6,9 +6,8 @@
 //! behind is ground like any other: the rivers, lakes, coasts and woods of `bake.rs` follow from it.
 
 use rayon::prelude::*;
-use terra_core::climate;
+use terra_core::{climate, sphere::Cells};
 
-use crate::bake::{direction_of, neighbor};
 
 /// Metres one cell of ice stands above the next where it only just moves, times the distance: the
 /// ice yields at about 1 bar.
@@ -79,7 +78,7 @@ impl Glaciers {
             hardness,
             slant: (0..count)
                 .into_par_iter()
-                .map(|i| direction_of(size, i).z.abs() as f32)
+                .map(|i| Cells(size).direction(i).z.abs() as f32)
                 .collect(),
             usual: None,
             seas: bed.par_iter().filter(|h| **h <= 0.0).count().max(1) as f64,
@@ -127,7 +126,7 @@ impl Glaciers {
             let end = order.len();
             for at in edge..end {
                 for k in 0..8 {
-                    let j = neighbor(size, order[at] as usize, k);
+                    let j = Cells(size).neighbor(order[at] as usize, k);
                     if !near[j] && self.bed[j] > self.sea - SHELF {
                         near[j] = true;
                         order.push(j as u32);
@@ -155,7 +154,7 @@ impl Glaciers {
                 // In a hollow this ends up as the lowest way out.
                 let mut best = (f32::NEG_INFINITY, i, 1.0_f32);
                 for k in 0..8 {
-                    let j = neighbor(size, i, k);
+                    let j = Cells(size).neighbor(i, k);
                     let run = if k < 4 { 1.0 } else { std::f32::consts::SQRT_2 };
                     let slope = (surface[i] - surface[j]) / run;
                     if slope > best.0 {
@@ -214,7 +213,7 @@ impl Glaciers {
                 // The sea fills what lies below it only where it can get in.
                 if floor <= 0.0
                     && self.bed[i] > 0.0
-                    && !(0..8).any(|k| self.bed[neighbor(size, i, k)] <= 0.0)
+                    && !(0..8).any(|k| self.bed[Cells(size).neighbor(i, k)] <= 0.0)
                 {
                     floor = self.bed[i].min(1.0);
                 }
@@ -276,7 +275,7 @@ mod tests {
         let count = 6 * size * size;
         let bed: Vec<f32> = (0..count)
             .map(|i| {
-                let d = direction_of(size, i);
+                let d = Cells(size).direction(i);
                 if d.z < -0.2 {
                     return -900.0;
                 }

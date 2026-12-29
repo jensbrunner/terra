@@ -16,9 +16,9 @@ use std::{
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use glam::{DVec2, DVec3};
 use terra_core::{
-    cube,
     planet::{Planet, STEP, YOUTH},
     record::Moment,
+    sphere::Cells,
 };
 
 /// Million years between two moments.
@@ -161,13 +161,11 @@ impl Life {
 
 /// The middle of the side with most land, not too close to a pole.
 pub fn land_side(moment: &Moment) -> DVec3 {
-    let n = moment.n;
-    let place = |v: usize| (v as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+    let cells = Cells(moment.n);
     let mut middle = DVec3::ZERO;
     for (i, cell) in moment.cells.iter().enumerate() {
         if cell.height_m() > 0.0 {
-            let uv = DVec2::new(place(i % n), place(i / n % n));
-            middle += cube::direction(i / (n * n), uv);
+            middle += cells.direction(i);
         }
     }
     let flat = DVec2::new(middle.x, middle.y).normalize_or(DVec2::X);

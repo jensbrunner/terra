@@ -1,9 +1,9 @@
 //! Cells of a cube sphere, about equal in size, with neighbours across face edges.
 
-use glam::{DVec2, Vec3};
+use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::cube;
+use crate::sphere::{Cells, STEPS};
 
 pub struct Grid {
     /// Cells along a face edge.
@@ -14,17 +14,6 @@ pub struct Grid {
     /// Four edge neighbours, then four corner neighbours.
     pub next: Vec<[u32; 8]>,
 }
-
-const STEPS: [(isize, isize); 8] = [
-    (1, 0),
-    (0, 1),
-    (-1, 0),
-    (0, -1),
-    (1, 1),
-    (-1, 1),
-    (-1, -1),
-    (1, -1),
-];
 
 /// Arc tangent of `|x| <= 1` in units of a quarter pi, to about 1e-5.
 fn slant(x: f32) -> f32 {
@@ -57,15 +46,9 @@ fn face_of(d: Vec3) -> (usize, f32, f32) {
 
 impl Grid {
     pub fn new(n: usize) -> Self {
-        let place = |i: isize| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-        let split = |i: usize| (i / (n * n), i / n % n, i % n);
-        let count = 6 * n * n;
-        let out: Vec<Vec3> = (0..count)
-            .map(|i| {
-                let (face, y, x) = split(i);
-                cube::direction(face, DVec2::new(place(x as isize), place(y as isize))).as_vec3()
-            })
-            .collect();
+        let cells = Cells(n);
+        let count = cells.count();
+        let out: Vec<Vec3> = (0..count).map(|i| cells.direction(i).as_vec3()).collect();
         let mut grid = Self {
             n,
             out,
@@ -75,23 +58,22 @@ impl Grid {
         grid.next = (0..count)
             .into_par_iter()
             .map(|i| {
-                let (face, y, x) = split(i);
+                let (face, x, y) = cells.split(i);
                 STEPS.map(|(dx, dy)| {
                     let (x, y) = (x as isize + dx, y as isize + dy);
                     let inside = |v: isize| v >= 0 && v < n as isize;
                     if inside(x) && inside(y) {
-                        ((face * n + y as usize) * n + x as usize) as u32
+                        cells.at(face, x as usize, y as usize) as u32
                     } else {
-                        let d = cube::direction(face, DVec2::new(place(x), place(y)));
-                        grid.index(d.as_vec3()) as u32
+                        grid.index(cells.direction_at(face, x, y).as_vec3()) as u32
                     }
                 })
             })
             .collect();
         grid.area = (0..count)
             .map(|i| {
-                let (_, y, x) = split(i);
-                let t = |v: usize| (place(v as isize) * std::f64::consts::FRAC_PI_4).tan();
+                let (_, x, y) = cells.split(i);
+                let t = |v: usize| (cells.coordinate(v as isize) * std::f64::consts::FRAC_PI_4).tan();
                 let (a, b) = (t(x), t(y));
                 let step = std::f64::consts::FRAC_PI_2 / n as f64;
                 ((1.0 + a * a) * (1.0 + b * b) / (1.0 + a * a + b * b).powf(1.5) * step * step)

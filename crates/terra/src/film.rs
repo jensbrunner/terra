@@ -4,15 +4,14 @@
 use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec2, DVec3, Quat, Vec3};
+use glam::{DVec3, Quat, Vec3};
 use terra_core::{
-    cube,
     record::{Cell, Moment, Shell},
+    sphere::{GUTTER, Padded},
 };
 use wgpu::*;
 
 use crate::{
-    bake::GUTTER,
     gpu::{Gpu, Slot},
     life::{EVERY, Life},
 };
@@ -245,9 +244,8 @@ impl Film {
 
     /// Put one moment's cells into its half of the buffer, with two rings from the next faces.
     fn load(&mut self, gpu: &Gpu, half: usize, moment: &Moment) {
-        let n = moment.n;
-        let stride = n + 2 * GUTTER;
-        let bytes = (6 * stride * stride * size_of::<Cell>()) as u64;
+        let padded = Padded(moment.n);
+        let bytes = (padded.count() * size_of::<Cell>()) as u64;
         let cells = self.cells.get_or_insert_with(|| {
             gpu.buffer(
                 "recorded cells",
@@ -255,27 +253,11 @@ impl Film {
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             )
         });
-        let at = |face: usize, x: usize, y: usize| {
-            let inside = |v: usize| (GUTTER..GUTTER + n).contains(&v);
-            if inside(x) && inside(y) {
-                return (face * n + y - GUTTER) * n + x - GUTTER;
-            }
-            let uv = |v: usize| (v as f64 - GUTTER as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-            let d = cube::direction(face, DVec2::new(uv(x), uv(y)));
-            let (face, uv) = cube::locate(d);
-            let cell = |v: f64| (((v * 0.5 + 0.5) * n as f64) as usize).min(n - 1);
-            (face * n + cell(uv.y)) * n + cell(uv.x)
-        };
-        let mut padded = Vec::with_capacity(6 * stride * stride);
-        for face in 0..6 {
-            for y in 0..stride {
-                for x in 0..stride {
-                    padded.push(moment.cells[at(face, x, y)]);
-                }
-            }
-        }
-        gpu.queue
-            .write_buffer(cells, half as u64 * bytes, bytemuck::cast_slice(&padded));
+        gpu.queue.write_buffer(
+            cells,
+            half as u64 * bytes,
+            bytemuck::cast_slice(&padded.gather(&moment.cells)),
+        );
         if self.group.is_none() {
             let view = BindingResource::TextureView;
             self.group = Some(gpu.bind(

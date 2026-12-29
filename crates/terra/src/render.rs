@@ -5,11 +5,11 @@ use std::sync::mpsc;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3};
 use half::f16;
-use terra_core::{PLANET_RADIUS_M, cube};
+use terra_core::{PLANET_RADIUS_M, cube, sphere::Padded};
 use wgpu::{util::DeviceExt, *};
 
 use crate::{
-    bake::{Bake, GUTTER},
+    bake::Bake,
     camera::Camera,
     clouds,
     ear::Sounding,
@@ -261,7 +261,7 @@ pub struct Stats {
 }
 
 fn upload_maps(gpu: &Gpu, bake: &Bake) -> [TextureView; 3] {
-    let stride = (bake.size + 2 * GUTTER) as u32;
+    let stride = Padded(bake.size).stride() as u32;
     let make = |label, format, bytes: &[u8]| {
         gpu.device
             .create_texture_with_data(

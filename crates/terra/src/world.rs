@@ -7,6 +7,8 @@ use std::{
     time::Instant,
 };
 
+use terra_core::sphere::{Cells, Padded};
+
 use crate::{
     bake::{self, Bake},
     film::Exposure,
@@ -108,7 +110,7 @@ fn write(path: &Path, bake: &Bake) -> io::Result<()> {
 
 fn read(path: &Path, size: usize) -> io::Result<Bake> {
     let mut file = fs::File::open(path)?;
-    let count = 6 * (size + 2 * bake::GUTTER).pow(2);
+    let count = Padded(size).count();
     let mut bake = Bake {
         size,
         height: vec![0.0; count],
@@ -129,7 +131,7 @@ fn read(path: &Path, size: usize) -> io::Result<Bake> {
     }
     let rivers = &mut bake.rivers;
     rivers.reaches = vec![Reach::default(); counts[0]];
-    rivers.bins = vec![0; 6 * size * size + 1];
+    rivers.bins = vec![0; Cells(size).count() + 1];
     rivers.lists = vec![0; counts[1]];
     file.read_exact(bytemuck::cast_slice_mut(&mut rivers.reaches))?;
     file.read_exact(bytemuck::cast_slice_mut(&mut rivers.bins))?;

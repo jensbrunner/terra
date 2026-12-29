@@ -5,7 +5,7 @@ use std::{fs, io, path::Path};
 use glam::{DVec2, DVec3};
 use terra_core::cube;
 
-use crate::bake::{Bake, GUTTER};
+use crate::bake::Bake;
 
 pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -27,10 +27,7 @@ pub fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> io::Result<()> {
 
 fn texel(bake: &Bake, d: DVec3) -> usize {
     let (face, uv) = cube::locate(d);
-    let stride = bake.size + 2 * GUTTER;
-    let p = (uv * 0.5 + 0.5) * bake.size as f64;
-    let at = |t: f64| (t as usize).min(bake.size - 1) + GUTTER;
-    (face * stride + at(p.y)) * stride + at(p.x)
+    bake.index(face, uv)
 }
 
 /// Hillshaded equirectangular map, or a window of it in degrees.

@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec4};
 use std::f64::consts::FRAC_PI_4;
-use terra_core::{PLANET_RADIUS_M, cube};
+use terra_core::{
+    PLANET_RADIUS_M, cube,
+    sphere::{GUTTER, Padded},
+};
 
 use crate::{
-    bake::{Bake, GUTTER},
+    bake::Bake,
     flora::LAYERS,
 };
 
@@ -389,7 +392,7 @@ impl Planet {
         } else {
             SPLIT * edge * 2.0
         };
-        let stride = (self.bake.size + 2 * GUTTER) as f64;
+        let stride = Padded(self.bake.size).stride() as f64;
         let texel = (uv * 0.5 + 0.5) * self.bake.size as f64 + GUTTER as f64;
         Tile {
             center: (point - camera).as_vec3().to_array(),
