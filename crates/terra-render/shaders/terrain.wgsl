@@ -267,9 +267,10 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
             r.water = level;
             r.width = width;
         }
-        // Valley walls keep to about thirty degrees.
+        // Valley walls keep to about thirty degrees. Where the land lies lower it rises to the river over
+        // a wide skirt. The width must not jump between the two, or a line shows where they meet.
         let gap = land - level;
-        let valley = clamp(select(gap * 2.1, 1e5, gap < 0.0), reach.valley * 0.22, reach.valley);
+        let valley = clamp(select(gap * 2.1, -gap * 60.0 + 1e5 * (1.0 - smoothstep(5.0, 40.0, level)), gap < 0.0), reach.valley * 0.22, reach.valley);
         let x = max(bank, 0.0) / valley;
         if (x < 1.0) {
             // Ice leaves a broad floor between walls that steepen all the way up.
@@ -360,6 +361,30 @@ fn surface(index: u32, d: vec2f) -> Surface {
         coarse -= n.x * a * (1.0 - smoothstep(3.0, 6.0, wave / (2.0 * spacing)));
     }
 
+    // Low country is not one thing: here it rolls, with rounded hills between narrow hollows, there
+    // it lies flat. The rivers then cut their valleys through whichever it is.
+    let low = (1.0 - rugged) * (1.0 - icy) * smoothstep(10.0, 120.0, base.x);
+    var hollow = 0.0;
+    if (low > 0.0) {
+        let rolling = low * mix(0.10, 1.0, smoothstep(-0.30, 0.30, octave(p, 0u, q, 1.0, 2203).x));
+        // Height of the hills of each size, 8 km to 1 km across.
+        var tall = array(480.0, 280.0, 170.0, 70.0);
+        for (var o = 1u; o < 5u; o++) {
+            let wave = COARSEST * exp2(-f32(o));
+            let n = octave(p, o, q, 1.0, 2207);
+            // Folded noise: round above, creased where it crosses zero, as running water leaves land.
+            let soft = sqrt(n.x * n.x + 0.006);
+            let shape = soft - 0.22;
+            // Hollows dig shallower near the sea, or they would drown the coastal land.
+            let a = rolling * tall[o - 1u] * select(1.0, smoothstep(60.0, 350.0, base.x), shape < 0.0);
+            h += shape * a;
+            slope += (n.yzw - up * dot(n.yzw, up)) * (n.x / soft) * a;
+            fine -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / spacing));
+            coarse -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / (2.0 * spacing)));
+            if (o == 2u || o == 3u) { hollow = max(hollow, (1.0 - smoothstep(0.08, 0.22, soft)) * rolling); }
+        }
+    }
+
     var river = River(h, 1.0, vec3f(0.0), 1.0, 1e9, 0.0, 0.0);
     if (base.x > -40.0) {
         river = river_at(p, q, up, l, h, rugged, shaped);
@@ -398,6 +423,8 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Erosion: each octave cuts gullies down the slope left by the previous ones.
     var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
+    // Draws between low hills hold water a little longer, and trees find it.
+    crease -= 0.7 * hollow * calm;
     var strength = 0.11 * mix(0.6, 1.0, soil.hardness) * mix(0.1, 1.0, dry) * calm * (1.0 - iced);
     for (var o = 6u; o < 11u; o++) {
         let wave = COARSEST * exp2(-f32(o));
