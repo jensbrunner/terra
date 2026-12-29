@@ -90,11 +90,17 @@ timeline to anywhere. Continents slide with their mountains and bays instead of 
 Stopping carves rivers in about 4 seconds, then you can land. The planet is drawn in about
 1.6 ms of GPU time while time moves (900 lines). Lava, steam, iron-green sea, orange haze, red
 land and forests follow the age. Plates, edges and speeds can be laid over the globe.
+Moving from one recorded moment to the next changes the picture no more than any other step.
+4K flight on planet 7: median 7.05 ms · p95 8.16 · p99 9.07 · worst 10.49, inside the budget; it is
+another landscape than before, so not a like for like comparison.
 
-Still weak in moving time: continents are plain and rather round, with too much desert and high
+Next: rivers that wander on plains, continents with more variety, trees one cannot walk through,
+sound, lakes.
+
+Still weak in moving time: a film takes some 300 MB on disk, four are kept; continents are plain and rather round, with too much desert and high
 ground; snow and dry land are speckled; where plates collide, terrain changes by fading.
 
-Still weak on the ground: low over the coast is the most expensive place and has little time to spare; dry
+Still weak on the ground: rivers across the flat land of the new planets run ruler-straight; low over the coast is the most expensive place and has little time to spare; dry
 sand is plain at eye height and has no shells, weed or rocks in the surf; breakers are a height
 field, so they cannot curl over; you can walk through trees; tree shapes repeat, only four; no
 ferns, flowers or fallen wood; no lakes yet; weather does not develop; plains covered in one

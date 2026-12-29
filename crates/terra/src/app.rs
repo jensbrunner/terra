@@ -148,7 +148,7 @@ pub fn run(options: Options) {
     let hours = 12.0 - site.y.atan2(site.x) / std::f64::consts::TAU * 24.0 - 3.0;
     let now = Instant::now();
     let world = options.world;
-    let chronicle = Chronicle::open(world.seed);
+    let chronicle = Chronicle::open(world.seed, END);
     // A planet met for the first time is watched from its birth.
     let old = options.aged || chronicle.has(world.age_myr as f32);
     let mut state = State::new(world.seed);
@@ -266,7 +266,7 @@ impl App {
 
     /// Follow another planet from its beginning.
     fn change_planet(&mut self, seed: i32) {
-        self.chronicle = Chronicle::open(seed);
+        self.chronicle = Chronicle::open(seed, END);
         self.now = 0.0;
         self.stage = Stage::Film;
         self.builder = None;

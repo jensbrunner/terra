@@ -360,7 +360,7 @@ pub fn film(
         studio.save(
             gpu,
             &out.join(format!(
-                "{now:04.0}{}.png",
+                "{now:06.1}{}.png",
                 if reel.plates { "p" } else { "" }
             )),
         );

@@ -58,9 +58,10 @@ A step is a million years, so there is no weather, only what the planet settles 
 
 ## The film (`record.rs`)
 
-A moment is 12 bytes a cell plus the turn and name of each terrane. Packed it takes some 200 KB.
+A moment is 12 bytes a cell plus the turn and name of each terrane. Packed it takes some 280 KB.
 The simulation cannot run backwards, so `chronicle.rs` in the program records one every four
-million years, plays from the record, and saves it as `build/worlds/<planet>.v<n>.life`.
+million years, plays from the record, and appends it to `build/worlds/<planet>.v<n>.life`. A film cut short is
+continued by living the same life again up to where it broke off.
 
 ## Judging it
 

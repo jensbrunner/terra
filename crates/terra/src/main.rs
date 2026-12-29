@@ -110,7 +110,6 @@ fn main() {
     let gpu = gpu::Gpu::new(&gpu::instance(), None);
     println!("{}", gpu.adapter.get_info().name);
     let mut renderer = render::Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
-    let chronicle = chronicle::Chronicle::open(id.seed);
     if command == "film" {
         let ages: Vec<f32> = value("--ages")
             .map_or(
@@ -120,6 +119,8 @@ fn main() {
             .split(',')
             .map(|n| n.parse().expect("--ages expects millions of years"))
             .collect();
+        let last = ages.iter().copied().fold(0.0, f32::max);
+        let chronicle = chronicle::Chronicle::open(id.seed, last + 4.0);
         let plates = args.iter().any(|a| a == "--plates");
         let out = PathBuf::from(value("--out").map_or("build/look/film", String::as_str));
         let from: Vec<f64> = value("--from")
@@ -135,6 +136,7 @@ fn main() {
         shots::film(&gpu, &mut renderer, &chronicle, &out, size, &reel);
         return;
     }
+    let chronicle = chronicle::Chronicle::open(id.seed, id.age_myr as f32 + 4.0);
     shots::land(
         &gpu,
         &mut renderer,

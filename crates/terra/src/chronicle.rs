@@ -4,7 +4,8 @@
 //! years. Everything on screen is made from two neighbouring moments, in either direction.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
@@ -24,7 +25,7 @@ pub const EVERY: f32 = 4.0;
 /// Simulated cells along a cube face edge: about 90 km each.
 const GRID: usize = 112;
 /// Bump whenever the simulation or the record changes.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Films kept on disk.
 const KEPT: usize = 4;
 
@@ -39,6 +40,7 @@ struct Shared {
 pub struct Chronicle {
     pub seed: i32,
     shared: Arc<Shared>,
+    maker: Option<std::thread::JoinHandle<()>>,
 }
 
 /// One point of the timeline's curves.
@@ -55,16 +57,20 @@ fn film(seed: i32) -> PathBuf {
 }
 
 impl Chronicle {
-    /// Open the film of a planet, or start making it on a thread of its own.
-    pub fn open(seed: i32) -> Self {
+    /// Open the film of a planet, and make what is missing up to `until` on a thread of its own.
+    pub fn open(seed: i32, until: f32) -> Self {
         let shared = Arc::new(Shared::default());
         let work = Arc::clone(&shared);
-        std::thread::spawn(move || {
-            if let Err(error) = record(seed, &work) {
+        let maker = std::thread::spawn(move || {
+            if let Err(error) = record(seed, until, &work) {
                 eprintln!("the film of planet {seed} was not saved: {error}");
             }
         });
-        Self { seed, shared }
+        Self {
+            seed,
+            shared,
+            maker: Some(maker),
+        }
     }
 
     /// Whether a film on disk already reaches `age`. Waits for a film to be read, not to be made.
@@ -121,74 +127,86 @@ impl Chronicle {
 impl Drop for Chronicle {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // A step takes some 20 ms.
+        if let Some(maker) = self.maker.take() {
+            let _ = maker.join();
+        }
     }
 }
 
-fn read(path: &Path, shared: &Shared) -> io::Result<()> {
+/// Show every whole moment of a film on disk. Returns how many bytes they take.
+fn read(path: &Path, shared: &Shared) -> io::Result<u64> {
     let mut file = io::BufReader::new(fs::File::open(path)?);
-    while let Some(moment) = Packed::read(&mut file)? {
+    let mut whole = 0;
+    // A film that was cut short may break off inside a moment.
+    while let Ok(Some(moment)) = Packed::read(&mut file) {
+        whole = file.stream_position()?;
         if let Ok(mut moments) = shared.moments.write() {
             moments.push(moment);
         }
     }
-    Ok(())
+    Ok(whole)
 }
 
-fn record(seed: i32, shared: &Shared) -> io::Result<()> {
+fn record(seed: i32, until: f32, shared: &Shared) -> io::Result<()> {
     let path = film(seed);
     fs::create_dir_all("build/worlds")?;
-    // A film that was cut short breaks off somewhere, perhaps inside a moment. What is whole is
-    // shown at once, and the simulation, which always lives the same life, catches up behind it.
-    let _ = read(&path, shared);
+    let whole = read(&path, shared).unwrap_or(0);
     shared.read.store(true, Ordering::Release);
     let known = shared.moments.read().map_or(0, |m| m.len());
-    let count = (END / EVERY) as usize + 1;
+    let count = (until.min(END) / EVERY).ceil() as usize + 1;
     if known >= count {
         return Ok(());
     }
+    // Only one program at a time may lengthen a film; another keeps what it makes to itself.
+    let guard = fs::File::create(path.with_extension("lock"))?;
+    let mut file = if guard.try_lock().is_ok() {
+        prune()?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.set_len(whole)?;
+        file.seek(io::SeekFrom::End(0))?;
+        Some(file)
+    } else {
+        None
+    };
     // Half the processor, so the picture stays smooth.
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads((cores / 2).max(1))
         .build()
         .map_err(io::Error::other)?;
-    let partial = path.with_extension(format!("{}.partial", std::process::id()));
-    let mut file = io::BufWriter::new(fs::File::create(&partial)?);
-    pool.install(|| -> io::Result<()> {
+    pool.install(|| {
+        // The same planet always lives the same life, so a film cut short is continued by living
+        // it again up to there.
         let mut planet = Planet::new(seed, GRID);
         for index in 0..count {
             if index > 0 {
                 for _ in 0..(EVERY / STEP) as usize {
+                    if shared.stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     planet.step();
                 }
             }
-            if shared.stop.load(Ordering::Relaxed) {
-                break;
+            if index < known {
+                continue;
             }
-            let packed = if index < known {
-                shared.moments.read().ok().map(|m| m[index].clone())
-            } else {
-                None
-            };
-            let packed = packed.unwrap_or_else(|| Packed::new(&planet.moment()));
-            packed.write(&mut file)?;
-            if index >= known
-                && let Ok(mut moments) = shared.moments.write()
-            {
+            let packed = Packed::new(&planet.moment());
+            if let Some(file) = &mut file {
+                let mut bytes = Vec::with_capacity(packed.len() + 32);
+                packed.write(&mut bytes)?;
+                file.write_all(&bytes)?;
+            }
+            if let Ok(mut moments) = shared.moments.write() {
                 moments.push(packed);
             }
         }
         Ok(())
-    })?;
-    file.into_inner()?.sync_all()?;
-    // Never replace a longer film by a shorter one.
-    let longer = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
-    if longer(&partial) > longer(&path) {
-        fs::rename(&partial, &path)?;
-    } else {
-        fs::remove_file(&partial)?;
-    }
-    prune()
+    })
 }
 
 fn prune() -> io::Result<()> {

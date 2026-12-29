@@ -53,7 +53,9 @@ fn cover_at(s: Place) -> Cover {
     c.dry = 1.0 - smoothstep(0.25, 1.1, wet + s.patches * 0.4);
     c.earth = mix(vec3f(0.115, 0.080, 0.050), mix(vec3f(0.33, 0.215, 0.125), vec3f(0.42, 0.335, 0.215), warm), c.dry);
     let lush = mix(vec3f(0.062, 0.078, 0.028), vec3f(0.100, 0.092, 0.046), smoothstep(9.0, 1.0, c.temperature));
-    c.turf = mix(lush, vec3f(0.235, 0.185, 0.085), clamp(c.dry + s.patches * 0.5, 0.0, 1.0));
+    // Green, then olive, then straw as it gets drier.
+    let straw = clamp(c.dry + s.patches * 0.5, 0.0, 1.0);
+    c.turf = mix(mix(lush, vec3f(0.128, 0.122, 0.046), min(straw * 2.0, 1.0)), vec3f(0.235, 0.185, 0.085), max(straw * 2.0 - 1.0, 0.0));
     c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));
     return c;
 }

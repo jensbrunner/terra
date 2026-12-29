@@ -95,7 +95,7 @@ impl Climate {
                     * ((self.warmth[i] - 14.0) / 16.0).exp().min(6.0);
             }
         }
-        let balance = (fire * 0.44 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
+        let balance = (fire * 0.50 / taken.max(1e-3)).ln().clamp(-1.0, 1.0);
         self.carbon_ppm =
             (self.carbon_ppm * (balance * 0.10 * dt.min(4.0)).exp()).clamp(120.0, 300_000.0);
 
@@ -179,7 +179,7 @@ impl Climate {
                     air *= (1.0 - km / reach) * (1.0 - 0.16 * climb.max(0.0));
                 }
                 let warm = ((warmth[i] - 15.0) * 0.035).exp().clamp(0.25, 1.9);
-                let belt = 0.30 + 2.3 * tropic + 1.45 * middle;
+                let belt = 0.52 + 2.1 * tropic + 1.35 * middle;
                 let fall = belt * warm * air.max(0.0).powf(1.4) * (1.0 + 1.1 * climb);
                 (air, fall)
             })
@@ -206,8 +206,8 @@ impl Climate {
             // Heat dries the ground.
             let thirst = r / (0.35 + 0.032 * t.max(0.0));
             let mild = smoothstep(-6.0, 5.0, t) * (1.0 - smoothstep(38.0, 48.0, t));
-            let wood = smoothstep(0.45, 1.05, thirst) * mild * forest;
-            let herb = smoothstep(0.12, 0.55, thirst) * smoothstep(-14.0, 0.0, t) * moss;
+            let wood = smoothstep(0.42, 1.20, thirst) * mild * forest;
+            let herb = smoothstep(0.08, 0.60, thirst) * smoothstep(-14.0, 0.0, t) * moss;
             self.trees[i] += (wood - self.trees[i]) * 0.5;
             self.grass[i] += (herb * (1.0 - 0.6 * wood) - self.grass[i]) * 0.5;
         }

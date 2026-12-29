@@ -23,6 +23,7 @@ fn agx(c: vec3f) -> vec3f {
 @fragment
 fn fragment(in: Screen) -> @location(0) vec4f {
     let c = textureLoad(hdr, vec2<i32>(in.position.xy), 0).rgb * exposure[0];
-    let grain = (interleaved(in.position.xy, frame.frame) - 0.5) / 255.0;
-    return vec4f(agx(c) + grain, 1.0);
+    // Even in the steps of the 8-bit picture, or smooth glows break into rings.
+    let grain = (interleaved(in.position.xy, frame.frame) - 0.5) * 1.4 / 255.0;
+    return vec4f(pow(max(pow(agx(c), vec3f(1.0 / 2.2)) + grain, vec3f(0.0)), vec3f(2.2)), 1.0);
 }

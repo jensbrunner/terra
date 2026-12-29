@@ -201,9 +201,9 @@ fn paint(@builtin(global_invocation_id) id: vec3<u32>) {
     let pull = edge.xyz * edge.xyz + 1e-5;
     let kind = (vec3f(1.0, 0.72, 0.12) * pull.x + vec3f(0.10, 0.45, 1.0) * pull.y + vec3f(1.0, 0.10, 0.05) * pull.z
         + vec3f(0.8) * 2e-4) / (pull.x + pull.y + pull.z + 2e-4);
-    let ink = mix(0.20, 0.92, line);
+    let ink = mix(0.17, 0.92, line);
     textureStore(height_out, at, id.z, vec4f(h, 0.0, 0.0, 0.0));
     textureStore(climate_out, at, id.z, climate);
     textureStore(ground_out, at, id.z, ground);
-    textureStore(strata_out, at, id.z, vec4f(mix(first.xyz * first.xyz, kind, line) * ink, ink));
+    textureStore(strata_out, at, id.z, vec4f(mix(first.xyz * first.xyz * 0.45, kind, line) * ink, ink));
 }
