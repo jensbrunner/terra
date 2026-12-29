@@ -113,6 +113,8 @@ pipelines, images and drawing.
   min and max so they are continuous; picking "the nearest river" once made cliffs.
   `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
   the distance to the bent line again; without that second step rivers break into pools.
+- **Lowlands.** Where the land is neither mountain nor ice, folded noise from 8 km to 1 km makes
+  rounded hills between narrow hollows, in patches. Hollows stay shallow near the sea.
 - **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
   before, and bare rock gets ledges.
 - **Materials.** `materials.wgsl` paints seven tileable textures at startup. The ground
