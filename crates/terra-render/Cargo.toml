@@ -1,0 +1,18 @@
+[package]
+name = "terra-render"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+terra-world.workspace = true
+glam = { workspace = true, features = ["bytemuck"] }
+bytemuck.workspace = true
+png.workspace = true
+rayon.workspace = true
+wgpu.workspace = true
+pollster = "0.4"
+half = { version = "2.7", features = ["bytemuck"] }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }

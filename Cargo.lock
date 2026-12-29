@@ -2166,23 +2166,36 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
- "flate2",
+ "glam",
+ "png",
+ "rayon",
+ "terra-render",
+ "terra-world",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "terra-render"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
  "glam",
  "half",
  "naga",
  "png",
  "pollster",
  "rayon",
- "terra-core",
+ "terra-world",
  "wgpu",
- "winit",
 ]
 
 [[package]]
-name = "terra-core"
+name = "terra-world"
 version = "0.2.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "glam",
  "png",
  "rayon",

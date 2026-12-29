@@ -498,6 +498,12 @@ impl Speaker {
     }
 }
 
+impl Default for Speaker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Places to listen to without the window.
 pub fn samples() -> Vec<(&'static str, Scene)> {
     let base = Scene {

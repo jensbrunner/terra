@@ -5,15 +5,12 @@ use egui::{
 };
 use egui_wgpu::{RendererOptions, ScreenDescriptor};
 use glam::DVec3;
-use terra_core::cube;
+use terra_world::cube;
 use wgpu::*;
 
-use crate::{
-    carve::{Climate, Maps, Soil},
-    gpu::Gpu,
-    pace,
-    painter::Facts,
-};
+use crate::pace;
+use terra_render::{gpu::Gpu, painter::Facts};
+use terra_world::carve::{Climate, Maps, Soil};
 
 /// The slider that sets how fast time runs.
 pub struct Pace {

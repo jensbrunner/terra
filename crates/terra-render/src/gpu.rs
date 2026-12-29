@@ -1,0 +1,492 @@
+//! Thin wgpu layer: device setup, shader includes, and bindings by the names the shaders give them.
+
+use std::{fs, path::PathBuf};
+
+use wgpu::{naga, *};
+
+use crate::constants;
+
+#[derive(Clone)]
+pub struct Gpu {
+    pub adapter: Adapter,
+    pub device: Device,
+    pub queue: Queue,
+    pub shaders: Shaders,
+}
+
+impl Gpu {
+    pub fn new(instance: &Instance, surface: Option<&Surface>) -> Self {
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .expect("no compatible GPU");
+        let limits = adapter.limits();
+        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("terra"),
+            required_features: Features::FLOAT32_FILTERABLE | Features::TIMESTAMP_QUERY,
+            required_limits: Limits {
+                max_texture_array_layers: limits.max_texture_array_layers.min(2048),
+                max_buffer_size: limits.max_buffer_size.min(2 << 30),
+                max_storage_buffer_binding_size:
+                    limits.max_storage_buffer_binding_size.min(1 << 30),
+                max_sampled_textures_per_shader_stage: 32,
+                ..Limits::default()
+            },
+            ..Default::default()
+        }))
+        .expect("create GPU device");
+        Self {
+            adapter,
+            device,
+            queue,
+            shaders: Shaders::default(),
+        }
+    }
+
+    pub fn module(&self, name: &str) -> Module {
+        let source = self.shaders.source(name);
+        // A shader that does not parse gets its message from the device, below.
+        let globals = naga::front::wgsl::parse_str(&source).map_or_else(
+            |_| Vec::new(),
+            |module| {
+                module
+                    .global_variables
+                    .iter()
+                    .filter_map(|(_, v)| {
+                        let at = v.binding?;
+                        Some((at.group, at.binding, v.name.clone()?))
+                    })
+                    .collect()
+            },
+        );
+        Module {
+            raw: self.device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(name),
+                source: ShaderSource::Wgsl(source.into()),
+            }),
+            name: name.to_owned(),
+            globals,
+        }
+    }
+
+    pub fn texture(
+        &self,
+        label: &str,
+        size: [u32; 3],
+        format: TextureFormat,
+        usage: TextureUsages,
+    ) -> Texture {
+        self.device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: size[2],
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    }
+
+    pub fn buffer(&self, label: &str, size: u64, usage: BufferUsages) -> Buffer {
+        self.device.create_buffer(&BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub fn layout(&self, slots: &[(&'static str, Slot)]) -> Layout {
+        let entries: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .map(|(i, (_, slot))| slot.entry(i as u32))
+            .collect();
+        Layout {
+            raw: self
+                .device
+                .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &entries,
+                }),
+            names: slots.iter().map(|s| s.0).collect(),
+        }
+    }
+
+    /// Bind each resource to the slot of its name, in whatever order they come.
+    pub fn bind(&self, layout: &Layout, resources: &[(&str, BindingResource)]) -> BindGroup {
+        assert_eq!(resources.len(), layout.names.len(), "{:?}", layout.names);
+        let entries: Vec<_> = layout
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| BindGroupEntry {
+                binding: i as u32,
+                resource: resources
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("nothing to bind to {name}"))
+                    .1
+                    .clone(),
+            })
+            .collect();
+        self.device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &layout.raw,
+            entries: &entries,
+        })
+    }
+
+    /// The layout of a pipeline, after making sure the shader means by each binding what the
+    /// layout calls it.
+    fn pipeline_layout(&self, module: &Module, groups: &[&Layout]) -> PipelineLayout {
+        for (group, binding, name) in &module.globals {
+            let there = groups
+                .get(*group as usize)
+                .and_then(|g| g.names.get(*binding as usize));
+            if let Some(there) = there {
+                assert_eq!(
+                    there, name,
+                    "{}.wgsl, group {group}, binding {binding}",
+                    module.name
+                );
+            }
+        }
+        let groups: Vec<_> = groups.iter().map(|g| Some(&g.raw)).collect();
+        self.device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            })
+    }
+
+    pub fn compute(&self, module: &Module, entry: &str, groups: &[&Layout]) -> ComputePipeline {
+        self.device
+            .create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&self.pipeline_layout(module, groups)),
+                module: &module.raw,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+    }
+
+    pub fn raster(&self, module: &Module, groups: &[&Layout], options: Raster) -> RenderPipeline {
+        let targets: Vec<_> = options
+            .targets
+            .iter()
+            .map(|format| {
+                Some(ColorTargetState {
+                    format: *format,
+                    blend: options.blend,
+                    write_mask: ColorWrites::ALL,
+                })
+            })
+            .collect();
+        self.device
+            .create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(options.vertex),
+                layout: Some(&self.pipeline_layout(module, groups)),
+                vertex: VertexState {
+                    module: &module.raw,
+                    entry_point: Some(options.vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    cull_mode: options.cull,
+                    unclipped_depth: false,
+                    ..Default::default()
+                },
+                depth_stencil: options.depth.map(|compare| DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: options.bias,
+                }),
+                multisample: Default::default(),
+                fragment: options.fragment.map(|entry| FragmentState {
+                    module: &module.raw,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+}
+
+pub struct Module {
+    raw: ShaderModule,
+    name: String,
+    /// Group, binding and name of everything it declares to be bound.
+    globals: Vec<(u32, u32, String)>,
+}
+
+/// A bind group layout that knows what each of its slots is called.
+pub struct Layout {
+    raw: BindGroupLayout,
+    names: Vec<&'static str>,
+}
+
+pub struct Raster<'a> {
+    pub vertex: &'a str,
+    pub fragment: Option<&'a str>,
+    pub targets: &'a [TextureFormat],
+    pub depth: Option<CompareFunction>,
+    pub cull: Option<Face>,
+    pub blend: Option<BlendState>,
+    pub bias: DepthBiasState,
+}
+
+impl Default for Raster<'_> {
+    fn default() -> Self {
+        Self {
+            vertex: "vertex",
+            fragment: Some("fragment"),
+            targets: &[],
+            depth: None,
+            cull: None,
+            blend: None,
+            bias: DepthBiasState::default(),
+        }
+    }
+}
+
+/// One binding of a layout; its index is its position in the list.
+#[derive(Clone, Copy)]
+pub enum Slot {
+    Uniform,
+    Read,
+    Write,
+    Float,
+    FloatArray,
+    DataArray,
+    Depth,
+    DepthArray,
+    Store(TextureFormat),
+    StoreArray(TextureFormat),
+    StoreVolume(TextureFormat),
+    Volume,
+    Sampler,
+    Compare,
+}
+
+impl Slot {
+    fn entry(self, binding: u32) -> BindGroupLayoutEntry {
+        let buffer = |ty| BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let texture = |sample_type, view_dimension| BindingType::Texture {
+            sample_type,
+            view_dimension,
+            multisampled: false,
+        };
+        let store = |format, view_dimension| BindingType::StorageTexture {
+            access: StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension,
+        };
+        let float = TextureSampleType::Float { filterable: true };
+        let data = TextureSampleType::Float { filterable: false };
+        let all = ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE;
+        let (visibility, ty) = match self {
+            Slot::Uniform => (all, buffer(BufferBindingType::Uniform)),
+            Slot::Read => (all, buffer(BufferBindingType::Storage { read_only: true })),
+            Slot::Write => (
+                ShaderStages::COMPUTE,
+                buffer(BufferBindingType::Storage { read_only: false }),
+            ),
+            Slot::Float => (all, texture(float, TextureViewDimension::D2)),
+            Slot::FloatArray => (all, texture(float, TextureViewDimension::D2Array)),
+            Slot::DataArray => (all, texture(data, TextureViewDimension::D2Array)),
+            Slot::Depth => (
+                all,
+                texture(TextureSampleType::Depth, TextureViewDimension::D2),
+            ),
+            Slot::DepthArray => (
+                all,
+                texture(TextureSampleType::Depth, TextureViewDimension::D2Array),
+            ),
+            Slot::Store(f) => (ShaderStages::COMPUTE, store(f, TextureViewDimension::D2)),
+            Slot::StoreArray(f) => (
+                ShaderStages::COMPUTE,
+                store(f, TextureViewDimension::D2Array),
+            ),
+            Slot::StoreVolume(f) => (ShaderStages::COMPUTE, store(f, TextureViewDimension::D3)),
+            Slot::Volume => (all, texture(float, TextureViewDimension::D3)),
+            Slot::Sampler => (all, BindingType::Sampler(SamplerBindingType::Filtering)),
+            Slot::Compare => (all, BindingType::Sampler(SamplerBindingType::Comparison)),
+        };
+        BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        }
+    }
+}
+
+macro_rules! embed {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../shaders/", $name, ".wgsl")))),*]
+    };
+}
+
+const EMBEDDED: &[(&str, &str)] = embed![
+    "atmosphere",
+    "capture",
+    "cards",
+    "cloud",
+    "clouds",
+    "cover",
+    "crowns",
+    "cull",
+    "dome",
+    "epoch",
+    "expose",
+    "flora",
+    "foliage",
+    "geometry",
+    "globe",
+    "ground",
+    "home",
+    "light",
+    "luts",
+    "maps",
+    "march",
+    "materials",
+    "mirror",
+    "near",
+    "noise",
+    "plant",
+    "plates",
+    "post",
+    "probe",
+    "scene",
+    "sea",
+    "season",
+    "shadow",
+    "shore",
+    "sphere",
+    "sunlight",
+    "taa",
+    "terrain",
+    "tile",
+    "waves",
+    "weather",
+];
+
+/// Shader sources, read from the working tree when it is there so edits need no rebuild.
+#[derive(Clone)]
+pub struct Shaders {
+    directory: Option<PathBuf>,
+}
+
+impl Default for Shaders {
+    fn default() -> Self {
+        let directory = PathBuf::from("crates/terra-render/shaders");
+        Self {
+            directory: directory.is_dir().then_some(directory),
+        }
+    }
+}
+
+impl Shaders {
+    /// `name` with every `//!include other` expanded once.
+    pub fn source(&self, name: &str) -> String {
+        let mut done = Vec::new();
+        let mut out = String::new();
+        self.expand(name, &mut done, &mut out);
+        out
+    }
+
+    fn expand(&self, name: &str, done: &mut Vec<String>, out: &mut String) {
+        if done.iter().any(|d| d == name) {
+            return;
+        }
+        done.push(name.to_owned());
+        // The one include that is not a file: the numbers Rust goes by as well.
+        if name == "constants" {
+            out.push_str(&constants::wgsl());
+            return;
+        }
+        let text = self
+            .directory
+            .as_ref()
+            .and_then(|d| fs::read_to_string(d.join(format!("{name}.wgsl"))).ok())
+            .or_else(|| {
+                EMBEDDED
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, text)| (*text).to_owned())
+            })
+            .unwrap_or_else(|| panic!("unknown shader {name}"));
+        for line in text.lines() {
+            match line.strip_prefix("//!include ") {
+                Some(other) => self.expand(other.trim(), done, out),
+                None => {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+}
+
+pub fn instance() -> Instance {
+    Instance::new(InstanceDescriptor {
+        backends: Backends::VULKAN | Backends::METAL | Backends::DX12,
+        ..InstanceDescriptor::new_without_display_handle()
+    })
+}
+
+/// Shaders that compile on their own; the rest are includes.
+#[cfg(test)]
+pub const MODULES: &[&str] = &[
+    "capture",
+    "cards",
+    "cull",
+    "foliage",
+    "plant",
+    "plates",
+    "clouds",
+    "epoch",
+    "expose",
+    "globe",
+    "ground",
+    "home",
+    "light",
+    "luts",
+    "materials",
+    "mirror",
+    "near",
+    "post",
+    "probe",
+    "shadow",
+    "shore",
+    "taa",
+    "tile",
+    "waves",
+    "weather",
+];
+
+#[cfg(test)]
+impl Shaders {
+    pub fn embedded() -> Self {
+        Self { directory: None }
+    }
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/terra-core", "crates/terra"]
+members = ["crates/terra-world", "crates/terra-render", "crates/terra"]
 default-members = ["crates/terra"]
 resolver = "3"
 
@@ -10,7 +10,12 @@ version = "0.2.0"
 
 [workspace.dependencies]
 glam = "=0.33.12"
-terra-core = { path = "crates/terra-core" }
+terra-world = { path = "crates/terra-world" }
+terra-render = { path = "crates/terra-render" }
+bytemuck = { version = "1.25", features = ["derive"] }
+png = "0.18"
+rayon = "1.10"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "dx12", "metal", "wgsl", "parking_lot"] }
 
 [profile.dev]
 opt-level = 2

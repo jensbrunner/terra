@@ -1,9 +1,12 @@
 //! One continuous flight model from orbit to walking. Pure: input in, camera out.
 
 use glam::{DQuat, DVec3};
-use terra_core::{PLANET_RADIUS_M, cube};
+use terra_world::{PLANET_RADIUS_M, cube};
 
-use crate::camera::Camera;
+use terra_render::{
+    camera::Camera,
+    probe::{Ground, Solid},
+};
 
 pub const EYE_M: f64 = 1.7;
 /// Highest distance from the ground, metres.
@@ -19,34 +22,6 @@ pub struct Input {
     pub slow: bool,
     /// Accumulated look, radians: right, up.
     pub look: [f64; 2],
-}
-
-/// Ground under the pilot, extrapolated from the last probe.
-#[derive(Clone, Copy, Debug)]
-pub struct Ground {
-    pub at: DVec3,
-    pub height: f64,
-    /// Metres of rise per metre along the surface.
-    pub slope: DVec3,
-}
-
-impl Ground {
-    pub fn below(&self, direction: DVec3) -> f64 {
-        let offset = (direction - self.at) * PLANET_RADIUS_M;
-        // Old probes far away say nothing about the slope here.
-        let trust = (1.0 - offset.length() / 400.0).max(0.0);
-        // The sea carries the pilot too.
-        (self.height + self.slope.dot(offset) * trust).max(0.0)
-    }
-}
-
-/// An upright trunk or boulder.
-#[derive(Clone, Copy, Debug)]
-pub struct Solid {
-    /// Where it leaves the ground, metres from the planet's centre.
-    pub foot: DVec3,
-    pub radius: f64,
-    pub height: f64,
 }
 
 /// Half the width of a walker, metres.

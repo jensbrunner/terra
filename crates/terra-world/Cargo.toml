@@ -1,0 +1,14 @@
+[package]
+name = "terra-world"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+glam = { workspace = true, features = ["bytemuck"] }
+bytemuck.workspace = true
+rayon.workspace = true
+flate2 = "1.1"
+
+[dev-dependencies]
+png.workspace = true

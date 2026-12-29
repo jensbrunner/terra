@@ -3,11 +3,10 @@
 
 use std::{sync::mpsc, thread::JoinHandle};
 
-use crate::{
-    gpu::Gpu,
+use terra_render::Uploaded;
+use terra_render::{gpu::Gpu, painter};
+use terra_world::{
     land::Land,
-    painter,
-    render::Uploaded,
     store::{self, LandId},
     worker::{Worker, cores},
 };
@@ -38,7 +37,7 @@ impl Carving {
             }
             let made = match store::known(id) {
                 Some(known) => Ok(known),
-                None => store::carve(&gpu, id, readback),
+                None => store::carve(id, &readback.read(&gpu)),
             };
             // Nobody listens once the window has closed.
             let _ = answer.send(made.map(|(land, maps)| (Uploaded::new(&gpu, maps), land)));

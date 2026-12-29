@@ -1,27 +1,19 @@
 //! What the listener stands among: turns the world around the camera into a `sound::Scene`.
 
 use glam::DVec3;
-use terra_core::PLANET_RADIUS_M;
+use terra_world::PLANET_RADIUS_M;
 
-use crate::{
-    camera::Camera,
-    carve::{Climate, Maps, Soil},
-    render::SPOTS,
-    sound::{Scene, Tread},
-};
+use terra_render::probe::Sounding;
+
+use crate::sound::{Scene, Tread};
+use terra_render::SPOTS;
+use terra_render::camera::Camera;
+use terra_world::carve::{Climate, Maps, Soil};
 
 /// How far away water is listened for, metres.
 const REACH_M: f64 = 600.0;
 /// Seconds a sounding is believed.
 const MEMORY: f64 = 3.0;
-
-/// Ground height and water depth found at a place near the camera.
-#[derive(Clone, Copy, Debug)]
-pub struct Sounding {
-    pub at: DVec3,
-    pub height: f64,
-    pub water: f64,
-}
 
 pub struct Around<'a> {
     pub camera: &'a Camera,
@@ -48,7 +40,7 @@ impl Ear {
     /// Places to sound next, spread evenly over time and denser close by.
     pub fn spots(&mut self, camera: DVec3) -> [DVec3; SPOTS] {
         let up = camera.normalize();
-        let (east, north) = terra_core::cube::tangent(up);
+        let (east, north) = terra_world::cube::tangent(up);
         std::array::from_fn(|_| {
             self.asked = (self.asked + 1) % 100_000;
             let i = f64::from(self.asked);
@@ -90,7 +82,7 @@ impl Ear {
         let Some(maps) = a.land else {
             return scene;
         };
-        let (face, uv) = terra_core::cube::locate(up);
+        let (face, uv) = terra_world::cube::locate(up);
         let i = maps.index(face, uv);
         let Climate {
             warmth: temperature,

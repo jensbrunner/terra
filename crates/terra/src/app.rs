@@ -16,16 +16,21 @@ use winit::{
 use crate::{
     clock::Clock,
     ear::{Around, Ear},
-    gpu::Gpu,
     journey::{Journey, Travel},
-    life::{self, Life},
-    pace, painter,
-    pilot::{Ground, Input, Pilot, Solid},
-    render::{Renderer, Show, View},
-    shots,
+    pace,
+    pilot::{Input, Pilot},
     sound::Speaker,
-    store::LandId,
     ui::{self, Overlay, State},
+};
+use terra_render::{
+    Renderer, Show, View,
+    gpu::Gpu,
+    painter, photo,
+    probe::{Ground, Solid},
+};
+use terra_world::{
+    life::{self, Life},
+    store::LandId,
 };
 
 pub struct Options {
@@ -339,7 +344,7 @@ impl App {
                 .elapsed()
                 .map_or(0, |t| t.as_secs());
             let path = format!("build/photos/{seconds}.png");
-            shots::photograph(
+            photo::photograph(
                 &session.gpu,
                 &mut session.renderer,
                 size,
@@ -544,14 +549,14 @@ fn arrows(view: &View, facts: &painter::Facts, size: [f32; 2]) -> Vec<ui::Arrow>
     let clip = view.camera.clip_from_view(size[0] / size[1]);
     let eye = view.camera.position;
     let up = eye.normalize();
-    let edge = terra_core::PLANET_RADIUS_M / eye.length();
+    let edge = terra_world::PLANET_RADIUS_M / eye.length();
     let place = |d: glam::Vec3| {
         let d = d.as_dvec3();
         if d.dot(up) < edge + 0.06 {
             return None;
         }
         let p = clip
-            * (d * terra_core::PLANET_RADIUS_M - eye)
+            * (d * terra_world::PLANET_RADIUS_M - eye)
                 .as_vec3()
                 .extend(1.0);
         (p.w > 0.0).then(|| {
@@ -587,7 +592,7 @@ impl ApplicationHandler for App {
             .with_inner_size(LogicalSize::new(1600.0, 900.0))
             .with_maximized(self.options.frames.is_none());
         let window = Arc::new(events.create_window(attributes).expect("create window"));
-        let instance = crate::gpu::instance();
+        let instance = terra_render::gpu::instance();
         let surface = instance
             .create_surface(Arc::clone(&window))
             .expect("create surface");
