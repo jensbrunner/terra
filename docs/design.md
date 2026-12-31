@@ -198,7 +198,9 @@ pipelines, images and drawing.
   whose opacity equals the cover, so orbit and ground agree. `cloud_shadow` shades the land there.
   Puffs of three sizes bite into the outline, the first steps toward the sun see them too, and bases
   and folds get less sky, which is what makes heaps look solid. Two thin sheets lie above: dappled
-  rolls at 5 km and combed ice at 9 km.
+  rolls at 5 km and combed ice at 9 km. The rolls are drawn from any height below orbit and gather where the weather is moist;
+  when only those within 260 km of the eye were drawn, clouds appeared out of nothing on the way down.
+  Every size at which cloud noise is tiled must divide `CLOUD_PERIOD`, where the drift starts over, or all clouds change at once.
   Noise is sampled along turned axes (`askew`): on its own grid it looked woven from orbit.
   The noise repeats every 9 and 37 km; a slow shift of each copy keeps that from showing as a
   weave. The shift must be slow, or it smears clouds into curls, and computed, or it

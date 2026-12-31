@@ -29,7 +29,7 @@ look sound           what the planet sounds like in seven places, to build/look/
 look panel           the interface, to build/look/panel.png
 look film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat|peak] [--height m] [--pitch down] [--plates] [--still]
 look land            the living land over time: cost, health and steadiness, to build/look/land   [--until myr] [--every moments]
-look map | massif    debug pictures                  [--window lon,lat,span]
+look map | massif | meander   debug pictures             [--window lon,lat,span]
 look sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
 --seed N  --age MYR   which planet, and how long after it was first seen --size WxH  --scale S   picture size and shading scale
@@ -77,6 +77,7 @@ fn main() {
     }
     match command {
         "sheet" => return sheet(&args),
+        "meander" => return image::meander("build/look/meander.png".as_ref()),
         "massif" => return massif::pictures("build/look".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
         "shots" | "weather" | "hours" | "clouds" | "walls" | "check" | "ages" | "flight"

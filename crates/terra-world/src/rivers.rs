@@ -20,13 +20,13 @@ const STREAMS: usize = 1_100_000;
 const PIECES: usize = 6;
 /// Rain-weighted km² from which a stream starts to live as in `meander.rs`, and does so in full.
 /// Below, the shader's small loops do; there are too many streams to give each a fine course.
-const GROWN: [f32; 2] = [2400.0, 4200.0];
+const GROWN: [f32; 2] = [900.0, 1900.0];
 /// Wavelengths of the bends a river takes across a plain, metres. Shorter ones are the shader's.
 const BENDS_M: [f64; 3] = [19e3, 8.3e3, 4.1e3];
 /// How far the shader's meander warp can shift a lookup, metres.
 const MEANDER_M: f64 = 900.0;
 /// Width of the river in `meander.rs`, metres, when laid along narrow and along wide ones.
-const LOOP_M: [f64; 2] = [240.0, 600.0];
+const LOOP_M: [f64; 2] = [150.0, 600.0];
 /// Most cells of the maps a living stretch runs through; its ends lie still.
 const STRETCH: usize = 30;
 
@@ -508,17 +508,25 @@ pub(crate) fn trace(
             let left = river
                 .lakes
                 .iter()
-                .filter(|lake| {
+                .filter(|(_, lake)| {
                     lake.iter()
                         .all(|p| (begin + 15.0..end - 15.0).contains(&p.x))
                 })
-                .map(|lake| {
+                .map(|(full, lake)| {
                     let mut points: Vec<Knot> = lake
                         .iter()
                         .map(|p| knot(&guide.lay(DVec2::new(p.x - begin, p.y))))
                         .collect();
                     let level = points.iter().map(|p| p.level).fold(f32::MAX, f32::min);
-                    points.iter_mut().for_each(|p| p.level = level);
+                    // It silts up from its ends, and narrows as it ages.
+                    let last = (points.len() - 1) as f64;
+                    for (k, p) in points.iter_mut().enumerate() {
+                        let in_ = (k as f64 / last * (1.0 - k as f64 / last) * 4.0).sqrt();
+                        let share = (0.15 + 0.75 * full) * in_.max(0.05);
+                        p.level = level;
+                        p.lake = (f64::from(width_m(p.flow)) * share) as f32;
+                        p.flow = 0.0;
+                    }
                     points
                 })
                 .collect();

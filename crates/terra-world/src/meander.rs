@@ -18,8 +18,10 @@ const FELT: f64 = 3.5;
 const SPACING: f64 = 1.0;
 /// Share of a width a bank gives way in one step, for a bend as sharp as its river is wide.
 const BITE: f64 = 0.35;
-/// How far to each side its valley lets it.
-const ROOM: f64 = 14.0;
+/// How far to each side its valley lets it, where it is narrow and where it is wide.
+const ROOM: [f64; 2] = [3.0, 17.0];
+/// How near two bends come before the water breaks through between them.
+const NECK: f64 = 2.0;
 /// Steps before its first picture, between two, and how many pictures there are.
 const YOUTH: usize = 1500;
 const STRIDE: usize = 5;
@@ -27,12 +29,18 @@ const PICTURES: usize = 60;
 /// Years between two pictures. After the last a river goes on from the first.
 const YEARS: f64 = 2000.0;
 /// Steps for which a loop that was cut off stays a lake.
-const LAKE_STEPS: usize = 600;
+const LAKE_STEPS: usize = 260;
 
 #[derive(Default)]
 pub struct Picture {
     pub course: Vec<DVec2>,
-    pub lakes: Vec<Vec<DVec2>>,
+    /// Each with how full it still is, 1 when it was just cut off.
+    pub lakes: Vec<(f64, Vec<DVec2>)>,
+}
+
+/// All of them, for judging.
+pub fn pictures() -> &'static [Picture] {
+    &LIFE
 }
 
 static LIFE: LazyLock<Vec<Picture>> = LazyLock::new(live);
@@ -70,7 +78,13 @@ fn live() -> Vec<Picture> {
             lakes.retain(|(cut, _)| step - cut < LAKE_STEPS);
             pictures.push(Picture {
                 course: line.clone(),
-                lakes: lakes.iter().flat_map(|(_, l)| dry(l, &line)).collect(),
+                lakes: lakes
+                    .iter()
+                    .flat_map(|(cut, lake)| {
+                        let full = 1.0 - (step - cut) as f64 / LAKE_STEPS as f64;
+                        dry(lake, &line).into_iter().map(move |part| (full, part))
+                    })
+                    .collect(),
             });
         }
         erode(&mut line, step);
@@ -85,17 +99,26 @@ fn live() -> Vec<Picture> {
 }
 
 /// What is left of a lake where the river has not come back to it since.
-fn dry(lake: &[DVec2], line: &[DVec2]) -> Vec<Vec<DVec2>> {
+fn dry(lake: &[DVec2], line: &[DVec2]) -> Option<Vec<DVec2>> {
     let middle = lake[lake.len() / 2];
     let near: Vec<DVec2> = line
         .iter()
         .copied()
         .filter(|p| p.distance(middle) < 40.0)
         .collect();
-    lake.split(|b| near.iter().any(|p| p.distance(*b) < 1.9))
-        .filter(|part| part.len() > 6)
+    lake.split(|b| near.iter().any(|p| p.distance(*b) < 2.4))
+        .max_by_key(|part| part.len())
+        .filter(|part| part.len() > 8 && part.len() * 2 > lake.len())
         .map(<[DVec2]>::to_vec)
-        .collect()
+}
+
+/// Valleys widen and narrow, so that no two stretches are alike.
+fn room(x: f64) -> f64 {
+    let t = 0.5
+        + 0.28 * (x * 0.041).sin()
+        + 0.24 * (x * 0.0173 + 1.0).sin()
+        + 0.16 * (x * 0.093 + 2.0).sin();
+    ROOM[0] + (ROOM[1] - ROOM[0]) * t.clamp(0.0, 1.0)
 }
 
 fn erode(line: &mut [DVec2], step: usize) {
@@ -121,10 +144,11 @@ fn erode(line: &mut [DVec2], step: usize) {
         let ends = (i.min(n - 1 - i) as f64 / 25.0).min(1.0);
         let mut go =
             -(a + b).normalize().perp() * ((2.5 * push - bite) * BITE * bank + nudge) * ends;
-        if go.y * at.y > 0.0 {
-            go.y *= (1.0 - (at.y / ROOM).powi(2)).max(0.0);
-        }
-        line[i] += go;
+        // The sides of the valley lean on it, softly, or bends would come out square.
+        go.y -= at.y.signum() * 0.10 * (at.y.abs() / room(at.x)).powi(5).min(1.5) * ends;
+        // The sharpest corners round off by themselves.
+        let blunt = 0.05 + 0.35 * ((curve.abs() - 0.25) / 0.35).clamp(0.0, 1.0);
+        line[i] += go + ((at - a + line[i + 1]) * 0.5 - at) * blunt * ends;
     }
 }
 
@@ -135,13 +159,13 @@ fn cut(line: &mut Vec<DVec2>, mut left: impl FnMut(&[DVec2])) {
         let mut j = i + 5;
         while j < line.len() && j < i + 250 {
             let gap = line[i].distance(line[j]);
-            if gap < 1.3 {
+            if gap < NECK {
                 left(&line[i + 2..j - 1]);
                 line.drain(i + 1..j);
                 j = i + 5;
             } else {
                 // It takes this many points at least to come back.
-                j += (((gap - 1.3) / (1.3 * SPACING)) as usize).max(1);
+                j += (((gap - NECK) / (1.3 * SPACING)) as usize).max(1);
             }
         }
         i += 1;
@@ -185,8 +209,9 @@ mod tests {
                 "{} times as long as straight",
                 long / LONG
             );
-            assert!(course.iter().all(|p| p.y.abs() < ROOM + 3.0));
-            assert!(picture.lakes.len() > 8, "{} lakes", picture.lakes.len());
+            assert!(course.iter().all(|p| p.y.abs() < ROOM[1] + 3.0));
+            // They silt up, so only a few are left at any time.
+            assert!(picture.lakes.len() > 2, "{} lakes", picture.lakes.len());
         }
     }
 }

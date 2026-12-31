@@ -31,7 +31,8 @@ The plan of 31 December 2026: the land is never made, it is always there and alw
 - **5 is done.** Four kinds of mountains, views 05 and 31 to 34. Relief stands in for age, which the maps do not hold.
 - **6 is kept.** Simulated bends look far better than the sine waves they replace, which left stubs, corners and pools. To
   simulate every river took minutes, so one river lives once, in widths of itself, with sixty pictures over 120,000 years (`meander.rs`), and pieces of it
-  are laid along every large river on level ground (`rivers.rs`). They move with the years, are cut off, and leave lakes. A piece
+  are laid along every large river on level ground (`rivers.rs`). They move with the years, are cut off, and leave lakes
+  that silt up from their ends. Its valley widens and narrows, or every bend would look like the last (`look meander` draws it). A piece
   starts over after 120,000 years, which shows as a sudden change of course. Landing takes some 2 s longer for it.
 - **Matter is not strictly conserved yet:** filling a hollow raises land that no river has paid for.
 

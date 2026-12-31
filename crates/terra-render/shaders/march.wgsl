@@ -155,13 +155,19 @@ fn above(ray: vec3f, scene: f32, blur_of: f32, dither: f32, low: Haul) -> Sheet 
     // Dappled cloud halfway up: a sheet of small rolls, each with a bright and a dark side.
     let middle = hit_level(altitude, mu, 5.2);
     let deck = select(middle.y, middle.x, middle.x > 0.0);
-    if (deck > 0.0 && deck < scene && deck < 260.0) {
+    // Low down the sheet ends in the haze; from above it is seen as far as the eye is high, and thins out toward orbit.
+    let sight = 260.0 + 4.0 * max(altitude - 5.2, 0.0);
+    if (deck > 0.0 && deck < scene && deck < sight && altitude < 3000.0) {
         let up = normalize(frame.up * (RADIUS + frame.altitude) + ray * deck * 1000.0);
         let w = weather_at(up);
         let p = frame.drift.xyz + ray * deck * 1000.0;
         let texel = deck * blur_of;
-        let field = textureSampleLevel(cloud_shape, repeat, p.yzx / 74898.3, max(log2(texel / 600.0), 0.0)).r;
-        let share = smoothstep(0.50, 0.66, field + 0.16 * w.b - 0.05 * smoothstep(25.0, 90.0, altitude) * smoothstep(600.0, 200.0, altitude)) * smoothstep(260.0, 120.0, deck) * min(frame.show.x, 1.0)
+        // A whole part of the period at which the drift starts over, or all these clouds would change at once.
+        let field = textureSampleLevel(cloud_shape, repeat, p.yzx / (CLOUD_PERIOD / 3.0), max(log2(texel / 600.0), 0.0)).r;
+        // The weather gathers them into fields with open sky between; their rims are ragged.
+        let moist = smoothstep(0.05, 0.75, w.b * 0.7 + w.r * 0.6);
+        let ragged = textureSampleLevel(cloud_shape, repeat, p.xzy / (CLOUD_PERIOD / 14.0), max(log2(texel / 146.0), 0.0));
+        let share = smoothstep(0.50, 0.74, field - 0.21 + 0.42 * moist + 0.30 * (ragged.r - 0.5)) * smoothstep(sight, sight * 0.46, deck) * smoothstep(3000.0, 700.0, altitude) * min(frame.show.x, 1.0)
             * mix(1.0, smoothstep(5.0, 16.0, deck), smoothstep(2.5, 4.5, altitude));
         if (share > 0.01) {
             let lod = max(log2(texel / 40.0), 0.0);
@@ -172,7 +178,7 @@ fn above(ray: vec3f, scene: f32, blur_of: f32, dither: f32, low: Haul) -> Sheet 
             let thick = here.g * 0.65 + here.r * 0.35;
             let before = ahead.g * 0.65 + ahead.r * 0.35;
             let near = 1.0 - smoothstep(1.0, 4.0, lod);
-            let sum = mix(share * 0.35, smoothstep(0.66 - share * 0.42, 0.95 - share * 0.30, thick), near);
+            let sum = mix(share * mix(0.12, 0.75, smoothstep(0.25, 0.75, ragged.g * 0.6 + ragged.r * 0.4)), smoothstep(0.66 - share * 0.42, 0.95 - share * 0.30, thick), near);
             let slant = 1.0 / max(abs(dot(up, ray)), 0.16);
             let veil = exp(-sum * 2.4 * min(slant, 3.0));
             let sun_mu = dot(up, frame.sun);

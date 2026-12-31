@@ -160,3 +160,53 @@ pub fn relief(cells: Cells, height: &[f32], worn: &[[f32; 2]], path: &Path) -> i
         .collect();
     write_png(path, [w as u32, h as u32], &pixels)
 }
+
+/// The river all rivers take their bends from, at three ages, each in four strips.
+pub fn meander(path: &Path) {
+    for age in [0, 20, 40, 59] {
+        let picture = &terra_world::meander::pictures()[age];
+        let long: f64 = picture.course.windows(2).map(|p| p[0].distance(p[1])).sum();
+        println!(
+            "age {age}: {:.2} times as long as straight, {} lakes",
+            long / 2400.0,
+            picture.lakes.len()
+        );
+    }
+    const W: usize = 2200;
+    const H: usize = 1320;
+    const SCALE: usize = 4;
+    let mut pixels = [112, 104, 78, 255].repeat(W * H);
+    for (row, age) in [0, 10, 40].into_iter().enumerate() {
+        let picture = &terra_world::meander::pictures()[age];
+        let mut dot = |p: glam::DVec2, wide: f64| {
+            if p.x >= 2200.0 {
+                return;
+            }
+            let strip = (p.x / 550.0) as usize;
+            let c = glam::DVec2::new(p.x % 550.0, p.y + 13.0) * SCALE as f64;
+            let top = (row * 4 + strip) * 110;
+            let r = wide * 0.5 * SCALE as f64;
+            for y in (c.y - r).max(0.0) as usize..=(c.y + r).max(0.0) as usize {
+                for x in (c.x - r).max(0.0) as usize..=(c.x + r).max(0.0) as usize {
+                    let inside = glam::DVec2::new(x as f64, y as f64).distance(c) <= r;
+                    if inside && x < W && y + top < H {
+                        pixels[((y + top) * W + x) * 4..][..3].copy_from_slice(&[60, 92, 104]);
+                    }
+                }
+            }
+        };
+        let mut line = |points: &[glam::DVec2], wide: &dyn Fn(f64) -> f64| {
+            for (k, p) in points.windows(2).enumerate() {
+                let t = k as f64 / points.len() as f64;
+                (0..4).for_each(|s| dot(p[0].lerp(p[1], f64::from(s) / 4.0), wide(t)));
+            }
+        };
+        line(&picture.course, &|_| 1.0);
+        for (full, lake) in &picture.lakes {
+            line(lake, &|t| {
+                (0.15 + 0.75 * full) * (t * (1.0 - t) * 4.0).sqrt()
+            });
+        }
+    }
+    terra_render::photo::write_png(path, [W as u32, H as u32], &pixels).expect("write picture");
+}
