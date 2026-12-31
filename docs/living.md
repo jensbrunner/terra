@@ -26,7 +26,10 @@ The plan of 31 December 2026: the land is never made, it is always there and alw
   reaches take most of it. The planet is *not* told what the finer land lost. Answers from the card come late and
   differ between cards, and the same planet number must always live the same life. Instead the planet now carries its
   own debris down whole rivers to the sea, so that both build the same coasts.
+- **3 is done** as far as pictures ask for it: the sides of valleys rise from the rivers of the living land, and loops
+  wander. Loops are a function of the river and the year, though, not something the land remembers.
 - **4 is done** but for shores, which move with the sea of the ice ages only.
+- **5 is done.** Four kinds of mountains, views 05 and 31 to 34. Relief stands in for age, which the maps do not hold.
 - **Matter is not strictly conserved yet:** filling a hollow raises land that no river has paid for.
 
 ## How a step works

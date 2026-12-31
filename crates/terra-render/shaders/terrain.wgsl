@@ -28,7 +28,7 @@ struct Reach {
 @group(0) @binding(4) var<storage, read> reaches: array<Reach>;
 @group(0) @binding(5) var<storage, read> river_bins: array<u32>;
 @group(0) @binding(6) var<storage, read> river_lists: array<u32>;
-@group(0) @binding(7) var massif: texture_2d<f32>;
+@group(0) @binding(7) var massif: texture_2d_array<f32>;
 
 struct Surface {
     height: f32,                     // ground, or water where it lies above
@@ -136,7 +136,7 @@ const LEAN: f32 = 4800.0;            // how fast a sheet yields to its neighbour
 struct Relief { height: f32, coarse: f32, slope: vec3f, flow: f32 };
 
 // Height in x, slope per metre in yz, drained cells (log2) in w. `cell` is in level 0 cells.
-fn massif_at(whole: vec2f, part: vec2f, level: i32) -> vec4f {
+fn massif_at(whole: vec2f, part: vec2f, level: i32, kinds: vec4f) -> vec4f {
     let shrink = exp2(-f32(level));
     let n = i32(MASSIF) >> u32(level);
     let q = (whole + part + 0.5) * shrink - 0.5;
@@ -152,7 +152,10 @@ fn massif_at(whole: vec2f, part: vec2f, level: i32) -> vec4f {
         var flow = vec4f(0.0);
         for (var i = 0; i < 4; i++) {
             let c = b + vec2(i - 1, j - 1);
-            let t = textureLoad(massif, ((c % n) + n) % n, level).xy;
+            var t = vec2f(0.0);
+            for (var k = 0; k < 4; k++) {
+                if (kinds[k] > 0.0) { t += textureLoad(massif, ((c % n) + n) % n, k, level).xy * kinds[k]; }
+            }
             row[i] = t.x;
             flow[i] = t.y;
         }
@@ -165,7 +168,20 @@ fn massif_at(whole: vec2f, part: vec2f, level: i32) -> vec4f {
 
 // Turned copies of the massif, each around a jittered centre. The lower one wins,
 // so valleys stay open and the seams between copies become divides.
-fn relief_at(p: u32, q: vec3f, spacing: f32) -> Relief {
+// How much of each kind of mountains there is, in the order of `KINDS` in `massif.rs`: young and icy, old and
+// worn, dry tables, drenched ribs. All have the same trunk valleys, so their mean is a landscape too.
+fn kinds_at(p: u32, q: vec3f, climate: Climate) -> vec4f {
+    let luck = octave(p, 0u, q, 1.0, 7001).x;
+    let bare = 1.0 - smoothstep(0.02, 0.25, climate.shaped);
+    let dry = (1.0 - smoothstep(0.35, 0.60, climate.rain + luck * 0.25)) * smoothstep(0.0, 8.0, climate.warmth) * bare;
+    let wet = smoothstep(1.1, 1.6, climate.rain + luck * 0.4) * smoothstep(12.0, 18.0, climate.warmth) * bare;
+    let old = (1.0 - smoothstep(0.30, 0.55, climate.relief + luck * 0.15)) * bare * (1.0 - dry) * (1.0 - wet);
+    let rest = max(1.0 - dry - wet - old, 0.0);
+    let all = vec4f(rest, old, dry, wet);
+    return all / (all.x + all.y + all.z + all.w);
+}
+
+fn relief_at(p: u32, q: vec3f, spacing: f32, kinds: vec4f) -> Relief {
     let home = patches[p].cells[0].xyz;
     let f = (patches[p].fractions[0].xyz + vec3f(home & vec3(1)) + q / COARSEST) * 0.5;
     let whole = floor(f);
@@ -206,9 +222,9 @@ fn relief_at(p: u32, q: vec3f, spacing: f32) -> Relief {
         let at = vec2f(dot(away, a), dot(away, b)) / MASSIF_CELL + floor(turn.yz * 997.0);
         let start = floor(at);
         let m = (at - start) + vec2f(dot(q, a), dot(q, b)) / MASSIF_CELL;
-        let here = massif_at(start, m, level);
+        let here = massif_at(start, m, level, kinds);
         var above = here.x;
-        if (next != level) { above = massif_at(start, m, next).x; }
+        if (next != level) { above = massif_at(start, m, next, kinds).x; }
         let v = here.x + extra;
         low = min(low, v);
         let w = exp(-v / 40.0);
@@ -537,7 +553,8 @@ fn surface(index: u32, d: vec2f) -> Surface {
     // Mountains stand on that base, so their valleys never sink below the rivers.
     let floor_m = h;
     let fall_line = slope;
-    var relief_m = relief_at(p, q, spacing);
+    let kinds = kinds_at(p, q, climate);
+    var relief_m = relief_at(p, q, spacing, kinds);
     // Glaciers dig their valleys broad and leave the crests between them sharp.
     let dug = 380.0 * shaped;
     let m2 = relief_m.height * relief_m.height;
@@ -551,7 +568,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
     relief_m.slope *= 0.78 + 0.56 * min(horn.x, 1.7);
     relief_m.height *= 0.78 + 0.28 * min(horn.x, 1.7);
     relief_m.coarse *= 0.78 + 0.28 * min(horn.y, 1.7);
-    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * river.clear;
+    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * river.clear * (1.0 + 2.4 * kinds.y);   // what is left of old ranges is low, yet it is hills
     h += relief_m.height * scale;
     slope += (relief_m.slope - up * dot(relief_m.slope, up)) * scale;
     coarse += (relief_m.coarse - relief_m.height) * scale;

@@ -129,7 +129,7 @@ impl Tiles {
                 ("reaches", Slot::Read),
                 ("river_bins", Slot::Read),
                 ("river_lists", Slot::Read),
-                ("massif", Slot::Float),
+                ("massif", Slot::FloatArray),
             ]),
             gpu.layout(&[
                 ("heights_out", Slot::StoreArray(TextureFormat::Rg32Float)),
@@ -169,13 +169,21 @@ impl Tiles {
             *end = grid.len() as u32;
         }
         let indices = gpu.filled("grid", bytemuck::cast_slice(&grid), BufferUsages::INDEX);
+        // Grown one after another, for each keeps all threads busy.
+        let kinds: Vec<_> = (0..massif::KINDS.len())
+            .flat_map(|kind| massif::mips(massif::load(kind)))
+            .collect();
         let massif = gpu
             .painted(
                 "massif",
-                [massif::SIZE as u32, massif::SIZE as u32, 1],
+                [
+                    massif::SIZE as u32,
+                    massif::SIZE as u32,
+                    massif::KINDS.len() as u32,
+                ],
                 massif::SIZE.ilog2() + 1,
                 TextureFormat::Rg32Float,
-                bytemuck::cast_slice(&massif::mips(massif::load())),
+                bytemuck::cast_slice(&kinds),
             )
             .create_view(&Default::default());
         let view = BindingResource::TextureView;

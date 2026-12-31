@@ -64,15 +64,18 @@ pub enum Site {
     Hills,
     /// High pastures below bare peaks.
     Alp,
+    Tables,
+    Ribs,
+    Old,
     /// The shore of a lake in the hills. Headings are relative to the water.
     Lake,
 }
 
-const SITES: [Site; 17] = {
+const SITES: [Site; 20] = {
     use Site::*;
     [
         Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River, Sheet,
-        Dunes, Meadow, Alp, Lake, Hills,
+        Dunes, Meadow, Alp, Tables, Ribs, Old, Lake, Hills,
     ]
 };
 
@@ -129,6 +132,9 @@ const SHOTS: &[Row] = &[
     ("29-alp-high", Site::Alp, [0.0, 0.0], 900.0, 0.0, -8.0, [30.0, 100.0]),
     ("30-lake", Site::Lake, [0.0, 0.0], 1.7, 120.0, -6.0, [35.0, 120.0]),
     ("31-glacier", Site::Glacier, [0.0, 0.0], 40.0, 0.0, -12.0, [38.0, 100.0]),
+    ("32-tables", Site::Tables, [0.0, -6000.0], 900.0, 0.0, -8.0, [22.0, 90.0]),
+    ("33-ribs", Site::Ribs, [0.0, -6000.0], 1100.0, 0.0, -9.0, [30.0, 100.0]),
+    ("34-old-hills", Site::Old, [0.0, -6000.0], 900.0, 0.0, -8.0, [25.0, 100.0]),
 ];
 
 /// Views of what lies below the clouds, which would hide it.
@@ -283,6 +289,20 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
                         maps.ground[i].grass * 500.0 + relief * 900.0 + (high - h).min(1800.0) * 0.6
                             - rain.min(0.6) * -400.0
                             - (trees - 0.25).abs() * 700.0
+                    }
+                    Site::Tables if h > 100.0 && shaped < 0.02 && relief > 0.3 => {
+                        relief * 900.0 - (rain - 0.25).abs() * 2500.0 + temperature.min(18.0) * 20.0
+                    }
+                    Site::Ribs if h > 100.0 && shaped < 0.02 && rain > 1.4 => {
+                        relief * 1500.0 + temperature * 20.0
+                    }
+                    Site::Old
+                        if h > 100.0
+                            && shaped < 0.02
+                            && (0.7..1.0).contains(&rain)
+                            && (8.0..18.0).contains(&temperature) =>
+                    {
+                        -(relief - 0.27).abs() * 3000.0 + (high - low).min(500.0)
                     }
                     Site::Desert if h > 100.0 => {
                         -rain * 2500.0 + (high - low).min(900.0) + temperature * 20.0

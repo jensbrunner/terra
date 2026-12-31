@@ -77,7 +77,7 @@ fn main() {
     }
     match command {
         "sheet" => return sheet(&args),
-        "massif" => return massif::picture("build/look/massif.png".as_ref()),
+        "massif" => return massif::pictures("build/look".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
         "shots" | "weather" | "hours" | "clouds" | "walls" | "check" | "ages" | "flight"
         | "walk" | "panel" | "film" | "map" | "land" => {}

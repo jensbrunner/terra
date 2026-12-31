@@ -112,7 +112,9 @@ pipelines, images and drawing.
   channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
   a constant one gave eight-sided facets with dead-level crests. The
   shader lays turned copies around jittered points and keeps the lowest, so valleys stay
-  open and the seams become divides. It only ever adds height to the carved valley floor.
+  open and the seams become divides. It only ever adds height to the valley floor.
+  There are four kinds: young and icy, old and worn, dry tables, drenched ribs. `kinds_at` chooses by ice, rain, warmth and
+  relief. All grow around the same trunk valleys, so a mean of two kinds is a landscape as well, and one passes into the next.
 - **Rivers.** Each reach sets a ceiling over the land, which climbs away from the water as a valley side does, and a floor,
   which falls away as a gentle skirt; the land is held between the lowest ceiling and the highest floor. The least and the
   greatest of slopes are never steeper than those slopes, so no wall can come of it. Picking "the nearest river" made
