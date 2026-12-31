@@ -152,7 +152,7 @@ fn fragment(in: Vertex) -> Gbuffer {
     let grassy = (1.0 - 0.6 * litter) * c.growth * (1.0 - rock) * (1.0 - c.shore);
     // Waters among mountains lie in shingle, not in sand.
     let shingle = c.bank * smoothstep(0.15, 0.40, climate.relief + small * 0.3);
-    let weights = array<f32, 8>(rock, max(max(c.scree, laid * 3.0), shingle * 2.4), (0.35 + 0.65 * (1.0 - grassy)) * (1.0 - sand), grassy * 1.2, max(max(c.shore, sand), max(c.bank * (1.0 - shingle), c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, max(snow, c.iced * (1.0 - laid)) * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5, strewn * 1.5);
+    let weights = array<f32, 8>(rock, max(max(c.scree, laid * 3.0), shingle * 2.4), (mix(0.35, 0.12, smoothstep(15.0, 120.0, distance)) + 0.65 * (1.0 - grassy)) * (1.0 - sand), grassy * 1.2, max(max(c.shore, sand), max(c.bank * (1.0 - shingle), c.dry * c.dry * (1.0 - grassy) * 0.7)) * 1.6, max(snow, c.iced * (1.0 - laid)) * 4.0 * (1.0 - 0.85 * canopy), canopy * 2.5, strewn * 1.5);
     // Where snow has melted off a glacier its ice is grey-blue, and streaked with rubble.
     let grimy = smoothstep(0.05, 0.35, patches + small * 0.6);
     let bare_ice = mix(vec3f(0.44, 0.54, 0.62), vec3f(0.30, 0.31, 0.31), grimy * 0.6);

@@ -93,9 +93,8 @@ pub struct Tiles {
     pipelines: Pipelines,
     massif: TextureView,
     indices: Buffer,
-    /// Full grid first, then one with every fourth vertex for distant shadows.
-    index_count: u32,
-    coarse_count: u32,
+    /// Where the grids with every vertex, every second and every fourth begin, and the last ends.
+    grids: [u32; 4],
     patches: Buffer,
     bounds: Buffer,
     finished: (mpsc::Sender<Finished>, mpsc::Receiver<Finished>),
@@ -163,9 +162,12 @@ impl Tiles {
             (PROBES * 16) as u64,
             BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         );
-        let mut grid = grid_indices(1);
-        let index_count = grid.len() as u32;
-        grid.extend(grid_indices(4));
+        let mut grid = Vec::new();
+        let mut grids = [0; 4];
+        for (step, end) in [1, 2, 4].into_iter().zip(&mut grids[1..]) {
+            grid.extend(grid_indices(step));
+            *end = grid.len() as u32;
+        }
         let indices = gpu.filled("grid", bytemuck::cast_slice(&grid), BufferUsages::INDEX);
         let massif = gpu
             .painted(
@@ -198,8 +200,7 @@ impl Tiles {
             pipelines,
             massif,
             indices,
-            index_count,
-            coarse_count: grid.len() as u32 - index_count,
+            grids,
             patches,
             bounds,
             finished: mpsc::channel(),
@@ -285,26 +286,25 @@ impl Tiles {
     }
 
     /// Draw runs of leaves into a pass that has its pipeline and groups set.
-    pub fn draw_runs(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>], coarse: bool) {
-        let indices = if coarse {
-            self.index_count..self.index_count + self.coarse_count
-        } else {
-            0..self.index_count
-        };
+    /// `coarse` is for distant shadows.
+    pub fn draw_runs(&self, pass: &mut RenderPass, runs: &Runs, coarse: bool) {
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
-        for run in runs {
-            pass.draw_indexed(indices.clone(), 0, run.clone());
+        for (runs, grid) in [(&runs.fine, 0), (&runs.plain, 1)] {
+            let grid = if coarse { 2 } else { grid };
+            for run in runs {
+                pass.draw_indexed(self.grids[grid]..self.grids[grid + 1], 0, run.clone());
+            }
         }
     }
 
     /// Draw only the depth of the ground.
-    pub fn draw_depth(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>]) {
+    pub fn draw_depth(&self, pass: &mut RenderPass, runs: &Runs) {
         pass.set_pipeline(&self.pipelines.depth);
         self.draw_runs(pass, runs, false);
     }
 
     /// Draw the ground into the G-buffer, over its own depth.
-    pub fn draw(&self, pass: &mut RenderPass, runs: &[std::ops::Range<u32>]) {
+    pub fn draw(&self, pass: &mut RenderPass, runs: &Runs) {
         pass.set_pipeline(&self.pipelines.draw);
         self.draw_runs(pass, runs, false);
     }
@@ -463,20 +463,40 @@ fn grid_indices(step: u16) -> Vec<u16> {
     indices
 }
 
-/// Consecutive leaves that pass a bounding-sphere test.
-pub fn runs(leaves: &[Leaf], visible: impl Fn(Vec3, f32) -> bool) -> Vec<std::ops::Range<u32>> {
-    let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+/// Runs of consecutive leaves: those drawn with every vertex and those with every second.
+#[derive(Default)]
+pub struct Runs {
+    fine: Vec<std::ops::Range<u32>>,
+    plain: Vec<std::ops::Range<u32>>,
+}
+
+impl Runs {
+    /// How many leaves there are in all.
+    pub fn count(&self) -> usize {
+        self.fine.iter().chain(&self.plain).map(|r| r.len()).sum()
+    }
+}
+
+/// The leaves that pass a bounding-sphere test.
+pub fn runs(leaves: &[Leaf], visible: impl Fn(Vec3, f32) -> bool) -> Runs {
+    let mut found = Runs::default();
     for (i, leaf) in leaves.iter().enumerate() {
         if visible(leaf.center.as_vec3(), leaf.radius as f32) {
             let i = i as u32;
+            let runs = if leaf.key.plain() {
+                &mut found.plain
+            } else {
+                &mut found.fine
+            };
             match runs.last_mut() {
                 Some(run) if run.end == i => run.end += 1,
                 _ => runs.push(i..i + 1),
             }
         }
     }
-    runs
+    found
 }
+
 pub fn drawable(tree: &TileTree) -> &[Leaf] {
     &tree.leaves[..tree.leaves.len().min(MAX_TILES as usize)]
 }

@@ -57,7 +57,7 @@ fn cover_at(place: Place) -> Cover {
         * smoothstep(-6.0, 1.0, c.temperature) * (1.0 - c.scree);
     c.shore = (1.0 - smoothstep(2.0, 6.0, s.height + s.small * 5.0)) * (1.0 - c.rock);
     c.bank = smoothstep(-0.9, -0.1, s.water) * (1.0 - c.rock);
-    c.wooded = smoothstep(0.30, 0.55, s.soil.trees * 1.05 + s.patches * 1.1 - s.crease * 0.12 + s.small * 0.25)
+    c.wooded = smoothstep(0.30, 0.55, s.soil.trees * 1.05 + s.patches * 1.1 - s.crease * 0.30 + s.small * 0.25)
         * smoothstep(1.5, 5.5, c.temperature + s.small * 6.0) * (1.0 - smoothstep(0.24, 0.36, s.steep + s.small * 0.10))
         * (1.0 - c.shore) * (1.0 - c.bank);
     c.rock *= free;
@@ -87,10 +87,10 @@ fn cover_at(place: Place) -> Cover {
     c.earth = mix(c.earth, grain, max(c.sand, 0.55 * c.arid * c.dry * smoothstep(7.0, 13.0, c.temperature)));
     let lush = mix(vec3f(0.060, 0.096, 0.021), vec3f(0.088, 0.100, 0.034), smoothstep(9.0, 1.0, c.temperature));
     // Green, then olive, then straw as it gets drier.
-    let straw = clamp(c.dry + s.patches * 0.5, 0.0, 1.0);
+    let straw = clamp(c.dry * 1.5 - 0.5 + s.patches * 0.5, 0.0, 1.0);
     c.turf = mix(mix(lush, vec3f(0.122, 0.130, 0.035), min(straw * 2.0, 1.0)), vec3f(0.190, 0.158, 0.070), max(straw * 2.0 - 1.0, 0.0));
     // Here and there the grass has been left to stand and has gone to seed.
-    c.hay = smoothstep(0.00, 0.12, s.patches * 0.75 - s.broad * 0.9 + s.small * 0.25 + 0.03) * smoothstep(0.35, 0.7, c.growth)
+    c.hay = smoothstep(0.00, 0.12, s.patches * 0.75 - s.broad * 0.9 + s.small * 0.25 - 0.07 + 0.12 * c.dry) * smoothstep(0.35, 0.7, c.growth)
         * (1.0 - c.wooded) * (1.0 - c.rock) * (1.0 - c.shore) * smoothstep(2.0, 6.0, c.temperature) * (1.0 - smoothstep(0.10, 0.18, s.steep));
     c.turf = mix(c.turf, vec3f(0.235, 0.178, 0.070), c.hay * 0.62);
     c.leaves = mix(vec3f(0.024, 0.040, 0.018), vec3f(0.048, 0.072, 0.020), smoothstep(6.0, 17.0, c.temperature + s.patches * 8.0));

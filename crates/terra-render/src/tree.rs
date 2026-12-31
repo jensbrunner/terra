@@ -21,6 +21,10 @@ pub const COARSEST: f64 = 16384.0;
 const MAX_LEVEL: u8 = 18;
 /// A tile splits when nearer than this many of its own edges.
 const SPLIT: f64 = 3.0;
+/// Tiles this deep or less, 300 m wide or more, are drawn with every second vertex. With all of them most
+/// triangles were smaller than a pixel, and painting those took longer than all else on the ground.
+/// Matches `geometry.wgsl`.
+const PLAIN_LEVEL: u8 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileKey {
@@ -50,6 +54,11 @@ impl TileKey {
             (2.0 * f64::from(self.x) + 1.0) * h - 1.0,
             (2.0 * f64::from(self.y) + 1.0) * h - 1.0,
         )
+    }
+
+    /// Whether it is drawn with every second vertex.
+    pub fn plain(self) -> bool {
+        self.level <= PLAIN_LEVEL
     }
 
     /// Centre on the sea-level sphere, metres.

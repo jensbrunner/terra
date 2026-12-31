@@ -56,6 +56,9 @@ fn wood_lift(t: Tile, g: vec2<i32>, height: f32, distance: f32) -> f32 {
         * smoothstep(WOOD_NEAR, 2900.0, distance) * (1.0 - smoothstep(WOOD_FAR * 0.4, WOOD_FAR, distance));
 }
 
+// Tiles this deep or less are drawn with every second vertex. Matches `tree.rs`.
+const PLAIN_LEVEL: f32 = 15.0;
+
 struct Placed { at: vec3f, height: f32, morph: f32, grid: vec2<i32> };
 
 fn vertex_position(i: u32, tile: u32, wooded: bool) -> Placed {
@@ -71,7 +74,9 @@ fn vertex_position(i: u32, tile: u32, wooded: bool) -> Placed {
     let far = select(0.0, length(own), wooded);
     var lift = wood_lift(t, g, h.x, far);
     if (m > 0.0) {
-        let odd = g & vec2(1);
+        // Between two vertices of the next coarser tile, whose grid has twice the step of this one.
+        let step = select(1, 2, t.level <= PLAIN_LEVEL);
+        let odd = g & vec2(step);
         let a = g + vec2(odd.x, -odd.y);
         let b = g + vec2(-odd.x, odd.y);
         let ha = height_at(t, a).y;

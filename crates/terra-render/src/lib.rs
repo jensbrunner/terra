@@ -371,7 +371,7 @@ impl Renderer {
             planes.iter().all(|p| p.dot(center.extend(1.0)) > -radius)
         });
         self.stats.leaves = leaves.len();
-        self.stats.drawn = seen.iter().map(|r| r.len()).sum();
+        self.stats.drawn = seen.count();
 
         let targets = self.targets.as_ref().expect("targets exist after resize");
         let scene = if show.globe {

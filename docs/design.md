@@ -118,6 +118,7 @@ pipelines, images and drawing.
   the ice. Read linearly, the cells of the maps showed as facets on ice sheets.
 - **Lowlands.** Where the land is neither mountain nor ice, folded noise from 8 km to 1 km makes
   rounded hills between narrow hollows, in patches. Hollows stay shallow near the sea.
+  Downs are country of smaller knolls, 250 m to 1 km across, open on top and wooded in the hollows.
 - **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
   before, and bare rock gets ledges.
 - **Rock.** Hard and soft beds, tilted and folded, stand out from a face by turns, and joints break it into blocks,
@@ -158,6 +159,10 @@ pipelines, images and drawing.
   leaves and hills hide much of it, and it is the costliest thing to paint. Higher up that does not pay.
 - **Levels.** A tile splits when closer than three of its edges. Each vertex carries its
   height and its parent's, and slides between them with distance, so there are no seams or pops.
+- **Triangles.** Tiles 300 m wide or more are drawn with every second vertex, in the picture and in near shadows alike;
+  far shadows use every fourth. With all of them most triangles were smaller than a pixel, and the card shades
+  four pixels for each: the ground took up to 5 ms instead of 3. Detail comes from the normal maps, which keep every sample.
+- **Frame times.** `look flight` reports preparing and drawing apart. In the window they overlap, so the longer of the two counts.
 - **Precision.** The CPU works in `f64`. Tiles store their centre relative to the camera
   and the exact noise cell of every octave, so detail is the same at any distance from
   the planet's centre.

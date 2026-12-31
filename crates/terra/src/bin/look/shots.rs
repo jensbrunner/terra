@@ -60,17 +60,19 @@ pub enum Site {
     Dunes,
     /// Grassland among hills.
     Meadow,
+    /// Green rolling country with trees here and there.
+    Hills,
     /// High pastures below bare peaks.
     Alp,
     /// The shore of a lake in the hills. Headings are relative to the water.
     Lake,
 }
 
-const SITES: [Site; 16] = {
+const SITES: [Site; 17] = {
     use Site::*;
     [
         Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River, Sheet,
-        Dunes, Meadow, Alp, Lake,
+        Dunes, Meadow, Alp, Lake, Hills,
     ]
 };
 
@@ -122,7 +124,7 @@ const SHOTS: &[Row] = &[
     ("24-dunes", Site::Dunes, [0.0, 0.0], 70.0, 30.0, -7.0, [14.0, -80.0]),
     ("25-dunes-ground", Site::Dunes, [900.0, 400.0], 1.7, 60.0, 0.0, [22.0, 100.0]),
     ("26-meadow", Site::Meadow, [0.0, 0.0], 1.7, 90.0, -1.0, [7.0, -50.0]),
-    ("27-hills", Site::Meadow, [0.0, 0.0], 220.0, 90.0, -12.0, [22.0, 80.0]),
+    ("27-hills", Site::Hills, [0.0, 0.0], 40.0, 90.0, -7.0, [20.0, 80.0]),
     ("28-alp", Site::Alp, [0.0, 0.0], 1.7, 0.0, 6.0, [16.0, 110.0]),
     ("29-alp-high", Site::Alp, [0.0, 0.0], 900.0, 0.0, -8.0, [30.0, 100.0]),
     ("30-lake", Site::Lake, [0.0, 0.0], 1.7, 60.0, -6.0, [35.0, 120.0]),
@@ -267,6 +269,15 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
                     {
                         maps.ground[i].grass * 900.0 - (trees - 0.22).abs() * 1200.0
                             + (high - low).min(500.0) * 0.6
+                    }
+                    Site::Hills
+                        if h > 120.0
+                            && h < 900.0
+                            && relief < 0.2
+                            && (7.0..14.0).contains(&temperature) =>
+                    {
+                        maps.ground[i].grass * 600.0 + rain.min(1.0) * 500.0
+                            - (trees - 0.30).abs() * 1500.0
                     }
                     Site::Alp if h > 300.0 && ice < 1.0 && (3.0..9.0).contains(&temperature) => {
                         maps.ground[i].grass * 500.0 + relief * 900.0 + (high - h).min(1800.0) * 0.6
@@ -593,6 +604,8 @@ pub fn run(
             let (place, water) = lakeside(gpu, renderer, direction);
             direction = place;
             heading += water;
+        } else if matches!(shot.site, Site::Hills) {
+            direction = knoll(gpu, renderer, direction);
         } else if matches!(shot.site, Site::Glacier) && shot.clearance < 100.0 {
             let (place, ice) = overlook(gpu, renderer, direction);
             direction = place;
@@ -742,6 +755,29 @@ fn lakeside(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
         }
     }
     (best.1, best.2)
+}
+
+/// The top of the knoll that stands highest over the ground 300 m around it, within 15 km.
+fn knoll(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> DVec3 {
+    let mut best = (0.0, from);
+    for i in 0..1500 {
+        let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
+        let r = 15_000.0 * (f64::from(i) / 1500.0).sqrt();
+        let here = beside(from, [c * r, s * r]);
+        let mut spots = vec![here];
+        spots.extend((0..7).map(|k| {
+            let (s, c) = (f64::from(k) * std::f64::consts::TAU / 7.0).sin_cos();
+            beside(here, [s * 300.0, c * 300.0])
+        }));
+        let found = renderer.tiles.survey(gpu, &spots);
+        let dry = found.iter().all(|f| f[1] <= 0.0);
+        let rise =
+            f64::from(found[0][0]) * 7.0 - found[1..].iter().map(|f| f64::from(f[0])).sum::<f64>();
+        if dry && rise > best.0 {
+            best = (rise, here);
+        }
+    }
+    best.1
 }
 
 /// Rock a little above a glacier, and the heading of the ice.
@@ -938,6 +974,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
     let site = find(&renderer.tiles.tree.maps, Site::Coast);
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
     let mut cpu = Vec::new();
+    let mut prepared = Vec::new();
     let mut waiting = 0;
     let mut clearance = 9.0e6;
     for frame in 0..FRAMES {
@@ -967,6 +1004,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
         let started = Instant::now();
         let missing = renderer.stream(gpu, &view.camera, clearance, terra_render::TILES_PER_FRAME);
         renderer.render(gpu, &studio.view, size, &view);
+        prepared.push(started.elapsed().as_secs_f32() * 1e3);
         gpu.device
             .poll(PollType::wait_indefinitely())
             .expect("wait for frame");
@@ -985,10 +1023,22 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
         .map(|(frame, ms)| format!("{frame}: {ms:.1}"))
         .collect();
     println!("slowest frames, ms: {}", slow.join(", "));
+    // In the window the processor prepares one frame while the card still draws the last.
+    let mut drawn: Vec<_> = cpu.iter().zip(&prepared).map(|(a, b)| a - b).collect();
+    for (what, times) in [("prepared", &mut prepared), ("then drawn", &mut drawn)] {
+        times.sort_by(f32::total_cmp);
+        let at = |q: f32| times[((times.len() - 1) as f32 * q) as usize];
+        println!(
+            "{what}: median {:.2} ms · p95 {:.2} · p99 {:.2}",
+            at(0.5),
+            at(0.95),
+            at(0.99)
+        );
+    }
     cpu.sort_by(f32::total_cmp);
     let at = |q: f32| cpu[((cpu.len() - 1) as f32 * q) as usize];
     println!(
-        "whole frame, unthrottled: median {:.2} ms · p95 {:.2} · p99 {:.2} · worst {:.2}; {waiting} frames behind on tiles",
+        "whole frame, one after the other: median {:.2} ms · p95 {:.2} · p99 {:.2} · worst {:.2}; {waiting} frames behind on tiles",
         at(0.5),
         at(0.95),
         at(0.99),

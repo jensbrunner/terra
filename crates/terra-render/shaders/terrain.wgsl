@@ -486,10 +486,14 @@ fn surface(index: u32, d: vec2f) -> Surface {
     // it lies flat. The rivers then cut their valleys through whichever it is.
     let low = (1.0 - rugged) * (1.0 - icy) * smoothstep(10.0, 120.0, base.x);
     var hollow = 0.0;
+    var crown = 0.0;
     if (low > 0.0) {
         let rolling = low * mix(0.10, 1.0, smoothstep(-0.30, 0.30, octave(p, 0u, q, 1.0, 2203).x));
+        // Downs: knoll upon knoll a few hundred metres across. Their country is patchier than that of the great hills.
+        let downs = low * smoothstep(-0.25, 0.12, octave(p, 0u, q, 1.6, 2211).x);
         // Height of the hills of each size, 8 km to 1 km across.
         var tall = array(480.0, 280.0, 170.0, 70.0, 30.0, 11.0);
+        var knoll = array(0.0, 0.0, 120.0, 170.0, 60.0, 8.0);
         for (var o = 1u; o < 7u; o++) {
             let wave = COARSEST * exp2(-f32(o));
             let n = octave(p, o, q, 1.0, 2207);
@@ -497,12 +501,16 @@ fn surface(index: u32, d: vec2f) -> Surface {
             let soft = sqrt(n.x * n.x + 0.006);
             let shape = soft - 0.22;
             // Hollows dig shallower near the sea, or they would drown the coastal land.
-            let a = rolling * tall[o - 1u] * select(1.0, smoothstep(60.0, 350.0, base.x), shape < 0.0);
+            let a = max(rolling * tall[o - 1u], downs * knoll[o - 1u]) * select(1.0, smoothstep(60.0, 350.0, base.x), shape < 0.0);
             h += shape * a;
             slope += (n.yzw - up * dot(n.yzw, up)) * (n.x / soft) * a;
             fine -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / spacing));
             coarse -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / (2.0 * spacing)));
             if (o == 2u || o == 3u) { hollow = max(hollow, (1.0 - smoothstep(0.08, 0.22, soft)) * rolling); }
+            if (o == 4u) {
+                hollow = max(hollow, (1.0 - smoothstep(0.08, 0.20, soft)) * downs);
+                crown = smoothstep(0.14, 0.30, soft) * downs;
+            }
         }
     }
 
@@ -621,6 +629,8 @@ fn surface(index: u32, d: vec2f) -> Surface {
     var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
     // Draws between low hills hold water a little longer, and trees find it.
     crease -= 0.7 * hollow * calm;
+    // The tops of downs are dry and open.
+    crease += 0.9 * crown * calm;
     var strength = 0.11 * mix(0.6, 1.0, soil.hardness) * mix(0.1, 1.0, dry) * calm * (1.0 - iced) * (1.0 - sand);
     for (var o = 6u; o < 11u; o++) {
         let wave = COARSEST * exp2(-f32(o));
