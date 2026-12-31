@@ -11,9 +11,10 @@ const BUSH: u32 = 6u;
 const FERN: u32 = 7u;
 const LOG: u32 = 8u;                 // small ones are fallen branches
 const BOULDER: u32 = 9u;
-const SLAB: u32 = 10u;
-const GRASS: u32 = 11u;
-const SHADED: u32 = MESHES - 1u;     // kinds that throw a shadow: all but the last, grass
+const SLAB: u32 = 10u;               // great angular blocks
+const HAY: u32 = 11u;                // tall grass in seed
+const GRASS: u32 = 12u;
+const SHADED: u32 = MESHES - 2u;     // kinds that throw a shadow: all but the last two
 const BARK_LAYER: u32 = 8u;           // of the materials
 const VIEWS: f32 = 8.0;              // impostor views along each side of the atlas
 

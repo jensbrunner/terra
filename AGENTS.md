@@ -17,9 +17,9 @@ What it looks and feels like to explore wins over scientific fidelity.
 3. Look, always, at full size as well as on the contact sheet:
 
    ```sh
-   cargo run --release --bin look -- shots                                           # 23 fixed views → build/look/now
+   cargo run --release --bin look -- shots                                           # 31 fixed views → build/look/now
    cargo run --release --bin look -- shots --only coast,peak                         # a few of them
-   cargo run --release --bin look -- shots --at beach,0,0,3,50,-8,30,-50,101.3       # any view, at any second; --clear hides clouds
+   cargo run --release --bin look -- shots --at beach,0,0,3,50,-8,30,-50,101.3       # any view, at any second; --clear hides clouds; "a;b" for several
    cargo run --release --bin look -- sheet build/look/before/x.png build/look/now/x.png
    cargo run --release --bin look -- film --seed 7 --ages 0,100,400 --from 60,10 --plates # moving time
    cargo run --release -- --frames 3000 --pace 1 --toggle 1500                       # the window itself: drift, slow down, land

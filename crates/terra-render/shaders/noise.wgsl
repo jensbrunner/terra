@@ -55,6 +55,18 @@ fn noised(cell: vec3<i32>, f: vec3f) -> vec4f {
     return vec4f(v, d) * 1.15;
 }
 
+// The beds of the rock lie square to this and are folded over kilometres. Its whole numbers let one count
+// beds in cells of any octave, or in metres repeating every 1024, without losing track.
+const BEDDING: vec3f = vec3f(1.0, 3.0, 2.0);
+const BEDDINGS: f32 = 3.7416574;     // its length
+
+// How far the folds have moved the beds, metres. `at` counts cells of the coarsest octave.
+fn folded(at: vec3f) -> f32 {
+    let a = 6.2831853 * vec3f(dot(at, vec3f(1.0, 1.0, -1.0)), dot(at, vec3f(2.0, -1.0, 1.0)), dot(at, vec3f(1.0, -3.0, 2.0)));
+    let b = sin(a + 0.9 * sin(a.yzx));
+    return dot(b, vec3f(430.0, 230.0, 100.0));
+}
+
 // Normals are stored as two components in a frame every pass can rebuild.
 fn tangent_frame(up: vec3f, u: vec3f) -> mat3x3f {
     let x = normalize(u - up * dot(u, up));

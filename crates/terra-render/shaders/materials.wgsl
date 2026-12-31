@@ -137,6 +137,30 @@ fn strewn(uv: vec2f, n: i32, seed: i32, shape: vec2f, amount: f32) -> vec4f {
     return best;
 }
 
+// A surface broken into flat faces, each tilted its own way. x: height, y: distance from the nearest
+// edge, z: a random number of the face.
+fn facets(uv: vec2f, n: vec2<i32>, seed: i32) -> vec3f {
+    let p = uv * vec2f(n);
+    let c = vec2<i32>(floor(p));
+    var near = vec2f(9.0);
+    var best = vec2f(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let o = c + vec2(x, y);
+            let h = hash3(vec3(((o % n) + n) % n, seed));
+            let r = p - vec2f(o) - 0.05 - h.xy * 0.9;
+            let d = length(r);
+            if (d < near.x) {
+                near = vec2f(d, near.x);
+                best = vec2f(dot(r, fract(h.yz * 23.7) * 2.0 - 1.0) + h.z * 0.8 - 0.4, fract(h.z * 9.1));
+            } else if (d < near.y) { near.y = d; }
+        }
+    }
+    return vec3f(best.x, near.y - near.x, best.y);
+}
+
+fn stain_of(uv: vec2f) -> f32 { return fbm(uv + 0.61, 5, 3, 34); }
+
 fn material(layer: u32, uv: vec2f) -> vec2f {
     let warp = vec2f(fbm(uv, 4, 4, 91), fbm(uv, 4, 4, 57)) * 0.06;
     switch layer {
@@ -144,18 +168,21 @@ fn material(layer: u32, uv: vec2f) -> vec2f {
             let w = uv + warp * 1.6;
             // Fractures run in two crossing directions and vary in depth.
             let q = vec2f(w.x * 3.0 + w.y, w.y * 2.0 - w.x);
-            let ribs = 1.0 - abs(fbm(q, 4, 8, 5)) * 2.4;
-            let cross_ribs = 1.0 - abs(fbm(vec2f(w.y, w.x) + warp, 5, 8, 15)) * 2.4;
-            let blocks = worley(vec2f(w.x * 2.0 + w.y, w.y * 3.0 - w.x) + warp * 2.0, 6, 3);
-            let grit = fbm(uv, 48, 5, 71);
-            let split = plates(vec2f(w.x + w.y * 2.0, w.y - w.x) + warp, vec2(9, 13), 29);
-            let crack = smoothstep(0.0, 0.07, split.second - split.near);
-            let fine = plates(uv + warp * 0.5, vec2(37, 29), 31);
-            let chips = smoothstep(0.0, 0.10, fine.second - fine.near);
-            let h = 0.08 + min(ribs, cross_ribs + 0.25) * 0.40 + blocks.id * 0.18 + grit * 0.30 + (crack - 1.0) * 0.12 + (chips - 1.0) * 0.04 + fine.id * 0.05;
+            let ribs = 1.0 - abs(fbm(q, 4, 6, 5)) * 2.4;
+            let grit = fbm(uv, 64, 5, 71);
+            // Faces of four sizes, the smaller chipped out of the larger.
+            let a = facets(vec2f(w.x + w.y * 2.0, w.y - w.x) + warp, vec2(4, 5), 29);
+            let b = facets(vec2f(w.x + w.y, w.y * 2.0 - w.x) + warp, vec2(9, 8), 30);
+            let d = facets(uv + warp * 0.6, vec2(41, 27), 31);
+            let e = facets(uv, vec2(97, 83), 32);
+            let crack = smoothstep(0.0, 0.045, a.y + 0.03 * grit) * mix(0.6, 1.0, smoothstep(0.0, 0.05, b.y));
+            // Broken edges are rough, and faces are pitted.
+            let pits = smoothstep(0.05, 0.22, fbm(uv + 0.23, 30, 5, 33));
+            let h = 0.36 + ribs * 0.12 + a.x * 0.19 + b.x * 0.14 + d.x * 0.066 + e.x * 0.026 + grit * 0.12 - pits * 0.035 + (crack - 1.0) * 0.07 * (0.6 + 2.0 * abs(stain_of(uv)));
             let stain = fbm(uv + warp, 4, 7, 23);
-            let lichen = smoothstep(0.16, 0.26, fbm(uv + 0.37, 14, 6, 27)) * 0.13;
-            return vec2f(h, (0.22 + 0.34 * smoothstep(0.1, 0.8, h) + 0.45 * stain + 0.22 * grit + 0.10 * (fine.id - 0.5)) * mix(0.55, 1.0, crack) + lichen);
+            let lichen = smoothstep(0.10, 0.17, fbm(uv + 0.37, 13, 7, 27)) * smoothstep(-0.15, 0.2, fbm(uv + 0.11, 4, 3, 28));
+            let tone = 0.30 + 0.24 * smoothstep(0.1, 0.8, h) + 0.42 * stain + 0.20 * grit + 0.14 * (b.z - 0.5) + 0.14 * (d.z - 0.5);
+            return vec2f(h, tone * mix(0.62, 1.0, crack) - pits * 0.07 + lichen * 0.14);
         }
         case 1u: {                                       // scree
             let big = domes(uv + warp * 0.2, 14, 5);
@@ -187,14 +214,14 @@ fn material(layer: u32, uv: vec2f) -> vec2f {
         }
         case 4u: {                                       // sand: wind ripples
             // Crests bend, fork and die out where the ground is calm.
-            let w = uv.y * 26.0 + fbm(uv, 3, 3, 77) * 5.0 + fbm(uv, 9, 2, 78) * 1.4;
+            let w = uv.y * 34.0 + fbm(uv, 3, 3, 77) * 5.0 + fbm(uv, 9, 2, 78) * 1.6 + fbm(uv, 25, 2, 82) * 0.5;
             let ramp = fract(w);
             let ripple = smoothstep(0.0, 0.68, ramp) * (1.0 - smoothstep(0.68, 1.0, ramp));
-            let calm = smoothstep(-0.18, 0.12, fbm(uv + 0.5, 4, 4, 81));
+            let calm = mix(0.35, 1.0, smoothstep(-0.22, 0.10, fbm(uv + 0.5, 4, 3, 81)));
             let grains = grain(uv, 512, 83) + grain(uv, 341, 85) * 0.8;
             let shells = domes(uv, 60, 84);
             let grit = smoothstep(0.80, 0.86, shells.x) * 0.3;
-            return vec2f(0.40 + ripple * 0.12 * calm + fbm(uv, 40, 4, 79) * 0.08 + grains * 0.018 + grit * 0.06,
+            return vec2f(0.40 + ripple * 0.12 * calm + fbm(uv, 40, 4, 79) * 0.03 + grains * 0.007 + grit * 0.06,
                 0.47 + 0.10 * (ripple - 0.5) * calm + fbm(uv, 12, 5, 80) * 0.22 + grains * 0.17 + grit * (shells.y - 0.5));
         }
         case 5u: {                                       // snow

@@ -373,13 +373,17 @@ impl Tiles {
 
     /// Exact ground heights in metres above sea level. Blocks on the GPU.
     pub fn probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Vec<f64> {
-        read_buffer(gpu, &self.submit_probe(gpu, directions))
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(directions.len())
-            .map(|v| f64::from(v[0]))
-            .collect()
+        let found = self.survey(gpu, directions);
+        found.iter().map(|v| f64::from(v[0])).collect()
+    }
+
+    /// Height, depth of fresh water (negative on land) and crease, over 1.5 on ice. Any number of places.
+    pub fn survey(&self, gpu: &Gpu, directions: &[DVec3]) -> Vec<[f32; 4]> {
+        let some = |some: &[DVec3]| {
+            let read = read_buffer(gpu, &self.submit_probe(gpu, some));
+            read.as_chunks::<4>().0[..some.len()].to_vec()
+        };
+        directions.chunks(PROBES).flat_map(some).collect()
     }
 
     /// Ask for the ground below `direction` and at some other spots, and return what earlier

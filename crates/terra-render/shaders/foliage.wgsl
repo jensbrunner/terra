@@ -49,7 +49,7 @@ fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
     let s = season_at(up, t);
     // Woods give way to an ice age.
     let stands = size * mix(1.0, smoothstep(-0.5, 3.0, t), smoothstep(0.0, 1.5, frame.year.z));
-    if (kind == GRASS) { return Now(straw_now(color, s, t), stands * (1.0 - 0.92 * snow_in(s.air))); }
+    if (kind >= HAY) { return Now(straw_now(color, s, t), stands * (1.0 - 0.92 * snow_in(s.air))); }
     let luck = fract(turn_of(look) * 7.31);
     return Now(leaves_now(color, s, select(needles_at(t), 1.0, evergreen(kind)), luck), stands);
 }
@@ -197,6 +197,8 @@ fn mesh_color(in: Bit) -> Gbuffer {
     if (in.skin == STONE) {
         // World-space rock texture, one axis per pixel.
         let p = (in.at + frame.origin) / 2.0;
+        let up = normalize(frame.up * (RADIUS + frame.altitude) + in.at);
+        let blotch = noise(in.at * 0.0 + p * 1.7, 5) + 0.6 * noise(p * 4.3, 6) + 0.35 * noise(p * 11.0, 7);
         let a = abs(n);
         let side = select(select(p.xy, p.zx, a.y > a.z), p.yz, a.x > a.y && a.x > a.z);
         let gx = (px / 2.0);
@@ -204,8 +206,20 @@ fn mesh_color(in: Bit) -> Gbuffer {
         let sx = select(select(gx.xy, gx.zx, a.y > a.z), gx.yz, a.x > a.y && a.x > a.z);
         let sy = select(select(gy.xy, gy.zx, a.y > a.z), gy.yz, a.x > a.y && a.x > a.z);
         let s = textureSampleGrad(materials, repeat, side, 0u, sx, sy);
-        c = vec4f(c.rgb * (0.55 + 0.9 * s.a), 1.0);
-        n = normalize(n + (s.g - 0.5) * vec3f(0.8, 0.0, 0.4) + (s.b - 0.5) * vec3f(0.0, 0.8, 0.4));
+        let ax = select(select(vec3f(1, 0, 0), vec3f(0, 0, 1), a.y > a.z), vec3f(0, 1, 0), a.x > a.y && a.x > a.z);
+        let ay = select(select(vec3f(0, 1, 0), vec3f(1, 0, 0), a.y > a.z), vec3f(0, 0, 1), a.x > a.y && a.x > a.z);
+        let open_ = mix(0.35, 1.0, smoothstep(0.16, 0.50, s.r));
+        var stone_ = c.rgb * (0.45 + 1.1 * s.a);
+        // Lichen on what faces the sky, and moss about the foot, where it is not too dry.
+        let moist = 1.0 - smoothstep(1.35, 1.75, in.color.r / max(in.color.b, 0.01));
+        let sky = dot(n, up);
+        let crust = smoothstep(0.10, 0.24, blotch + sky * 0.16 - 0.14) * moist;
+        stone_ = mix(stone_, mix(vec3f(0.31, 0.32, 0.27), vec3f(0.29, 0.28, 0.085), smoothstep(-0.05, 0.25, noise(p * 2.9, 9))) * (0.5 + s.a), crust * 0.62);
+        let moss = smoothstep(0.15, 0.45, 0.42 * sky - in.rise * 0.55 + blotch * 0.7 + 0.12) * moist;
+        stone_ = mix(stone_, vec3f(0.055, 0.068, 0.020) * (0.4 + 1.2 * s.a), moss * 0.85);
+        c = vec4f(stone_, 1.0);
+        n = normalize(n + (ax * (s.g * 2.0 - 1.0) + ay * (s.b * 2.0 - 1.0)) * 1.2);
+        return Gbuffer(vec4f(c.rgb, max(in.open * open_, 0.02)), vec4f(n, 0.9));
     }
     return Gbuffer(vec4f(c.rgb, max(in.open, 0.02)), vec4f(n, select(0.9, 2.0, green)));
 }

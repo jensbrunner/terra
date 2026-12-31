@@ -164,7 +164,7 @@ fn main() {
         }
         _ => {
             let wanted = match args.value("--at") {
-                Some(text) => vec![shots::Shot::free(text)],
+                Some(text) => shots::Shot::several(text),
                 None => shots::Shot::fixed(args.value("--only")),
             };
             shots::run(

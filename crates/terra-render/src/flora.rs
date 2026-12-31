@@ -29,10 +29,10 @@ pub const PER_GROVE: u64 = 4096;
 const SLOTS: usize = 1024;
 const MAX_GROVES: usize = 768;
 pub const LIST: u64 = 196_608;
-pub const MESHES: u32 = 12;
+pub const MESHES: u32 = 13;
 pub const CARDS: u32 = 7;
-/// Kinds that throw a shadow: all but the last, grass.
-const SHADED: u32 = MESHES - 1;
+/// Kinds that throw a shadow: all but the last two, hay and grass.
+const SHADED: u32 = MESHES - 2;
 /// Shadow cascades plants are drawn into.
 const SHADOWS: u32 = 4;
 /// Fine meshes, plain meshes and cards for the eye, then for each shadow cascade the kinds that
@@ -55,6 +55,7 @@ pub const REACH: [[f32; 3]; MESHES as usize] = [
     [18.0, 420.0, 420.0],
     [18.0, 865.0, 865.0],
     [18.0, 865.0, 865.0],
+    [16.0, 112.0, 112.0],
     [13.0, 110.0, 110.0],
 ];
 

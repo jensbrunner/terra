@@ -56,12 +56,21 @@ pub enum Site {
     River,
     /// The edge of an ice sheet over level ground.
     Sheet,
+    /// A sea of sand.
+    Dunes,
+    /// Grassland among hills.
+    Meadow,
+    /// High pastures below bare peaks.
+    Alp,
+    /// The shore of a lake in the hills. Headings are relative to the water.
+    Lake,
 }
 
-const SITES: [Site; 12] = {
+const SITES: [Site; 16] = {
     use Site::*;
     [
         Peak, Coast, Forest, Desert, Beach, Open, Temperate, Glacier, Trough, Fjord, River, Sheet,
+        Dunes, Meadow, Alp, Lake,
     ]
 };
 
@@ -94,7 +103,7 @@ const SHOTS: &[Row] = &[
     ("06-coast", Site::Coast, [0.0, 0.0], 1200.0, 40.0, -10.0, [35.0, 110.0]),
     ("07-sunset", Site::Coast, [0.0, 0.0], 260.0, 0.0, -2.0, [3.0, 12.0]),
     ("08-forest", Site::Forest, [0.0, -3000.0], 2500.0, 20.0, -14.0, [38.0, 130.0]),
-    ("09-forest-ground", Site::Forest, [-3000.0, 6000.0], 1.7, 200.0, 2.0, [28.0, -60.0]),
+    ("09-forest-ground", Site::Forest, [-3000.0, 4500.0], 1.7, 200.0, 2.0, [28.0, -60.0]),
     ("10-peak-ground", Site::Peak, [2600.0, -9600.0], 1.7, 300.0, 4.0, [24.0, -80.0]),
     ("11-shore-ground", Site::Beach, [0.0, 0.0], 1.7, 340.0, -2.0, [14.0, -60.0]),
     ("12-desert", Site::Desert, [0.0, 0.0], 300.0, 120.0, -6.0, [12.0, 70.0]),
@@ -110,6 +119,14 @@ const SHOTS: &[Row] = &[
     ("21-coast-orbit", Site::Coast, [0.0, 0.0], 1.5e6, 0.0, -70.0, [45.0, 0.0]),
     ("22-open-woodland", Site::Open, [0.0, 0.0], 900.0, 0.0, -20.0, [38.0, 110.0]),
     ("23-mixed-forest", Site::Temperate, [800.0, 3000.0], 1.7, 200.0, 4.0, [40.0, 80.0]),
+    ("24-dunes", Site::Dunes, [0.0, 0.0], 70.0, 30.0, -7.0, [14.0, -80.0]),
+    ("25-dunes-ground", Site::Dunes, [900.0, 400.0], 1.7, 60.0, 0.0, [22.0, 100.0]),
+    ("26-meadow", Site::Meadow, [0.0, 0.0], 1.7, 90.0, -1.0, [7.0, -50.0]),
+    ("27-hills", Site::Meadow, [0.0, 0.0], 220.0, 90.0, -12.0, [22.0, 80.0]),
+    ("28-alp", Site::Alp, [0.0, 0.0], 1.7, 0.0, 6.0, [16.0, 110.0]),
+    ("29-alp-high", Site::Alp, [0.0, 0.0], 900.0, 0.0, -8.0, [30.0, 100.0]),
+    ("30-lake", Site::Lake, [0.0, 0.0], 1.7, 60.0, -6.0, [35.0, 120.0]),
+    ("31-glacier", Site::Glacier, [0.0, 0.0], 40.0, 0.0, -12.0, [38.0, 100.0]),
 ];
 
 /// Views of what lies below the clouds, which would hide it.
@@ -138,6 +155,17 @@ impl Shot {
             .collect()
     }
 
+    /// Free views with semicolons between them.
+    pub fn several(text: &str) -> Vec<Self> {
+        let mut shots: Vec<_> = text.split(';').map(Self::free).collect();
+        if shots.len() > 1 {
+            for (i, shot) in shots.iter_mut().enumerate() {
+                shot.name = format!("free-{}", i + 1);
+            }
+        }
+        shots
+    }
+
     /// One free view: `site,east,north,clearance,heading,pitch,sun elevation,sun azimuth`,
     /// then optionally the seconds on the clock.
     pub fn free(text: &str) -> Self {
@@ -161,6 +189,22 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
     let n = maps.size;
     let padded = Padded(n);
     let mut best = (f32::NEG_INFINITY, DVec3::X);
+    if matches!(site, Site::Lake) {
+        for reach in &maps.rivers.reaches {
+            let Some((middle, level, width)) = reach.lake() else {
+                continue;
+            };
+            let (face, x, y) = Cells(n).split(Cells(n).index(middle));
+            let i = padded.at(face, x as isize, y as isize);
+            let mild = (maps.climate[i].warmth - 7.0).abs();
+            let score = maps.climate[i].relief * 900.0 - mild * 90.0 + maps.ground[i].trees * 200.0
+                - (width - 1200.0).abs() * 0.1;
+            if level > 40.0 && maps.ground[i].ice < 1.0 && score > best.0 {
+                best = (score, middle);
+            }
+        }
+        return best.1;
+    }
     for face in 0..6 {
         for y in (3..n - 3).step_by(2) {
             for x in (3..n - 3).step_by(2) {
@@ -214,6 +258,20 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
                     }
                     Site::Open if h > 100.0 && h < 1500.0 && temperature > 10.0 => {
                         (high - low).min(500.0) - (trees - 0.24).abs() * 6000.0
+                    }
+                    Site::Dunes if h > 60.0 && relief < 0.25 => {
+                        -rain * 2500.0 - (high - low).min(900.0) + temperature * 20.0
+                    }
+                    Site::Meadow
+                        if h > 80.0 && h < 1200.0 && (8.0..15.0).contains(&temperature) =>
+                    {
+                        maps.ground[i].grass * 900.0 - (trees - 0.22).abs() * 1200.0
+                            + (high - low).min(500.0) * 0.6
+                    }
+                    Site::Alp if h > 300.0 && ice < 1.0 && (3.0..9.0).contains(&temperature) => {
+                        maps.ground[i].grass * 500.0 + relief * 900.0 + (high - h).min(1800.0) * 0.6
+                            - rain.min(0.6) * -400.0
+                            - (trees - 0.25).abs() * 700.0
                     }
                     Site::Desert if h > 100.0 => {
                         -rain * 2500.0 + (high - low).min(900.0) + temperature * 20.0
@@ -531,6 +589,16 @@ pub fn run(
             let (place, seaward) = beach(gpu, renderer, direction);
             direction = place;
             heading += seaward;
+        } else if matches!(shot.site, Site::Lake) {
+            let (place, water) = lakeside(gpu, renderer, direction);
+            direction = place;
+            heading += water;
+        } else if matches!(shot.site, Site::Glacier) && shot.clearance < 100.0 {
+            let (place, ice) = overlook(gpu, renderer, direction);
+            direction = place;
+            heading += ice;
+        } else if matches!(shot.site, Site::Dunes) && shot.clearance < 100.0 {
+            direction = crest(gpu, renderer, direction);
         } else if shot.clearance < 3.0 {
             direction = foothold(gpu, renderer, direction, matches!(shot.site, Site::Coast));
         }
@@ -644,6 +712,88 @@ fn beach(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
     }
     println!("no beach within 18 km");
     (foothold(gpu, renderer, from, true), 0.0)
+}
+
+/// A spot on the shore of the lake whose middle is `from`, and the heading of the water.
+fn lakeside(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
+    let mut best = (f64::INFINITY, from, 0.0);
+    for turn in 0..16 {
+        let bearing = f64::from(turn) * 22.5;
+        let (s, c) = bearing.to_radians().sin_cos();
+        let out = |metres: f64| beside(from, [s * metres, c * metres]);
+        let line: Vec<_> = (0..200).map(|k| out(f64::from(k) * 20.0)).collect();
+        let found = renderer.tiles.survey(gpu, &line);
+        let Some(k) = (1..190).find(|&k| found[k - 1][1] > 0.0 && found[k][1] <= 0.0) else {
+            continue;
+        };
+        let rise = f64::from((found[k + 3][0] - found[k - 1][0]).abs()) + k as f64 * 0.01;
+        if rise < best.0 {
+            // The step the shore lies in, halved until it is found.
+            let [mut wet, mut dry] = [(k - 1) as f64 * 20.0, k as f64 * 20.0];
+            for _ in 0..6 {
+                let middle = (wet + dry) * 0.5;
+                if renderer.tiles.survey(gpu, &[out(middle)])[0][1] > 0.0 {
+                    wet = middle;
+                } else {
+                    dry = middle;
+                }
+            }
+            best = (rise, out(dry + 1.5), bearing + 180.0);
+        }
+    }
+    (best.1, best.2)
+}
+
+/// Rock a little above a glacier, and the heading of the ice.
+fn overlook(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> (DVec3, f64) {
+    let mut best = (0.0, from, 0.0);
+    for i in 0..500 {
+        let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
+        let r = 25_000.0 * (f64::from(i) / 500.0).sqrt();
+        let here = beside(from, [c * r, s * r]);
+        let ring = (0..8).flat_map(|k| [(k, 600.0), (k, 1800.0)]);
+        let ring: Vec<_> = ring
+            .map(|(k, r)| {
+                let (s, c) = (f64::from(k) * 45.0_f64).to_radians().sin_cos();
+                ([s * r, c * r], beside(here, [s * r, c * r]))
+            })
+            .collect();
+        let spots: Vec<_> = std::iter::once(here)
+            .chain(ring.iter().map(|r| r.1))
+            .collect();
+        let found = renderer.tiles.survey(gpu, &spots);
+        if found[0][2] > 1.0 {
+            continue;
+        }
+        let (mut toward, mut ice) = ([0.0, 0.0], 0.0);
+        for (spot, (offset, _)) in found[1..].iter().zip(&ring) {
+            let above = found[0][0] - spot[0];
+            if spot[2] > 1.5 && (60.0..700.0).contains(&above) {
+                toward = [toward[0] + offset[0], toward[1] + offset[1]];
+                ice += 1.0;
+            }
+        }
+        // Ice ahead, mountains behind.
+        let score = if ice > 9.0 { 18.0 - ice } else { ice };
+        if score > best.0 {
+            best = (score, here, toward[0].atan2(toward[1]).to_degrees());
+        }
+    }
+    (best.1, best.2)
+}
+
+/// The highest ground within some 600 metres.
+fn crest(gpu: &Gpu, renderer: &Renderer, from: DVec3) -> DVec3 {
+    let spots: Vec<_> = (0..400)
+        .map(|i| {
+            let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
+            let r = 600.0 * (f64::from(i) / 400.0).sqrt();
+            beside(from, [c * r, s * r])
+        })
+        .collect();
+    let heights = spots.chunks(8).flat_map(|some| renderer.probe(gpu, some));
+    let best = heights.zip(&spots).max_by(|a, b| a.0.total_cmp(&b.0));
+    *best.expect("spots to choose from").1
 }
 
 /// The gentlest dry ground within a kilometre and a half.

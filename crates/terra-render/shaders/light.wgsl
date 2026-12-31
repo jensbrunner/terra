@@ -204,7 +204,13 @@ fn river(at: vec3f, ray: vec3f, bed: vec3f, depth_: f32, l: Light, dither: f32) 
     let lod = log2(max(texel * 256.0 / sea.sheets[2].z, 1.0));
     let slope = ripple.yz * 0.40;
     let n = normalize(l.up - sea.east * slope.x - sea.north * slope.y);
-    let floor_ = vec3f(0.13, 0.105, 0.07) / PI * (l.sun * l.shadow * max(l.sun_mu, 0.0) + l.sky);
+    // Gravel and stones on the bed, seen through the ripples as far down as light goes.
+    var gravel = vec3f(0.13, 0.105, 0.07);
+    if (depth_ < 4.0 && distance < 300.0) {
+        let s = textureSampleLevel(materials, repeat, (q + sea.here.xy - slope * depth_ * 1.5) / 2.0, 1, max(log2(texel * 1024.0), 0.0));
+        gravel *= mix(1.0, 0.35 + 1.5 * s.a, smoothstep(4.0, 0.5, depth_));
+    }
+    let floor_ = gravel / PI * (l.sun * l.shadow * max(l.sun_mu, 0.0) + l.sky);
     let path = depth_ * (1.0 + 0.6 / max(dot(l.up, -ray), 0.3));
     return water(at, ray, n, floor_, path, FRESH, 0.0012 + 0.0025 * smoothstep(0.5, 6.0, lod) + 0.02 * smoothstep(3e3, 3e4, distance), 0.0, l, dither);
 }

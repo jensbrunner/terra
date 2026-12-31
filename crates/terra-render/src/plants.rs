@@ -589,12 +589,12 @@ fn log(detail: Detail) -> Model {
     m.finish(0.5)
 }
 
-fn stone(seed: u32, shape: Vec3) -> Model {
+fn stone(seed: u32, shape: Vec3, worn: f32, detail: Detail) -> Model {
     let mut m = Model::default();
     let mut dice = Dice(seed);
     // A sphere cut by random planes gives flat faces and worn edges.
-    let cuts: Vec<(Vec3, f32)> = (0..13)
-        .map(|_| (dice.direction(), dice.between(0.55, 0.86)))
+    let cuts: Vec<(Vec3, f32)> = (0..15)
+        .map(|_| (dice.direction(), dice.between(0.50, 0.84)))
         .collect();
     let surface = |d: Vec3| {
         let mut r = 1.0_f32;
@@ -603,13 +603,16 @@ fn stone(seed: u32, shape: Vec3) -> Model {
             if c > 0.05 {
                 let s = limit / c;
                 // Smooth minimum rounds the arrises.
-                let h = (0.5 + 0.5 * (r - s) / 0.07).clamp(0.0, 1.0);
-                r = r + (s - r) * h - 0.07 * h * (1.0 - h);
+                let h = (0.5 + 0.5 * (r - s) / worn).clamp(0.0, 1.0);
+                r = r + (s - r) * h - worn * h * (1.0 - h);
             }
         }
         d * r * shape
     };
-    let (rings, sides) = (12_u32, 18_u32);
+    let (rings, sides) = match detail {
+        Detail::Near => (26_u32, 40_u32),
+        Detail::Far => (10, 16),
+    };
     for i in 0..=rings {
         for j in 0..=sides {
             let direction = |i: f32, j: f32| {
@@ -618,7 +621,7 @@ fn stone(seed: u32, shape: Vec3) -> Model {
                 vec3(s * a.cos(), c, s * a.sin())
             };
             let d = direction((i as f32).clamp(0.02, rings as f32 - 0.02), j as f32);
-            let t = d.any_orthonormal_vector() * 0.05;
+            let t = d.any_orthonormal_vector() * 0.03;
             let b = d.cross(t);
             let n = (surface((d + t).normalize()) - surface((d - t).normalize()))
                 .cross(surface((d + b).normalize()) - surface((d - b).normalize()))
@@ -644,6 +647,114 @@ fn stone(seed: u32, shape: Vec3) -> Model {
         }
     }
     m.finish(shape.y * 1.6)
+}
+
+/// Tall grass gone to seed, with a few flowers among it.
+fn hay(detail: Detail) -> Model {
+    let near = detail == Detail::Near;
+    let (stalks, wide) = if near { (22, 1.0) } else { (8, 2.2) };
+    let mut m = Model::default();
+    let mut dice = Dice(78);
+    for stalk in 0..stalks {
+        let a = dice.roll() * std::f32::consts::TAU;
+        let r = dice.roll().sqrt() * 0.42;
+        let root = vec3(a.cos() * r, -0.03, a.sin() * r);
+        let b = a + dice.between(-1.2, 1.2);
+        // Two in three bear an ear, the others are long leaves at their feet.
+        let eared = stalk % 3 != 2;
+        let tall = if eared {
+            dice.between(0.62, 1.0)
+        } else {
+            dice.between(0.30, 0.55)
+        };
+        let lean = vec3(b.cos(), 0.0, b.sin()) * tall * dice.between(0.10, 0.34);
+        let turn = dice.roll() * std::f32::consts::TAU;
+        let side = vec3(turn.cos(), 0.0, turn.sin()) * wide;
+        let normal = (Vec3::Y * 1.2 + lean * 1.5).normalize();
+        let luck = dice.roll() * 0.78 + if eared { 0.22 } else { 0.0 };
+        // How high along the stalk, and how wide there, metres.
+        let rows: &[(f32, f32)] = match (eared, near) {
+            (true, true) => &[
+                (0.0, 0.0022),
+                (0.45, 0.0016),
+                (0.74, 0.0014),
+                (0.80, 0.0085),
+                (0.88, 0.0100),
+                (0.95, 0.0060),
+                (1.0, 0.0008),
+            ],
+            (true, false) => &[(0.0, 0.0024), (0.72, 0.0024), (0.85, 0.0100), (1.0, 0.0010)],
+            _ => &[(0.0, 0.0050), (0.5, 0.0042), (1.0, 0.0004)],
+        };
+        let first = m.corners.len();
+        let mut last: Option<[u32; 2]> = None;
+        for &(t, width) in rows {
+            let p = root + Vec3::Y * tall * (t - 0.10 * t * t * t) + lean * t * t * t.sqrt();
+            let open = 0.18 + 0.82 * t;
+            let sway = 0.075 * t * t;
+            let l = m.corner(
+                p - side * width,
+                normal,
+                Vec2::new(0.0, t),
+                BLADE,
+                open,
+                sway,
+            );
+            let r = m.corner(
+                p + side * width,
+                normal,
+                Vec2::new(1.0, t),
+                BLADE,
+                open,
+                sway,
+            );
+            if let Some([a, b]) = last {
+                m.indices.extend([a, b, l, b, r, l]);
+            }
+            last = Some([l, r]);
+        }
+        for c in &mut m.corners[first..] {
+            c.luck = luck;
+        }
+    }
+    // Spikes of blossom, a whorl above a whorl.
+    for _ in 0..if near { 5 } else { 2 } {
+        let a = dice.roll() * std::f32::consts::TAU;
+        let r = dice.roll().sqrt() * 0.36;
+        let top = dice.between(0.48, 0.80);
+        for k in 0..if near { 5 } else { 2 } {
+            let heart = vec3(a.cos() * r, top - k as f32 * 0.036, a.sin() * r);
+            let size = (0.016 + 0.004 * k as f32) * if near { 1.0 } else { 1.7 };
+            let tilt = (Vec3::Y + dice.direction() * 0.5).normalize();
+            let x = tilt.any_orthonormal_vector();
+            let z = tilt.cross(x);
+            let middle = m.corner(
+                heart + tilt * size * 0.5,
+                heart,
+                Vec2::ONE,
+                PETAL,
+                1.0,
+                0.045,
+            );
+            let rim: Vec<u32> = (0..5)
+                .map(|j| {
+                    let (s, c) = (j as f32 * std::f32::consts::TAU / 5.0).sin_cos();
+                    m.corner(
+                        heart + (x * c + z * s) * size,
+                        heart,
+                        Vec2::ONE,
+                        PETAL,
+                        1.0,
+                        0.045,
+                    )
+                })
+                .collect();
+            for j in 0..5 {
+                m.indices.extend([middle, rim[j], rim[(j + 1) % 5]]);
+            }
+        }
+    }
+    m.finish(1.0)
 }
 
 fn tuft(detail: Detail) -> Model {
@@ -716,7 +827,7 @@ fn tuft(detail: Detail) -> Model {
 }
 
 /// Every kind from close by, then from further off. Order matches the kinds in `plant.wgsl`.
-pub fn models() -> [[Model; 2]; 12] {
+pub fn models() -> [[Model; 2]; 13] {
     let oak = Habit {
         seed: 21,
         height: 13.5,
@@ -783,7 +894,7 @@ pub fn models() -> [[Model; 2]; 12] {
         skin: BROAD,
     };
     let both = |make: &dyn Fn(Detail) -> Model| [make(Detail::Near), make(Detail::Far)];
-    let rock = |seed, shape| both(&|_| stone(seed, shape));
+    let rock = |seed, shape, worn| both(&|d| stone(seed, shape, worn, d));
     [
         both(&spruce),
         both(&|d| leafy(&oak, d)),
@@ -794,14 +905,15 @@ pub fn models() -> [[Model; 2]; 12] {
         both(&bush),
         both(&fern),
         both(&log),
-        rock(31, vec3(1.0, 0.72, 0.86)),
-        rock(35, vec3(1.15, 0.42, 0.9)),
+        rock(31, vec3(1.0, 0.72, 0.86), 0.05),
+        rock(35, vec3(2.5, 1.35, 1.9), 0.018),
+        both(&hay),
         both(&tuft),
     ]
 }
 
 /// Radius and height of what stops a walker, for a model of size 1. Bushes and grass give way.
-pub const SOLID: [Option<[f64; 2]>; 12] = [
+pub const SOLID: [Option<[f64; 2]>; 13] = [
     Some([0.30, 14.0]),
     Some([0.36, 11.0]),
     Some([0.24, 7.0]),
@@ -812,7 +924,8 @@ pub const SOLID: [Option<[f64; 2]>; 12] = [
     None,
     Some([0.27, 0.42]),
     Some([0.86, 0.60]),
-    Some([0.95, 0.36]),
+    Some([1.9, 1.25]),
+    None,
     None,
 ];
 

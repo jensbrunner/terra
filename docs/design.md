@@ -120,6 +120,16 @@ pipelines, images and drawing.
   rounded hills between narrow hollows, in patches. Hollows stay shallow near the sea.
 - **Detail.** Below 250 m an erosion filter cuts gullies down the slope left by the octave
   before, and bare rock gets ledges.
+- **Rock.** Hard and soft beds, tilted and folded, stand out from a face by turns, and joints break it into blocks,
+  each tilted its own way. A block's height is a mean in which the nearest counts nearly alone; choosing the nearest
+  outright left combs of teeth. Colour follows the same beds. Lichen and moss grow where it rains.
+- **Dunes.** In the driest warm lowlands three sizes of dune ride on each other. Each is a train of waves with bent crests, a
+  long side to the wind and a lee side at the angle at which sand slides. The brink is only as sharp as a tile can show.
+  Whatever one size does to the next must be nothing at the foot of a lee side, where the next wave begins, or a wall stands there.
+- **Glaciers.** Lines of equal depth run along a valley glacier as its ice does, so rubble lies in bands along them, at
+  the rim and further in. Crevasses cross stretched ice.
+- **What the ground is** travels in one number, `Surface.crease`: -1 to 1 from gully to crest, -2 to -3 sand from the foot of a
+  dune to its crest, 3 to 4 ice from clean to covered in rubble.
 - **Materials.** `materials.wgsl` paints nine tileable textures of 2048 texels at startup,
   among them drawn blades of grass, leaf litter and bark. The ground
   shader mixes them by slope, temperature, rain, ice and drainage, and repeats each at
@@ -138,7 +148,8 @@ pipelines, images and drawing.
   Bark is a height map followed by the ray (`foliage.wgsl`); its contrast comes from light, not paint.
   Tufts keep the flower they bear in the low bits of their turn. Six kinds of tree: oaks and beeches, spruces
   in the cold, thorn trees in the dry, pines on dry ground, birches in groups toward the cold and at the edge of woods.
-  Below them ferns stand in drifts, and fallen trunks and branches lie, across the slope where there is one.
+  Tall grass in seed stands in drifts of its own. Great angular blocks lie below mountains and along the water, and stones stand in the shallows.
+  Below the trees ferns stand in drifts, and fallen trunks and branches lie, across the slope where there is one.
 - **Shadows.** Six cascades, each about four times as wide as the last. With four, trees a few hundred
   metres off were smaller than a texel and cast none. What lies wholly in a finer cascade is left out of
   the coarser ones. Near trees cast from their mesh, others from a card set behind the crown, or half of

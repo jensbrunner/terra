@@ -36,7 +36,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if (distance > limit * 1.04) { return; }
     let left = 1.0 - smoothstep(limit, limit * 1.04, distance);
     var fade = left;
-    if (kind == GRASS) {
+    if (kind >= HAY) {
         let thick = mix(1.0, 0.22, smoothstep(12.0, 60.0, distance));
         fade *= smoothstep(0.0, 0.06, thick - chance + 0.06);
         if (fade <= 0.0) { return; }
@@ -68,7 +68,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if (plain < 1.0) { show(2u * MESHES + kind, named(id.xy, plain, true)); }
         return;
     }
-    if (kind == GRASS || (kind == FERN && distance > 40.0) || (kind == LOG && distance > 90.0)) { return; }
+    if (kind >= HAY || (kind == FERN && distance > 40.0) || (kind == LOG && distance > 90.0)) { return; }
     let cascade = id.z - 1u;
     let texel = frame.shadow_texel[cascade].x;
     if (r < texel * 0.9) { return; }
@@ -81,6 +81,6 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if (r >= finer * 0.9 && all(abs(q.xy) < vec2f(0.87 - r / (finer * SHADOW_SIZE * 0.5)))) { return; }
     }
     // Only near shadows show single leaves.
-    let flat_ = kind < CARDS && distance > 70.0;
+    let flat_ = kind < CARDS && distance > 42.0;
     show(2u * MESHES + CARDS + cascade * (SHADED + CARDS) + select(0u, SHADED, flat_) + kind, named(id.xy, left, false));
 }

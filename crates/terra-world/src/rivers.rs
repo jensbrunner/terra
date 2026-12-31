@@ -56,6 +56,16 @@ pub struct Rivers {
     pub lists: Vec<u32>,
 }
 
+impl Reach {
+    /// The middle of it, the level of its water and its width, if it lies in a lake.
+    pub fn lake(&self) -> Option<(DVec3, f32, f32)> {
+        let width = self.width[0].min(self.width[1]);
+        let still = (self.level_a - self.level_b).abs() < 0.3 && width > 500.0;
+        let [a, b] = [self.a, self.b].map(|p| DVec3::from_array(p.map(f64::from)));
+        still.then(|| ((a + b).normalize(), self.level_a, width))
+    }
+}
+
 impl Rivers {
     /// Note in every cell of the maps which reaches can influence it. A cell left out is torn off from
     /// its neighbours, so the points tested lie closer together than cells do.

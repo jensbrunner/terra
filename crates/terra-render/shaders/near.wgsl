@@ -10,8 +10,8 @@ fn near(@builtin(global_invocation_id) id: vec3<u32>) {
     let grove = groves[id.y];
     let plant = pool[grove.slot * PER_GROVE + id.x];
     let kind = kind_of(plant.look);
-    if (plant.look == 0u || kind == BUSH || kind == FERN || kind == GRASS) { return; }
-    if (kind > BUSH && size_of(plant.look) < 0.45) { return; }
+    if (plant.look == 0u || kind == BUSH || kind == FERN || kind >= HAY) { return; }
+    if (kind > BUSH && size_of(plant.look) < select(0.45, 0.2, kind == SLAB)) { return; }
     let foot = grove.center + plant.at;
     if (dot(foot, foot) > 24.0 * 24.0) { return; }
     let i = atomicAdd(&found.count, 1u);
