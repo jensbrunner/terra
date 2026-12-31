@@ -44,6 +44,8 @@ impl Gpu {
                 max_storage_buffer_binding_size:
                     limits.max_storage_buffer_binding_size.min(1 << 30),
                 max_sampled_textures_per_shader_stage: 32,
+                max_storage_buffers_per_shader_stage:
+                    limits.max_storage_buffers_per_shader_stage.min(16),
                 ..Limits::default()
             },
             ..Default::default()
@@ -584,6 +586,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "grow",
     "home",
     "light",
+    "living",
     "luts",
     "maps",
     "march",
@@ -700,6 +703,7 @@ pub const MODULES: &[&str] = &[
     "grow",
     "home",
     "light",
+    "living",
     "luts",
     "materials",
     "mirror",

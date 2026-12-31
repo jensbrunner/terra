@@ -3,7 +3,8 @@
 use std::{fs, io, path::Path};
 
 use glam::{DVec2, DVec3};
-use terra_world::cube;
+use rayon::prelude::*;
+use terra_world::{cube, sphere::Cells};
 
 use terra_render::photo::write_png;
 use terra_world::carve::Maps;
@@ -117,4 +118,45 @@ pub fn sheet(
         }
     }
     write_png(out, [w, h], &sheet)
+}
+
+/// The whole planet flat, lit from the north-west, with its rivers.
+pub fn relief(cells: Cells, height: &[f32], worn: &[[f32; 2]], path: &Path) -> io::Result<()> {
+    let (w, h) = (4096_usize, 2048_usize);
+    let pixels: Vec<u8> = (0..w * h)
+        .into_par_iter()
+        .flat_map_iter(|p| {
+            let at = |x: f64, y: f64| {
+                let lon = (x / w as f64 * 360.0 - 180.0).to_radians();
+                let lat = (90.0 - y / h as f64 * 180.0).to_radians();
+                cells.index(DVec3::new(
+                    lat.cos() * lon.cos(),
+                    lat.cos() * lon.sin(),
+                    lat.sin(),
+                ))
+            };
+            let (x, y) = ((p % w) as f64 + 0.5, (p / w) as f64 + 0.5);
+            let i = at(x, y);
+            let z = height[i];
+            let color = if z <= 0.0 {
+                let deep = (1.0 + z / 5000.0).clamp(0.0, 1.0);
+                [20.0 + 60.0 * deep, 40.0 + 90.0 * deep, 90.0 + 90.0 * deep]
+            } else if worn[i][1] > 15.0 {
+                [40.0, 90.0, 200.0]
+            } else {
+                let fall = height[at(x - 1.5, y - 1.5)] - height[at(x + 1.5, y + 1.5)];
+                let light = (0.62 - fall / 1500.0).clamp(0.1, 1.2);
+                let high = (z / 4000.0).clamp(0.0, 1.0);
+                [
+                    120.0 + 110.0 * high,
+                    150.0 + 60.0 * high,
+                    90.0 + 130.0 * high,
+                ]
+                .map(|c| c * light)
+            };
+            let [r, g, b] = color.map(|c: f32| c.clamp(0.0, 255.0) as u8);
+            [r, g, b, 255]
+        })
+        .collect();
+    write_png(path, [w as u32, h as u32], &pixels)
 }

@@ -1,0 +1,31 @@
+# The living land
+
+The plan of 31 December 2026: the land is never made, it is always there and always changing. Four rules:
+
+1. **One lasting land.** Uplift, rivers, ice and sediment change the same rock. Nothing is carved afresh on arrival.
+2. **Matter is conserved.** What a river takes from a range fills a plain or a delta.
+3. **Every process has its clock.** At a given pace it is frozen, simulated, or in balance.
+4. **Compute only what can be seen changing.**
+
+## Steps, and what each must show before the next
+
+| | Step | Passes when |
+| --- | --- | --- |
+| 1 | 10 km land on the graphics card: uplift, rivers, sediment (`living.wgsl`) | a step costs about 2 ms a frame when spread out; rivers stay put; the land is sound after 1,000 million years |
+| 2 | Plates carry the land, landing starts from it, and it tells the plates what was worn | landing takes less than half as long; `life` stays healthy |
+| 3 | Rivers belong to the land; hills are shaped around them | no worse in `look walls` |
+| 4 | Dunes, bends, shores and forests move with time | seen in pictures at several paces; frame times hold |
+| 5 | Mountains differ by rock, rain, ice and age | pictures |
+| 6 | One river plain simulated locally, as a trial | kept only if it looks better than the formula |
+
+## How a step works
+
+The globe is shown by carrying two moments of the planet along with their rock and blending them (`epoch.wgsl`).
+The land does the same: it is worked out once for each moment, 4 million years apart, and kept as what
+rivers have taken from, or added to, the land the crust would make (`worn`). So it slides with its plate without
+being resampled every frame.
+
+A river bed is cut by a rule in which its new height is a straight function of the new height downstream. Straight functions chain:
+the rule of a cell and that of the cell below make one rule for two cells, then four, then eight. Twelve doublings solve
+every river on the planet at once, exactly, on any number of threads. Rain and sediment are summed the same way.
+Hollows find the lowest pass out of them, all at once, and join their neighbours until everything drains.

@@ -1,8 +1,7 @@
 //! Turns one instant of the globe into the world one can land on.
 //!
-//! The globe resolves about 10 km and knows nothing of rivers. It starts from the same land and
-//! lets rainfall-weighted rivers cut it with an implicit stream-power solver, coarse to fine. Then
-//! an ice age passes over it (`ice.rs`), and water finds its way over what that leaves.
+//! The land of the globe comes with its rivers and valleys, 10 km a cell (`living.wgsl` in `terra-render`).
+//! Here an ice age passes over it (`ice.rs`), and water finds its way over what that leaves.
 //! Everything the GPU later adds below 10 km hangs off these drainage networks.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -22,7 +21,7 @@ use crate::{
 /// Texels along a cube face edge of the maps a land is carved at.
 pub const SIZE: usize = 1024;
 
-/// Interior texels of the target land, before rivers cut it.
+/// Interior texels of the land as the globe shows it, rivers and all.
 pub struct Fields {
     pub size: usize,
     pub height: Vec<f32>,
@@ -218,58 +217,26 @@ pub(crate) fn route(cells: Cells, height: &[f32], rain: &[f32], carved: bool) ->
     }
 }
 
+/// Open the beds of rivers where the land, seen between two moments, has a cell standing in the way.
+/// Water then runs to the sea from everywhere; the hollows that hold lakes come from the ice.
+fn open_beds(cells: Cells, height: &mut [f32], rain: &[f32]) {
+    let flow = route(cells, height, rain, false);
+    for &i in flow.order.iter().rev() {
+        let i = i as usize;
+        let r = flow.receiver[i] as usize;
+        if height[r] > 0.0 {
+            height[r] = height[r].min((height[i] - 0.05).max(0.05));
+        }
+    }
+}
+
 pub fn carve(land: &Fields) -> Land {
     let size = land.size;
-    // What the land would look like if rivers did nothing; how hard it is; how much it rains.
     let climate_map =
         |of: fn(&Climate) -> f32| -> Vec<f32> { land.climate.iter().map(of).collect() };
     let soil_map = |of: fn(&Soil) -> f32| -> Vec<f32> { land.ground.iter().map(of).collect() };
-    let mut levels = vec![[
-        land.height.clone(),
-        soil_map(|s| s.hardness),
-        climate_map(|c| c.rain),
-    ]];
-    while levels.len() < 3 {
-        let last = levels.last().expect("starts with one");
-        let n = size >> (levels.len() - 1);
-        let next = [0, 1, 2].map(|k: usize| Cells(n).halve(&last[k]));
-        levels.push(next);
-    }
-    let mut height: Vec<f32> = Vec::new();
-    for (level, [target, hardness, rain]) in levels.iter().enumerate().rev() {
-        let n = size >> level;
-        height = if height.is_empty() {
-            target.clone()
-        } else {
-            // Keep the coarse valleys and add only the new octave of the target.
-            let coarse = Cells(n / 2).resize(&height, Cells(n));
-            coarse
-                .par_iter()
-                .zip(target)
-                .map(|(c, t)| {
-                    if *t <= 0.0 {
-                        *t
-                    } else {
-                        c.max(1.0) * 0.8 + t * 0.2
-                    }
-                })
-                .collect()
-        };
-        let km = (Cells(n).width_m() / 1000.0) as f32;
-        // Large valleys are found on the small grid, where a pass costs next to nothing.
-        for pass in 0..[4, 8, 24][level] {
-            let f = route(Cells(n), &height, rain, pass > 0);
-            for &i in &f.order {
-                let i = i as usize;
-                let r = f.receiver[i] as usize;
-                let base = height[r].max(0.0);
-                // Steady balance of uplift toward the target and incision toward the receiver.
-                let k = 0.030 * (1.6 - 1.2 * hardness[i]);
-                let cut = k * f.drained[i].sqrt() / km * 6.0;
-                height[i] = ((target[i].max(2.0) + cut * base) / (1.0 + cut)).max(base + 0.05);
-            }
-        }
-    }
+    let mut height = land.height.clone();
+    open_beds(Cells(size), &mut height, &climate_map(|c| c.rain));
     let warmth: Vec<f32> = (0..height.len())
         .into_par_iter()
         .map(|i| {

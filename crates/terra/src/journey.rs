@@ -21,7 +21,7 @@ type Leaving = Vec<JoinHandle<()>>;
 /// Rivers being carved, so the world on screen can be landed on.
 pub struct Carving {
     id: LandId,
-    worker: Worker<(), std::io::Result<(Uploaded, Land)>>,
+    worker: Worker<(), (Uploaded, Land, bool)>,
 }
 
 impl Carving {
@@ -44,16 +44,13 @@ impl Carving {
             for thread in leaving {
                 let _ = thread.join();
             }
-            let made = match store::known(id) {
-                Some(known) => Ok(known),
-                None => store::carve(id, &readback.read(&gpu)),
-            };
+            let known = store::known(id);
+            let new = known.is_none();
+            let (land, maps) = known.unwrap_or_else(|| store::carve(id, &readback.read(&gpu)));
             // Nobody listens once the window has closed.
-            let _ = answer.send(made.map(|(land, maps)| {
-                let mut world = Uploaded::new(&gpu, maps);
-                world.breathe(&gpu, &shape, salt);
-                (world, land)
-            }));
+            let mut world = Uploaded::new(&gpu, maps);
+            world.breathe(&gpu, &shape, salt);
+            let _ = answer.send((world, land, new));
         });
         Self { id, worker }
     }
@@ -71,10 +68,13 @@ pub struct Ages {
 }
 
 impl Ages {
-    /// With `keep`, a land that has changed is written down when it is left.
-    fn start(gpu: &Gpu, mut land: Land, id: LandId, keep: bool) -> Self {
+    /// A `new` land is written down at once; with `keep`, one that has changed also when it is left.
+    fn start(gpu: &Gpu, mut land: Land, id: LandId, new: bool, keep: bool) -> Self {
         let gpu = gpu.clone();
         let worker = Worker::start(Some(cores() / 2), move |asked, answer| {
+            if new && let Err(error) = store::remember(id, &mut land) {
+                eprintln!("the land was not saved: {error}");
+            }
             let mut changed = false;
             // Ends when the land is left and nobody asks any more.
             for spans in asked {
@@ -191,16 +191,15 @@ impl Travel {
             return None;
         };
         let made = match carving.worker.ready.try_recv() {
-            Ok(Ok((world, land))) => {
+            Ok((world, land, new)) => {
                 let found = Found {
                     world,
                     years: land.years,
                 };
-                let ages = Ages::start(gpu, land, carving.id, keep);
+                let ages = Ages::start(gpu, land, carving.id, new, keep);
                 self.at = Journey::Arriving(ages);
                 return Some(Ok(found));
             }
-            Ok(Err(error)) => Err(format!("This moment cannot be visited: {error}")),
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err(String::from("This moment cannot be visited."))
             }

@@ -13,6 +13,7 @@ mod globe;
 pub mod gpu;
 mod library;
 mod light;
+pub mod living;
 pub mod massif;
 mod materials;
 mod ocean;

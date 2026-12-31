@@ -2,6 +2,7 @@
 
 mod check;
 mod image;
+mod land;
 mod shots;
 
 use std::{fmt::Debug, path::PathBuf, str::FromStr};
@@ -27,6 +28,7 @@ look walls           search the land for torn ground, and photograph the worst, 
 look sound           what the planet sounds like in seven places, to build/look/sound
 look panel           the interface, to build/look/panel.png
 look film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat|peak] [--height m] [--pitch down] [--plates] [--still]
+look land            the living land over time: cost, health and steadiness, to build/look/land   [--until myr] [--every moments]
 look map | massif    debug pictures                  [--window lon,lat,span]
 look sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
@@ -78,7 +80,7 @@ fn main() {
         "massif" => return massif::picture("build/look/massif.png".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
         "shots" | "weather" | "hours" | "clouds" | "walls" | "check" | "ages" | "flight"
-        | "walk" | "panel" | "film" | "map" => {}
+        | "walk" | "panel" | "film" | "map" | "land" => {}
         _ => return println!("{HELP}"),
     }
     let mut id = LandId::default();
@@ -101,6 +103,11 @@ fn main() {
     renderer.await_clouds();
     match command {
         "film" => return film(&args, &gpu, renderer, id.seed, size, year),
+        "land" => {
+            let out = args.out("build/look/land");
+            let (until, every) = (args.number("--until", 100.0), args.number("--every", 5));
+            return land::run(&gpu, renderer, id.seed, until, every, &out).expect("write maps");
+        }
         "check" => {
             let same = check::run(&gpu, renderer, args.has("--keep")).expect("check");
             std::process::exit(i32::from(!same));

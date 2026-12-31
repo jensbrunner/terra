@@ -1,5 +1,7 @@
 //! The river network as smooth curves, binned on the maps grid for the terrain shader.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use crate::{
     PLANET_RADIUS_M, cube, noise,
     sphere::{Cells, Padded},
@@ -70,7 +72,7 @@ impl Rivers {
     /// Note in every cell of the maps which reaches can influence it. A cell left out is torn off from
     /// its neighbours, so the points tested lie closer together than cells do.
     pub(crate) fn file(&mut self, size: usize) {
-        const ACROSS: usize = 5;
+        const ACROSS: usize = 4;
         const POINTS: usize = ACROSS * ACROSS;
         let cells = Cells(size);
         let touched: Vec<([u32; POINTS], usize)> = self
@@ -98,23 +100,40 @@ impl Rivers {
                 (held, count)
             })
             .collect();
-        let mut bins = vec![0_u32; cells.count() + 1];
-        for (cells, count) in &touched {
+        let counts: Vec<AtomicU32> = (0..=cells.count()).map(|_| AtomicU32::new(0)).collect();
+        touched.par_iter().for_each(|(cells, count)| {
             for &cell in &cells[..*count] {
-                bins[cell as usize + 1] += 1;
+                counts[cell as usize + 1].fetch_add(1, Relaxed);
             }
-        }
+        });
+        let mut bins: Vec<u32> = counts.into_iter().map(AtomicU32::into_inner).collect();
         for i in 1..bins.len() {
             bins[i] += bins[i - 1];
         }
-        let mut next = bins.clone();
-        let mut lists = vec![0; *bins.last().expect("bins are never empty") as usize];
-        for (i, (cells, count)) in touched.iter().enumerate() {
-            for &cell in &cells[..*count] {
-                lists[next[cell as usize] as usize] = i as u32;
-                next[cell as usize] += 1;
+        let next: Vec<AtomicU32> = bins.iter().map(|&b| AtomicU32::new(b)).collect();
+        let listed = *bins.last().expect("bins are never empty") as usize;
+        let lists: Vec<AtomicU32> = (0..listed).map(|_| AtomicU32::new(0)).collect();
+        touched
+            .par_iter()
+            .enumerate()
+            .for_each(|(i, (cells, count))| {
+                for &cell in &cells[..*count] {
+                    lists[next[cell as usize].fetch_add(1, Relaxed) as usize]
+                        .store(i as u32, Relaxed);
+                }
+            });
+        let mut lists: Vec<u32> = lists.into_iter().map(AtomicU32::into_inner).collect();
+        // Threads came in any order; the same land must always have the same lists.
+        let mut rest = &mut lists[..];
+        let mut shares = Vec::new();
+        for ends in bins.windows(2) {
+            let (share, more) = rest.split_at_mut((ends[1] - ends[0]) as usize);
+            if share.len() > 1 {
+                shares.push(share);
             }
+            rest = more;
         }
+        shares.into_par_iter().for_each(<[u32]>::sort_unstable);
         (self.bins, self.lists) = (bins, lists);
     }
 }
@@ -245,15 +264,19 @@ pub(crate) fn trace(
         )
     };
     // How even the country is over some 10 km: 0 in mountains, 1 on a plain.
-    let flatness = |at: DVec3| {
+    let evenness = |i: usize| {
+        let at = cells.direction(i);
         let (east, north) = cube::tangent(at);
         let around = [east, -east, north, -north]
             .map(|way| padded.sample(surface, (at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
         let relief = around.iter().copied().fold(f32::MIN, f32::max)
             - around.iter().copied().fold(f32::MAX, f32::min);
         let t = ((relief - 60.0) / 500.0).clamp(0.0, 1.0);
-        f64::from(1.0 - t * t * (3.0 - 2.0 * t))
+        1.0 - t * t * (3.0 - 2.0 * t)
     };
+    let even: Vec<f32> = (0..cells.count()).into_par_iter().map(evenness).collect();
+    let even = padded.pad(&even);
+    let flatness = |at: DVec3| f64::from(padded.sample(&even, at));
     // A shift that depends on the place alone, so rivers that meet still meet. It stays gentle
     // enough not to fold the map over, or a river would cross itself.
     let wander = |at: DVec3| {

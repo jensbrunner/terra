@@ -97,29 +97,6 @@ impl Cells {
     pub fn width_m(self) -> f64 {
         PLANET_RADIUS_M * std::f64::consts::FRAC_PI_2 / self.0 as f64
     }
-
-    /// Average of each block of four cells, on a sphere of half as many along an edge.
-    pub fn halve(self, field: &[f32]) -> Vec<f32> {
-        let half = Cells(self.0 / 2);
-        (0..half.count())
-            .into_par_iter()
-            .map(|i| {
-                let (face, x, y) = half.split(i);
-                let at = |dx: usize, dy: usize| field[self.at(face, 2 * x + dx, 2 * y + dy)];
-                (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25
-            })
-            .collect()
-    }
-
-    /// A smooth field, taken at the cells of a finer or coarser sphere.
-    pub fn resize(self, field: &[f32], to: Cells) -> Vec<f32> {
-        let padded = Padded(self.0);
-        let map = padded.pad(field);
-        (0..to.count())
-            .into_par_iter()
-            .map(|i| padded.sample(&map, to.direction(i)))
-            .collect()
-    }
 }
 
 /// The same cells with a gutter around every face.

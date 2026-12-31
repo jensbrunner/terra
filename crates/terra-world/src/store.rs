@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Bump whenever carving, the maps of a land or the layout of either file changes.
-const CACHE_VERSION: u32 = 24;
+const CACHE_VERSION: u32 = 25;
 /// Lands kept on disk.
 const KEPT: usize = 5;
 
@@ -70,20 +70,23 @@ pub fn known(id: LandId) -> Option<(Land, Maps)> {
     Some((land, maps))
 }
 
-/// Carve rivers into an instant of the globe, and remember the result.
-pub fn carve(id: LandId, fields: &carve::Fields) -> io::Result<(Land, Maps)> {
+/// Make the land of an instant of the globe. [`remember`] writes it down.
+pub fn carve(id: LandId, fields: &carve::Fields) -> (Land, Maps) {
     let started = Instant::now();
-    let mut land = carve::carve(fields);
-    let mut maps = land.maps();
+    let land = carve::carve(fields);
+    let maps = land.maps();
     println!(
         "carved year {} million in {:.1} s",
         id.age_myr,
         started.elapsed().as_secs_f32()
     );
-    keep(id, &mut land)?;
-    write(&path(id, "maps"), &mut maps)?;
-    prune(&cache_directory())?;
-    Ok((land, maps))
+    (land, maps)
+}
+
+/// Write a new land down, so that the next visit finds it. Its maps follow at that visit.
+pub fn remember(id: LandId, land: &mut Land) -> io::Result<()> {
+    keep(id, land)?;
+    prune(&cache_directory())
 }
 
 /// Write the land down as it is now. Its maps are drawn again at the next visit.

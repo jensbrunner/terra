@@ -338,7 +338,11 @@ fn carve(gpu: &Gpu, renderer: &mut Renderer, life: &Life, id: LandId) -> (Land, 
     life.wait(now);
     renderer.painter.show(gpu, life, now, None);
     let fields = renderer.painter.read_back(gpu).read(gpu);
-    store::carve(id, &fields).expect("carve the world")
+    let (mut land, maps) = store::carve(id, &fields);
+    let started = Instant::now();
+    store::remember(id, &mut land).expect("save the world");
+    println!("written down in {:.1} s", started.elapsed().as_secs_f32());
+    (land, maps)
 }
 
 /// The carved maps of an instant of this life, saved or made now.
