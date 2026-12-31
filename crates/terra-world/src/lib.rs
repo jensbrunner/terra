@@ -15,6 +15,7 @@ pub mod noise;
 pub mod planet;
 pub mod plates;
 pub mod record;
+pub mod region;
 pub mod rivers;
 pub mod sphere;
 pub mod store;

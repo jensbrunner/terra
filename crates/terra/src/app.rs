@@ -30,6 +30,7 @@ use terra_render::{
 };
 use terra_world::{
     life::{self, Life},
+    region::Region,
     store::LandId,
 };
 
@@ -47,6 +48,8 @@ pub struct Options {
     /// Press P at this frame, and start at this height in metres; for smoke tests as well.
     pub toggle: Option<u32>,
     pub height: Option<f64>,
+    /// Country worn down by water, to stand over at first: a trial.
+    pub region: Option<Region>,
 }
 
 impl Options {
@@ -75,12 +78,16 @@ const WATCH_START: f64 = 2_500_000.0;
 const WATCH_STOP: f64 = 1_600_000.0;
 /// Where watching begins.
 const VANTAGE: f64 = 11_000_000.0;
+/// How high above the sea a region is first seen from.
+const ABOVE_REGION: f64 = 5_000.0;
 
 struct App {
     options: Options,
     life: Life,
     /// Whether the planet has grown up and can be seen.
     begun: bool,
+    /// Set down over the region it was started with.
+    brought: bool,
     travel: Travel,
     clock: Clock,
     /// The time on screen. It stays behind while land is too slow to be drawn anew.
@@ -107,7 +114,8 @@ struct App {
 
 pub fn run(options: Options) {
     terra_world::meander::prepare();
-    let site = DVec3::new(0.7, 0.5, 0.35).normalize();
+    let site =
+        (options.region.as_ref()).map_or(DVec3::new(0.7, 0.5, 0.35).normalize(), |r| r.center);
     let events = EventLoop::new().expect("create event loop");
     events.set_control_flow(ControlFlow::Poll);
     let hours = 12.0 - site.y.atan2(site.x) / std::f64::consts::TAU * 24.0 - 3.0;
@@ -116,15 +124,21 @@ pub fn run(options: Options) {
     let mut state = State::new(world.seed);
     if let Some(hand) = options.hand {
         state.pace.hand = hand.clamp(0.0, 1.0);
+    } else if options.region.is_some() {
+        state.pace.hand = 0.0;
     }
     // A scripted run makes no noise and leaves no trace.
     let scripted = options.frames.is_some();
     state.muted = scripted;
-    let height = options.height.unwrap_or(VANTAGE);
+    let height = match options.region {
+        Some(_) => WATCH_FLOOR,
+        None => options.height.unwrap_or(VANTAGE),
+    };
     let mut app = App {
         life: Life::open(world.seed, options.keeps()),
         options,
         begun: false,
+        brought: false,
         travel: Travel::default(),
         clock: Clock::new(hours),
         scene: 0.0,
@@ -270,6 +284,10 @@ impl App {
                 self.state.growing = Some(self.life.grown());
                 return;
             };
+            let at = match &self.options.region {
+                Some(_) => f64::from(self.options.world.age_myr),
+                None => at,
+            };
             self.begun = true;
             if self.pilot.altitude() > WATCH_START
                 && let Some(moment) = self.life.moment((at / life::EVERY) as i64)
@@ -329,6 +347,12 @@ impl App {
         }
         match self.travel.found(&session.gpu, self.options.keeps()) {
             Some(Ok(found)) => {
+                // A region belongs to the moment it was made for.
+                if let Some(region) = &self.options.region {
+                    let same = self.life.seed == self.options.world.seed
+                        && self.scene as u32 == self.options.world.age_myr;
+                    session.renderer.lay(&session.gpu, same.then_some(region));
+                }
                 session.renderer.settle_on(&session.gpu, found.world);
                 self.clock.take_up(found.years, self.state.pace.hand);
             }
@@ -466,6 +490,14 @@ impl App {
                     .stream(&session.gpu, &view.camera, view.clearance, 24);
                 if left == 0 && !session.renderer.tiles.tree.leaves.is_empty() {
                     self.travel.arrive();
+                    // Straight down to a region, the first time.
+                    if let Some(region) = &self.options.region
+                        && !std::mem::replace(&mut self.brought, true)
+                    {
+                        let height = self.options.height.unwrap_or(ABOVE_REGION);
+                        self.pilot = Pilot::new(region.center, height, 30.0, -20.0);
+                        self.fresh = 0;
+                    }
                     println!(
                         "arrived in year {:.0} million in frame {}",
                         self.scene, self.frame

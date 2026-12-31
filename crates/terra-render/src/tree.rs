@@ -71,6 +71,9 @@ impl TileKey {
     }
 }
 
+/// Where a patch lies that is in no region, metres.
+const FAR_M: f32 = 1e9;
+
 /// Mirror of `Patch` in `terrain.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -102,6 +105,20 @@ const DUNES: [(usize, f64, f64); 3] = [(3, 0.004, 0.02), (5, 0.07, 0.05), (7, 0.
 const STRIDE: f64 = 0.006;
 
 impl Patch {
+    /// Where it lies in the region around `center`, if there is one near.
+    pub fn within(mut self, center: Option<DVec3>) -> Self {
+        let point = Vec4::from(self.center).truncate().as_dvec3()
+            + Vec4::from(self.center_low).truncate().as_dvec3();
+        if let Some(center) = center
+            && point.normalize().dot(center) > 0.9
+        {
+            let (east, north) = cube::tangent(center);
+            self.center[3] = point.dot(east) as f32;
+            self.center_low[3] = point.dot(north) as f32;
+        }
+        self
+    }
+
     /// With its dunes where they have wandered to.
     pub fn wandered(mut self, drift: &[f64; 3]) -> Self {
         for ((octave, _, _), way) in DUNES.iter().zip(drift) {
@@ -138,10 +155,10 @@ impl Patch {
             maps: maps as f32,
             cells,
             fractions,
-            center: point.as_vec3().extend(0.0).to_array(),
+            center: point.as_vec3().extend(FAR_M).to_array(),
             center_low: (point - point.as_vec3().as_dvec3())
                 .as_vec3()
-                .extend(0.0)
+                .extend(FAR_M)
                 .to_array(),
         }
     }
@@ -205,6 +222,8 @@ pub struct Stand {
 
 pub struct TileTree {
     pub maps: Maps,
+    /// Middle of the country laid over the maps.
+    pub region: Option<DVec3>,
     slots: HashMap<TileKey, Slot>,
     free: Vec<u32>,
     clock: u64,
@@ -222,6 +241,7 @@ impl TileTree {
     pub fn new(maps: Maps, layers: u32) -> Self {
         Self {
             maps,
+            region: None,
             slots: HashMap::new(),
             free: (0..layers).rev().collect(),
             clock: 0,
@@ -436,6 +456,7 @@ impl TileTree {
             self.maps.size,
         )
         .wandered(&self.drift)
+        .within(self.region)
     }
 
     fn evict(&mut self) -> Option<u32> {

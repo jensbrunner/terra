@@ -18,6 +18,7 @@ use crate::{
     gpu::{Gpu, Layout, Raster, Slot, dispatch, on_read},
     massif,
     probe::{Ground, Sounding},
+    region::Laid,
     tree::{Leaf, Patch, TileKey, TileTree},
 };
 
@@ -92,6 +93,7 @@ pub struct Tiles {
     groups: [Layout; 3],
     pipelines: Pipelines,
     massif: TextureView,
+    region: Laid,
     indices: Buffer,
     /// Where the grids with every vertex, every second and every fourth begin, and the last ends.
     grids: [u32; 4],
@@ -130,6 +132,9 @@ impl Tiles {
                 ("river_bins", Slot::Read),
                 ("river_lists", Slot::Read),
                 ("massif", Slot::FloatArray),
+                ("region", Slot::Read),
+                ("region_height", Slot::DataArray),
+                ("region_water", Slot::DataArray),
             ]),
             gpu.layout(&[
                 ("heights_out", Slot::StoreArray(TextureFormat::Rg32Float)),
@@ -197,7 +202,8 @@ impl Tiles {
             ],
         );
         let probe_group = gpu.bind(&groups[2], &[("result", probe_out.as_entire_binding())]);
-        let patch_group = patch_group(gpu, &groups[0], &world, &patches, &massif);
+        let region = Laid::none(gpu);
+        let patch_group = patch_group(gpu, &groups[0], &world, &patches, &massif, &region);
         Self {
             tree: TileTree::new(world.maps, TILE_LAYERS),
             blank: world.textures,
@@ -207,6 +213,7 @@ impl Tiles {
             groups,
             pipelines,
             massif,
+            region,
             indices,
             grids,
             patches,
@@ -237,12 +244,25 @@ impl Tiles {
 
     /// Bind another state of the land.
     pub fn bind_land(&mut self, gpu: &Gpu, world: &Uploaded) {
-        self.patch_group = patch_group(gpu, &self.groups[0], world, &self.patches, &self.massif);
+        self.patch_group = patch_group(
+            gpu,
+            &self.groups[0],
+            world,
+            &self.patches,
+            &self.massif,
+            &self.region,
+        );
+    }
+
+    /// Lay a region over the land from the next `settle_on` on, or take it away.
+    pub fn lay(&mut self, region: Laid) {
+        self.region = region;
     }
 
     /// Start over on other land.
     pub fn settle_on(&mut self, maps: Maps) {
         self.tree = TileTree::new(maps, TILE_LAYERS);
+        self.tree.region = self.region.center;
         // Tiles of the old world still on their way must not land in the new one.
         self.finished = mpsc::channel();
         self.probed = mpsc::channel();
@@ -330,7 +350,9 @@ impl Tiles {
             let patches: Vec<_> = located
                 .iter()
                 .map(|(face, uv)| {
-                    Patch::new(*face, *uv, half, spacing, layer, maps).wandered(&self.tree.drift)
+                    Patch::new(*face, *uv, half, spacing, layer, maps)
+                        .wandered(&self.tree.drift)
+                        .within(self.tree.region)
                 })
                 .collect();
             gpu.queue
@@ -364,7 +386,7 @@ impl Tiles {
     fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Buffer {
         let patches: Vec<_> = directions
             .iter()
-            .map(|d| Patch::at(*d, self.tree.maps.size))
+            .map(|d| Patch::at(*d, self.tree.maps.size).within(self.tree.region))
             .collect();
         gpu.queue
             .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
@@ -441,6 +463,7 @@ fn patch_group(
     world: &Uploaded,
     patches: &Buffer,
     massif: &TextureView,
+    region: &Laid,
 ) -> BindGroup {
     let view = BindingResource::TextureView;
     gpu.bind(
@@ -454,6 +477,9 @@ fn patch_group(
             ("river_bins", world.rivers[1].as_entire_binding()),
             ("river_lists", world.rivers[2].as_entire_binding()),
             ("massif", view(massif)),
+            ("region", region.frame.as_entire_binding()),
+            ("region_height", view(&region.height)),
+            ("region_water", view(&region.water)),
         ],
     )
 }

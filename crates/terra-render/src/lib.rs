@@ -22,6 +22,7 @@ pub mod photo;
 mod plants;
 mod post;
 pub mod probe;
+mod region;
 mod scene;
 #[cfg(test)]
 mod shader_check;
@@ -197,6 +198,12 @@ impl Renderer {
         self.bind_world(gpu, &world);
         self.tiles.settle_on(world.maps);
         self.flora.uproot();
+    }
+
+    /// Have a worn-down region lie over the land from the next [`Self::settle_on`] on, or none.
+    pub fn lay(&mut self, gpu: &Gpu, region: Option<&terra_world::region::Region>) {
+        let laid = region.map_or_else(|| region::Laid::none(gpu), |r| region::Laid::new(gpu, r));
+        self.tiles.lay(laid);
     }
 
     /// The noise that shapes clouds, for [`Uploaded::breathe`].

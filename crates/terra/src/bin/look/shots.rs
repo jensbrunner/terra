@@ -27,6 +27,7 @@ use terra_world::{
     carve::{Climate, Maps, Soil},
     land::Land,
     life::Life,
+    region::Region,
     store::{self, LandId},
 };
 
@@ -78,6 +79,15 @@ const SITES: [Site; 20] = {
         Dunes, Meadow, Alp, Tables, Ribs, Old, Lake, Hills,
     ]
 };
+
+impl Site {
+    fn named(name: &str) -> Self {
+        SITES
+            .into_iter()
+            .find(|s| format!("{s:?}").eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("unknown site {name}"))
+    }
+}
 
 #[derive(Clone)]
 pub struct Shot {
@@ -178,10 +188,7 @@ impl Shot {
     /// then optionally the seconds on the clock.
     pub fn free(text: &str) -> Self {
         let (site, numbers) = text.split_once(',').expect("--at expects site,numbers");
-        let site = SITES
-            .into_iter()
-            .find(|s| format!("{s:?}").eq_ignore_ascii_case(site))
-            .unwrap_or_else(|| panic!("unknown site {site}"));
+        let site = Site::named(site);
         let n: Vec<f64> = numbers
             .split(',')
             .map(|n| n.parse().expect("--at expects numbers after the site"))
@@ -316,6 +323,22 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
         }
     }
     best.1
+}
+
+/// Wear down the country around a site and keep it for `--region`; drafts are only drawn.
+pub fn region(renderer: &Renderer, site: &str, side: usize, seed: i32) {
+    let maps = &renderer.tiles.tree.maps;
+    let center = find(maps, Site::named(site));
+    let region = Region::carve(maps, center, side, seed);
+    for (k, name) in ["wide", "near"].iter().enumerate() {
+        let path = format!("build/look/region-{site}-{name}.png");
+        super::image::country(&region, k, 0, path.as_ref());
+        let path = format!("build/look/region-{site}-{name}-close.png");
+        super::image::country(&region, k, side / 4, path.as_ref());
+    }
+    if side == terra_world::region::SIDE {
+        region.write(&Region::path(site)).expect("keep the region");
+    }
 }
 
 /// Where a new session starts: wooded land that shows green, relief and sea.
@@ -995,7 +1018,8 @@ pub fn weather(
 pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], scale: f32) {
     const FRAMES: u32 = 1200;
     let studio = Studio::new(gpu, renderer.output, size);
-    let site = find(&renderer.tiles.tree.maps, Site::Coast);
+    let tree = &renderer.tiles.tree;
+    let site = (tree.region).unwrap_or_else(|| find(&tree.maps, Site::Coast));
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
     let mut cpu = Vec::new();
     let mut prepared = Vec::new();
@@ -1191,7 +1215,18 @@ pub fn walls(
         .map(|i| cells.direction(i))
         .collect();
     let stride = (places.len() / PLACES).max(1);
-    let places: Vec<_> = places.into_iter().step_by(stride).collect();
+    let mut places: Vec<_> = places.into_iter().step_by(stride).collect();
+    // Of a region all of it, with the seams around it and around its middle.
+    if let Some(center) = renderer.tiles.tree.region {
+        places = (0..48 * 48)
+            .map(|k| {
+                beside(
+                    center,
+                    [k % 48, k / 48].map(|c| (f64::from(c) - 23.5) * 2_100.0),
+                )
+            })
+            .collect();
+    }
     let started = Instant::now();
     let mut found = renderer.tiles.walls(gpu, &places, HALF);
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
