@@ -10,9 +10,10 @@ const PLANTED_TILES: f32 = 16384.0;  // planted tiles along one side of a cube f
 struct Crown { found: bool, normal: vec3f, color: vec3f, deep: f32 };
 
 // Height, middle of the crown, half width and half height of the crown, as shares of the height.
-const SHAPES: array<vec4f, 4> = array<vec4f, 4>(
+const SHAPES: array<vec4f, 6> = array<vec4f, 6>(
     vec4f(17.0, 0.46, 0.15, 0.46), vec4f(13.5, 0.64, 0.36, 0.33),
-    vec4f(8.5, 0.72, 0.42, 0.26), vec4f(17.0, 0.64, 0.33, 0.35));
+    vec4f(8.5, 0.72, 0.42, 0.26), vec4f(17.0, 0.64, 0.33, 0.35),
+    vec4f(19.0, 0.76, 0.20, 0.23), vec4f(14.5, 0.63, 0.22, 0.36));
 
 // `toward` points from the ground to the eye. `sunk` is how much of the trees the raised ground hides.
 fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f, distance: f32, c: Cover, patches: f32, sunk: f32) -> Crown {
@@ -65,7 +66,7 @@ fn crown_at(t: Tile, angle: vec2f, q: vec3f, up: vec3f, n: vec3f, toward: vec3f,
             if (at <= max(nearest, 0.0)) { continue; }
             nearest = at;
             let ball = (ray * at - middle) / wide;
-            let needles = select(needles_at(c.temperature), 1.0, kind == 0u);
+            let needles = select(needles_at(c.temperature), 1.0, evergreen(kind));
             let color = leaves_now(tree_color(c, kind, r), season_at(up, c.temperature), needles, h.x);
             best = Crown(true, normalize(ball + up * dot(ball, up) * squeeze), color, 0.5 - 0.5 * dot(ball, up));
         }

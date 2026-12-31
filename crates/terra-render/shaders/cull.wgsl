@@ -30,7 +30,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let distance = length(c);
     // Thin out toward the limit instead of ending at a line.
     // Trees use a number that crowns.wgsl knows too, so a painted twin starts where each one ends.
-    let chance = select(hash3(vec3<i32>(vec3<u32>(id.x, plant.look, 5u))).x, turn_of(plant.look) / 6.2831853, kind < 4u);
+    let chance = select(hash3(vec3<i32>(vec3<u32>(id.x, plant.look, 5u))).x, turn_of(plant.look) / 6.2831853, kind < BUSH);
     // Each fades out over the last few metres of its own limit.
     let limit = k.range * mix(0.55, 1.0, chance);
     if (distance > limit * 1.04) { return; }
@@ -68,7 +68,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if (plain < 1.0) { show(2u * MESHES + kind, named(id.xy, plain, true)); }
         return;
     }
-    if (kind == GRASS) { return; }
+    if (kind == GRASS || (kind == FERN && distance > 40.0) || (kind == LOG && distance > 90.0)) { return; }
     let cascade = id.z - 1u;
     let texel = frame.shadow_texel[cascade].x;
     if (r < texel * 0.9) { return; }
@@ -82,5 +82,5 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Only near shadows show single leaves.
     let flat_ = kind < CARDS && distance > 70.0;
-    show(2u * MESHES + CARDS + cascade * (7u + CARDS) + select(0u, 7u, flat_) + kind, named(id.xy, left, false));
+    show(2u * MESHES + CARDS + cascade * (SHADED + CARDS) + select(0u, SHADED, flat_) + kind, named(id.xy, left, false));
 }

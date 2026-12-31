@@ -12,7 +12,7 @@ use wgpu::*;
 use terra::{
     ear::{Around, Ear},
     pace,
-    pilot::{EYE_M, Input, Pilot},
+    pilot::{EYE_M, Input, Pilot, STEP_M},
     sound::Scene,
     ui::{self, Overlay, State},
 };
@@ -109,6 +109,7 @@ const SHOTS: &[Row] = &[
     ("20-ocean-orbit", Site::Coast, [0.0, 0.0], 6.0e6, 0.0, -90.0, [45.0, 0.0]),
     ("21-coast-orbit", Site::Coast, [0.0, 0.0], 1.5e6, 0.0, -70.0, [45.0, 0.0]),
     ("22-open-woodland", Site::Open, [0.0, 0.0], 900.0, 0.0, -20.0, [38.0, 110.0]),
+    ("23-mixed-forest", Site::Temperate, [800.0, 3000.0], 1.7, 200.0, 4.0, [40.0, 80.0]),
 ];
 
 /// Views of what lies below the clouds, which would hide it.
@@ -890,6 +891,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
             };
             let goal = solids
                 .iter()
+                .filter(|s| s.height > STEP_M)
                 .map(ahead)
                 .filter(|(x, z)| *z > 0.0 && x.hypot(*z) > 4.0)
                 .min_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
@@ -907,6 +909,7 @@ pub fn walk(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2]) {
         let up = pilot.position.normalize();
         let gap = solids
             .iter()
+            .filter(|s| s.height > STEP_M)
             .map(|s| {
                 let d = pilot.position - s.foot;
                 (d - up * d.dot(up)).length() - s.radius

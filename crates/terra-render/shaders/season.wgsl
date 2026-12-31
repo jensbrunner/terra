@@ -32,6 +32,10 @@ fn leaves_now(color: vec3f, s: Season, needles: f32, luck: f32) -> vec3f {
 }
 // Heat keeps its leaves all year; so does the taiga.
 fn needles_at(temperature: f32) -> f32 { return max(1.0 - smoothstep(5.0, 10.0, temperature), smoothstep(15.0, 19.0, temperature)); }
+const SPRUCE: u32 = 0u;
+const PINE: u32 = 4u;
+const BIRCH: u32 = 5u;
+fn evergreen(kind: u32) -> bool { return kind == SPRUCE || kind == PINE; }
 fn straw_now(color: vec3f, s: Season, temperature: f32) -> vec3f {
     return mix(color, vec3f(0.150, 0.120, 0.058), max(s.bare, s.turning * 0.5) * 0.65 * (1.0 - smoothstep(15.0, 19.0, temperature)));
 }

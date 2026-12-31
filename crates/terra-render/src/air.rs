@@ -320,25 +320,29 @@ impl Air {
             let groups = stride(CELLS as u32).div_ceil(8);
             pass.dispatch_workgroups(groups, groups, 6);
         });
-        for _ in 0..ALONE / 10 {
+        for _ in 0..ALONE / 4 {
             portion(self, &mut |air, pass| {
-                (0..10 * STEPS).for_each(|_| air.work(gpu, pass, Work::Flow));
+                (0..4 * STEPS).for_each(|_| air.work(gpu, pass, Work::Flow));
             });
         }
         // The first moisture is what the ground asks for.
         let works = works();
         let moves: Vec<_> = works.iter().copied().filter(Work::moves).collect();
         for _ in 0..MOVED {
-            portion(self, &mut |air, pass| {
-                moves.iter().for_each(|w| air.work(gpu, pass, *w));
-                air.beats += 1;
-            });
+            for some in moves.chunks(moves.len().div_ceil(3)) {
+                portion(self, &mut |air, pass| {
+                    some.iter().for_each(|w| air.work(gpu, pass, *w))
+                });
+            }
+            self.beats += 1;
         }
         for _ in 0..2 {
-            portion(self, &mut |air, pass| {
-                works.iter().for_each(|w| air.work(gpu, pass, *w));
-                air.beats += 1;
-            });
+            for some in works.chunks(4) {
+                portion(self, &mut |air, pass| {
+                    some.iter().for_each(|w| air.work(gpu, pass, *w))
+                });
+            }
+            self.beats += 1;
         }
         self.learn(gpu);
     }

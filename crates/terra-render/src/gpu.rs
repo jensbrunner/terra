@@ -20,6 +20,9 @@ pub struct Gpu {
     background: Arc<Mutex<()>>,
 }
 
+/// Bytes handed to the card at once by the `trickled` ones; a multiple of what buffers are copied in.
+const SLICE: usize = 2 << 20;
+
 impl Gpu {
     pub fn new(instance: &Instance, surface: Option<&Surface>) -> Self {
         let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
@@ -123,6 +126,67 @@ impl Gpu {
             util::TextureDataOrder::LayerMajor,
             texels,
         )
+    }
+
+    /// Like [`Self::painted`] with one level, but handed over in slices with pauses between, from a
+    /// thread in the background: all at once a large one holds up the picture.
+    pub fn trickled(
+        &self,
+        label: &str,
+        size: [u32; 3],
+        format: TextureFormat,
+        texels: &[u8],
+    ) -> Texture {
+        let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        let texture = self.texture(label, size, format, usage);
+        let [width, height, layers] = size;
+        let row = texels.len() / (height * layers) as usize;
+        let rows = (SLICE / row).clamp(1, height as usize);
+        for (layer, image) in (0..).zip(texels.chunks(row * height as usize)) {
+            for (k, slice) in (0..).zip(image.chunks(row * rows)) {
+                self.queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: Origin3d {
+                            x: 0,
+                            y: k * rows as u32,
+                            z: layer,
+                        },
+                        aspect: TextureAspect::All,
+                    },
+                    slice,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row as u32),
+                        rows_per_image: None,
+                    },
+                    Extent3d {
+                        width,
+                        height: (slice.len() / row) as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.pause();
+            }
+        }
+        texture
+    }
+
+    /// A storage buffer filled the same way.
+    pub fn trickled_buffer(&self, label: &str, bytes: &[u8]) -> Buffer {
+        let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+        let buffer = self.buffer(label, bytes.len() as u64, usage);
+        for (k, slice) in (0..).zip(bytes.chunks(SLICE)) {
+            self.queue.write_buffer(&buffer, k * SLICE as u64, slice);
+            self.pause();
+        }
+        buffer
+    }
+
+    fn pause(&self) {
+        self.queue.submit([]);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 
     /// A buffer that starts with these bytes.

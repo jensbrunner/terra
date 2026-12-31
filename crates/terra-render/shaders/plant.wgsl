@@ -68,11 +68,27 @@ fn plant(@builtin(global_invocation_id) id: vec3<u32>) {
         let stones = 0.010 + 0.22 * c.scree + 0.05 * c.rock + 0.10 * c.bank + 0.05 * smoothstep(0.2, 0.8, -data.z);
         if (h.z < stones) {
             let size = 0.12 + 1.5 * pow(k.x, 7.0) + 0.30 * k.y * k.y;
-            pool[slot] = Plant(at - up * size * 0.22, pack(select(5u, 6u, k.z > 0.6), size, h.x, c.stone * mix(0.6, 0.95, k.y)));
+            pool[slot] = Plant(at - up * size * 0.22, pack(select(BOULDER, SLAB, k.z > 0.6), size, h.x, c.stone * mix(0.6, 0.95, k.y)));
         } else if (h.z < stones + bushes) {
             let color = mix(c.leaves * 1.05, c.turf, 0.35 + 0.4 * c.dry) * shade;
-            pool[slot] = Plant(at - up * 0.1, pack(4u, 0.35 + 0.75 * k.y * k.y + 0.2 * k.x, h.x, color));
+            pool[slot] = Plant(at - up * 0.1, pack(BUSH, 0.35 + 0.75 * k.y * k.y + 0.2 * k.x, h.x, color));
+        } else if (h.z > 1.0 - 0.11 * c.wooded * (1.0 - c.rock) * (1.0 - smoothstep(0.05, 0.13, steep))) {
+            // Fallen trunks and, far more often, branches. On a slope they lie across it.
+            let trunk = h.z > 1.0 - 0.022 * c.wooded;
+            let size = select(0.13 + 0.22 * k.y, 0.6 + 0.6 * k.y, trunk);
+            let axes = stand(up, 0.0);
+            let level = cross(up, n);
+            let turn = fract(select(atan2(dot(level, axes[2]), dot(level, axes[0])) / 6.2831853 + 1.0 + (h.x - 0.5) * 0.08, h.x, steep < 0.004 || !trunk));
+            pool[slot] = Plant(at - up * 0.05 * size, pack(LOG, size, turn, mix(vec3f(0.30, 0.21, 0.12), vec3f(0.20, 0.17, 0.14), k.x)));
         }
+        return;
+    }
+    // Ferns fill the shade in drifts.
+    let shady = smoothstep(0.35, 0.8, c.wooded) * (1.0 - c.rock) * (1.0 - c.snow) * (1.0 - c.scree) * (1.0 - smoothstep(0.25, 0.7, c.dry));
+    let drifts = smoothstep(-0.06, 0.12, mask(p, n, 2u, 41.0).a - 0.5 + mask(p, n, 5u, 90.0).r - 0.5 - patches * 0.2);
+    if (h.z < shady * (0.003 + 0.060 * drifts)) {
+        let green = mix(c.leaves * vec3f(1.5, 1.6, 1.0), c.turf, 0.35) * mix(0.8, 1.25, k.x);
+        pool[slot] = Plant(at - up * 0.03, pack(FERN, 0.55 + 0.75 * k.y * mix(0.6, 1.0, drifts), h.x, green));
         return;
     }
     let grassy = c.growth * (1.0 - c.rock) * (1.0 - c.shore) * (1.0 - c.snow) * (1.0 - 0.75 * c.wooded) + 0.5 * c.bank * c.growth;

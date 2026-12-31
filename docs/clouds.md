@@ -236,7 +236,8 @@ wind between 21 and 36 m/s, and warmth at a place changes by 2.5–6.5 °C from 
 Measured on the RTX 5070: nothing at real speed, 0.1–0.2 ms a frame at 20 minutes a second, 0.4 ms at 90. `look flight` at 4K output,
 same hour: median frame 9.1 ms, stage 3 9.0; worst 13.5–13.7 ms, stage 3 12.4–25. How much cloud the way leads through
 matters more: under a cloudier sky the median was 9.5 ms. That is still over the 8.3 ms we want.
-In the window the new land still costs one frame of some 95 ms as it arrives, as before. Twice a frame took 0.3 and 0.7 s while
+In the window the new land cost one frame of some 95 ms as it arrived; since its maps are uploaded in slices (31 December) the
+worst is some 12 ms, and arriving takes about 2 s longer. Twice a frame took 0.3 and 0.7 s while
 the globe was up; 14 more runs did not show it again, and its cause is not known.
 
 ## Sources

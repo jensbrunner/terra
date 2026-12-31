@@ -136,7 +136,9 @@ pipelines, images and drawing.
   limbs carry masses of leaves, and each spray is darkened by how little sky those masses leave it. One
   detail gives way to the next, and everything to nothing, by a dithered share of pixels, never at once.
   Bark is a height map followed by the ray (`foliage.wgsl`); its contrast comes from light, not paint.
-  Tufts keep the flower they bear in the low bits of their turn.
+  Tufts keep the flower they bear in the low bits of their turn. Six kinds of tree: oaks and beeches, spruces
+  in the cold, thorn trees in the dry, pines on dry ground, birches in groups toward the cold and at the edge of woods.
+  Below them ferns stand in drifts, and fallen trunks and branches lie, across the slope where there is one.
 - **Shadows.** Six cascades, each about four times as wide as the last. With four, trees a few hundred
   metres off were smaller than a texel and cast none. What lies wholly in a finer cascade is left out of
   the coarser ones. Near trees cast from their mesh, others from a card set behind the crown, or half of
@@ -180,7 +182,8 @@ pipelines, images and drawing.
   landed; or lost, if the moment could not be carved. Rivers are carved on most of the processor in
   some 4 s; only the first pass floods hollows, because after it the land has none and sorting by
   height gives the same answer on all threads. One renderer lives all along and only its maps are
-  exchanged, so nothing fades to black. Below 280 km the globe is too coarse, so descent waits there
+  exchanged, so nothing fades to black. Its maps go to the card in slices of 2 MB, and its weather settles in
+  small portions: at once, they held up one frame by 90 ms and then every other one. Below 280 km the globe is too coarse, so descent waits there
   until the ground is ready. A `Clock` (`clock.rs`) turns the slider into hours, season, ice age and
   million years, and both it and the journey are tested without a window.
 - **The pace of time.** `pace.rs` maps one slider to seconds per second, from 1 to 20 million years, on
@@ -196,7 +199,10 @@ pipelines, images and drawing.
   they run on from curve to curve, and calm down before the sea or a larger river. Points that
   hardly change the line are left out. At most 1.1 million cells hold a river.
 - **Solid things.** `near.wgsl` reads the groves around the camera and returns trunks and boulders
-  within 24 m, so what blocks is what is drawn. `pilot.rs` pushes the walker out of them.
+  within 24 m, so what blocks is what is drawn. `pilot.rs` pushes the walker out of them, and lets them step
+  over what is lower than a knee. A fallen trunk is a row of short posts.
+- **Exposure** aims at the mean of the picture, then lifts it if its brightest tenth is bright daylight and
+  still grey. Without that, snow and clouds were never white.
 - **Sound.** `ear.rs` works out what is around the listener: the climate maps give trees and weather,
   and three spots a frame are sounded for sea and rivers within 600 m. `sound.rs` makes it all from
   noise and tones while it plays. No recordings, so nothing loops and nothing needs a licence.

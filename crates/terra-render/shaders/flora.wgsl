@@ -3,8 +3,17 @@
 //!include scene
 //!include noise
 
-// The first CARDS kinds also exist as impostors.
-const GRASS: u32 = 7u;
+// The kinds, in the order of `plants::models`. Trees come first: see planting.wgsl. The first CARDS
+// kinds also exist as impostors.
+const THORN: u32 = 2u;
+const BEECH: u32 = 3u;
+const BUSH: u32 = 6u;
+const FERN: u32 = 7u;
+const LOG: u32 = 8u;                 // small ones are fallen branches
+const BOULDER: u32 = 9u;
+const SLAB: u32 = 10u;
+const GRASS: u32 = 11u;
+const SHADED: u32 = MESHES - 1u;     // kinds that throw a shadow: all but the last, grass
 const BARK_LAYER: u32 = 8u;           // of the materials
 const VIEWS: f32 = 8.0;              // impostor views along each side of the atlas
 

@@ -21,10 +21,11 @@ pub struct Corner {
 
 const BROAD: f32 = 0.0;
 const NEEDLE: f32 = 1.0;
-const BARK: f32 = 2.0;
-const STONE: f32 = 3.0;
-const BLADE: f32 = 4.0;
-const PETAL: f32 = 5.0;
+const FROND: f32 = 2.0;
+const BARK: f32 = 3.0;
+const STONE: f32 = 4.0;
+const BLADE: f32 = 5.0;
+const PETAL: f32 = 6.0;
 
 /// How finely a model is made: seen from a few steps away, or from beyond some forty metres.
 #[derive(Clone, Copy, PartialEq)]
@@ -199,7 +200,15 @@ impl Model {
     }
 
     /// Sprays of leaves around a mass, each growing outward from its middle.
-    fn puff(&mut self, dice: &mut Dice, mass: &Mass, cards: u32, leaf: f32, crown: Vec3) {
+    fn puff(
+        &mut self,
+        dice: &mut Dice,
+        mass: &Mass,
+        cards: u32,
+        leaf: f32,
+        crown: Vec3,
+        skin: f32,
+    ) {
         for _ in 0..cards {
             let mut d = dice.direction();
             d.y = d.y * 0.8 + 0.22;
@@ -215,7 +224,7 @@ impl Model {
             let right = up.cross(facing);
             let l = leaf * dice.between(0.72, 1.28);
             let from = self.corners.len();
-            self.card(p, right * l, up * l, [normal; 2], BROAD, [1.0; 2]);
+            self.card(p, right * l, up * l, [normal; 2], skin, [1.0; 2]);
             let luck = dice.roll();
             for c in &mut self.corners[from..] {
                 c.luck = luck;
@@ -322,6 +331,8 @@ fn spruce(detail: Detail) -> Model {
 struct Habit {
     seed: u32,
     height: f32,
+    /// Radius of the trunk, as a share of the height.
+    girth: f32,
     spread: f32,
     /// Where the crown starts, as a share of the height.
     base: f32,
@@ -333,6 +344,7 @@ struct Habit {
     /// Sprays of leaves on each mass, from close by.
     cards: u32,
     leaf: f32,
+    skin: f32,
 }
 
 /// A broad-leaved tree: a bent trunk on spreading roots, limbs along it, each carrying masses of leaves
@@ -351,7 +363,7 @@ fn leafy(h: &Habit, detail: Detail) -> Model {
             vec3(0.0, h.height * (0.04 + 0.82 * t), 0.0) + vec3(bend.x, 0.0, bend.z) * (1.0 + t),
         );
     }
-    let thick = h.height * 0.023;
+    let thick = h.height * h.girth;
     m.tube(
         &trunk,
         [thick, thick * 0.12],
@@ -426,7 +438,7 @@ fn leafy(h: &Habit, detail: Detail) -> Model {
         (h.cards.div_ceil(4), h.leaf * 1.85)
     };
     for mass in &masses {
-        m.puff(&mut leaves, mass, cards, leaf, crown);
+        m.puff(&mut leaves, mass, cards, leaf, crown, h.skin);
     }
     m.shade(&masses, 2.1 / h.spread);
     m.finish(h.height)
@@ -457,10 +469,124 @@ fn bush(detail: Detail) -> Model {
     }
     let (cards, leaf) = if near { (22, 0.17) } else { (6, 0.33) };
     for mass in &masses {
-        m.puff(&mut leaves, mass, cards, leaf, vec3(0.0, 0.3, 0.0));
+        m.puff(&mut leaves, mass, cards, leaf, vec3(0.0, 0.3, 0.0), BROAD);
     }
     m.shade(&masses, 2.6);
     m.finish(1.4)
+}
+
+/// A rosette of arching fronds.
+fn fern(detail: Detail) -> Model {
+    let (fronds, rows, wide) = if detail == Detail::Near {
+        (13, 6, 0.115)
+    } else {
+        (7, 3, 0.17)
+    };
+    let mut m = Model::default();
+    let mut dice = Dice(61);
+    for k in 0..fronds {
+        let a = k as f32 * 2.399_963 + dice.between(-0.25, 0.25);
+        let out = vec3(a.cos(), 0.0, a.sin());
+        let side = out.cross(Vec3::Y);
+        // The inner ones are younger and stand up.
+        let young = k as f32 / fronds as f32;
+        let long = dice.between(0.62, 0.86) * (1.0 - 0.35 * young);
+        let climb = 0.75 + 0.75 * young;
+        let twist = side * dice.between(-0.12, 0.12);
+        let luck = dice.roll();
+        let mut last: Option<[u32; 2]> = None;
+        for i in 0..rows {
+            let t = i as f32 / (rows - 1) as f32;
+            let p = out * long * t * (1.0 - 0.12 * t)
+                + Vec3::Y * long * (climb * t - (climb * 0.62 + 0.10) * t * t)
+                + twist * t * t;
+            let slope = climb - 2.0 * (climb * 0.62 + 0.10) * t;
+            let normal = (Vec3::Y - out * slope * 0.7).normalize();
+            let open = 0.25 + 0.75 * t.sqrt();
+            let sway = 0.03 * t * t;
+            let l = m.corner(
+                p - side * wide,
+                normal,
+                Vec2::new(0.0, 1.0 - t),
+                FROND,
+                open,
+                sway,
+            );
+            let r = m.corner(
+                p + side * wide,
+                normal,
+                Vec2::new(1.0, 1.0 - t),
+                FROND,
+                open,
+                sway,
+            );
+            for c in [l, r] {
+                m.corners[c as usize].luck = luck;
+            }
+            if let Some([a, b]) = last {
+                m.indices.extend([a, b, l, b, r, l]);
+            }
+            last = Some([l, r]);
+        }
+    }
+    m.finish(0.5)
+}
+
+/// Half the length of a fallen trunk of size 1, metres.
+pub const LOG_HALF_M: f64 = 2.7;
+/// Its place among the kinds.
+pub const LOG: u32 = 8;
+
+/// A fallen trunk along x, broken at both ends, with stubs of its branches.
+fn log(detail: Detail) -> Model {
+    let near = detail == Detail::Near;
+    let mut m = Model::default();
+    let mut dice = Dice(71);
+    let half = LOG_HALF_M as f32;
+    let joints: Vec<Vec3> = (0..6)
+        .map(|k| {
+            let t = k as f32 / 5.0;
+            let bend = dice.direction() * 0.05;
+            vec3((t * 2.0 - 1.0) * half, 0.16 + bend.y, bend.z * 2.0)
+        })
+        .collect();
+    let widths = [0.27, 0.17];
+    m.tube(&joints, widths, if near { 14 } else { 7 }, 0.0);
+    // Pale wood where it broke.
+    for (end, way, w) in [(0, -1.0_f32, widths[0]), (5, 1.0, widths[1])] {
+        let n = Vec3::X * way;
+        let middle = m.corner(joints[end] - n * 0.05, n, Vec2::ZERO, STONE, 0.6, 0.0);
+        let rim: Vec<u32> = (0..12)
+            .map(|k| {
+                let (s, c) = (k as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+                let jag = n * dice.between(-0.03, 0.10);
+                let at = joints[end] + vec3(0.0, c, s) * w + jag;
+                m.corner(at, n, Vec2::ZERO, STONE, 0.6, 0.0)
+            })
+            .collect();
+        for k in 0..12 {
+            m.indices.extend([middle, rim[k], rim[(k + 1) % 12]]);
+        }
+    }
+    for k in 0..7 {
+        let t = 0.25 + 0.7 * (k as f32 + dice.roll()) / 7.0;
+        let a = k as f32 * 2.399_963;
+        let way = vec3(0.55, a.sin().abs() * 0.9 + 0.1, a.cos()).normalize();
+        let from = vec3((t * 2.0 - 1.0) * half, 0.16, 0.0);
+        let long = dice.between(0.35, 1.0);
+        let bow = from + way * long * 0.5 + dice.direction() * 0.05;
+        m.tube(
+            &[from, bow, from + way * long + dice.direction() * 0.12],
+            [0.055, 0.018],
+            if near { 5 } else { 3 },
+            0.0,
+        );
+    }
+    for c in &mut m.corners {
+        // Dark underneath, where it meets the ground.
+        c.open = (0.35 + 1.1 * c.at.y).clamp(0.12, 0.9);
+    }
+    m.finish(0.5)
 }
 
 fn stone(seed: u32, shape: Vec3) -> Model {
@@ -590,10 +716,11 @@ fn tuft(detail: Detail) -> Model {
 }
 
 /// Every kind from close by, then from further off. Order matches the kinds in `plant.wgsl`.
-pub fn models() -> [[Model; 2]; 8] {
+pub fn models() -> [[Model; 2]; 12] {
     let oak = Habit {
         seed: 21,
         height: 13.5,
+        girth: 0.023,
         spread: 5.2,
         base: 0.30,
         limbs: 14,
@@ -601,10 +728,12 @@ pub fn models() -> [[Model; 2]; 8] {
         flat: 0.72,
         cards: 34,
         leaf: 0.44,
+        skin: BROAD,
     };
     let thorn = Habit {
         seed: 22,
         height: 8.5,
+        girth: 0.023,
         spread: 5.2,
         base: 0.52,
         limbs: 11,
@@ -612,10 +741,12 @@ pub fn models() -> [[Model; 2]; 8] {
         flat: 0.36,
         cards: 24,
         leaf: 0.38,
+        skin: BROAD,
     };
     let beech = Habit {
         seed: 23,
         height: 17.0,
+        girth: 0.023,
         spread: 4.3,
         base: 0.24,
         limbs: 18,
@@ -623,6 +754,33 @@ pub fn models() -> [[Model; 2]; 8] {
         flat: 0.95,
         cards: 27,
         leaf: 0.44,
+        skin: BROAD,
+    };
+    let pine = Habit {
+        seed: 24,
+        height: 19.0,
+        girth: 0.016,
+        spread: 3.5,
+        base: 0.58,
+        limbs: 13,
+        rise: 0.38,
+        flat: 0.55,
+        cards: 34,
+        leaf: 0.42,
+        skin: NEEDLE,
+    };
+    let birch = Habit {
+        seed: 25,
+        height: 14.5,
+        girth: 0.0105,
+        spread: 3.1,
+        base: 0.26,
+        limbs: 17,
+        rise: 1.0,
+        flat: 1.15,
+        cards: 20,
+        leaf: 0.34,
+        skin: BROAD,
     };
     let both = |make: &dyn Fn(Detail) -> Model| [make(Detail::Near), make(Detail::Far)];
     let rock = |seed, shape| both(&|_| stone(seed, shape));
@@ -631,7 +789,11 @@ pub fn models() -> [[Model; 2]; 8] {
         both(&|d| leafy(&oak, d)),
         both(&|d| leafy(&thorn, d)),
         both(&|d| leafy(&beech, d)),
+        both(&|d| leafy(&pine, d)),
+        both(&|d| leafy(&birch, d)),
         both(&bush),
+        both(&fern),
+        both(&log),
         rock(31, vec3(1.0, 0.72, 0.86)),
         rock(35, vec3(1.15, 0.42, 0.9)),
         both(&tuft),
@@ -639,19 +801,23 @@ pub fn models() -> [[Model; 2]; 8] {
 }
 
 /// Radius and height of what stops a walker, for a model of size 1. Bushes and grass give way.
-pub const SOLID: [Option<[f64; 2]>; 8] = [
+pub const SOLID: [Option<[f64; 2]>; 12] = [
     Some([0.30, 14.0]),
     Some([0.36, 11.0]),
     Some([0.24, 7.0]),
     Some([0.45, 14.0]),
+    Some([0.33, 15.0]),
+    Some([0.18, 12.0]),
     None,
+    None,
+    Some([0.27, 0.42]),
     Some([0.86, 0.60]),
     Some([0.95, 0.36]),
     None,
 ];
 
 pub const LEAF_SIZE: usize = 512;
-pub const LEAF_LAYERS: usize = 2;
+pub const LEAF_LAYERS: usize = 3;
 
 /// One texel of a skin: tone, coverage, and which way the surface leans to the right and up.
 #[derive(Clone, Copy)]
@@ -667,14 +833,15 @@ const BARE: Skin = Skin {
     lean: Vec2::ZERO,
 };
 
-/// A leafy sprig, a needled twig, and bark, with mips after each layer.
+/// A leafy sprig, a needled twig and the frond of a fern, with mips after each layer.
 pub fn leaves() -> (Vec<[u8; 4]>, u32) {
     let mut all = Vec::new();
     let mut levels = 0;
     for layer in 0..LEAF_LAYERS {
         let mut image = match layer {
             0 => sprig(),
-            _ => twig(),
+            1 => twig(),
+            _ => frond(),
         };
         let mut n = LEAF_SIZE;
         levels = 0;
@@ -799,13 +966,53 @@ fn sprig() -> Vec<Skin> {
     image
 }
 
+/// The frond of a fern: leaflets along both sides of side ribs, which shorten toward the tip.
+fn frond() -> Vec<Skin> {
+    let mut image = vec![BARE; LEAF_SIZE * LEAF_SIZE];
+    let mut dice = Dice(7);
+    let n = LEAF_SIZE as f32;
+    const RIBS: u32 = 18;
+    for k in 0..RIBS * 2 {
+        let t = (k / 2) as f32 / RIBS as f32;
+        let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let root = Vec2::new(n * 0.5, n * (0.93 - 0.90 * t.powf(0.92)));
+        let shape = (0.45 + 3.2 * t).min(1.0) * (1.0 - t).powf(0.75);
+        let reach = n * 0.46 * shape * dice.between(0.90, 1.05) + 8.0;
+        let way = Vec2::from_angle(-0.32 - 0.35 * t) * Vec2::new(side, 1.0);
+        let tilt = Vec2::new(side * 0.25, dice.between(-0.2, 0.2));
+        let steps = (reach / 7.5) as u32 + 1;
+        for s in 0..steps {
+            let u = s as f32 / steps as f32;
+            let p = root + way * reach * u;
+            let long = (reach * 0.085 * (1.0 - u * 0.8)).clamp(4.0, 12.5);
+            for turn in [-1.0_f32, 1.0] {
+                let leaf = Vec2::from_angle(turn * 1.0).rotate(way) * long;
+                let tone = 0.34 + 0.16 * u + dice.between(-0.05, 0.08);
+                blade(&mut image, p, leaf, 3.4, tone, tilt);
+            }
+        }
+        blade(&mut image, root, way * reach, 2.4, 0.46, tilt);
+    }
+    // The stalk.
+    let foot = Vec2::new(n * 0.5, n - 1.0);
+    blade(
+        &mut image,
+        foot,
+        Vec2::new(0.0, -n * 0.96),
+        4.0,
+        0.42,
+        Vec2::ZERO,
+    );
+    image
+}
+
 /// A spruce branch: ragged side twigs, bristling with needles.
 fn twig() -> Vec<Skin> {
     let mut image = vec![BARE; LEAF_SIZE * LEAF_SIZE];
     let mut dice = Dice(6);
     let n = LEAF_SIZE as f32;
-    for k in 0..46 {
-        let t = k as f32 / 46.0;
+    for k in 0..34 {
+        let t = k as f32 / 34.0;
         let y = n * (0.99 - 0.93 * t) + dice.between(-5.0, 5.0);
         let side = if k % 2 == 0 { 1.0 } else { -1.0 };
         let reach = n * 0.47 * (1.0 - t).powf(0.6) * dice.between(0.45, 1.0) + 14.0;
@@ -824,10 +1031,10 @@ fn twig() -> Vec<Skin> {
             p += d * reach / steps as f32;
             for turn in [-1.0_f32, 1.0, 0.25] {
                 let e = Vec2::from_angle(turn * dice.between(0.45, 1.05)).rotate(d)
-                    * dice.between(13.0, 25.0);
+                    * dice.between(8.0, 15.0);
                 let tone = 0.18 + 0.30 * u + dice.between(-0.08, 0.16);
                 let tilt = Vec2::new(dice.between(-0.5, 0.5), dice.between(-0.5, 0.5));
-                blade(&mut image, p, e, 1.6, tone, tilt);
+                blade(&mut image, p, e, 1.3, tone, tilt);
             }
         }
     }

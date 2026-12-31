@@ -27,11 +27,11 @@ struct Bit {
     @location(8) rise: f32,          // metres above the foot
 };
 
-const LEAF_SKINS: u32 = 2u;          // skins below this are cut-out leaves
-const BARK: u32 = 2u;
-const STONE: u32 = 3u;
-const BLADE: u32 = 4u;
-const PETAL: u32 = 5u;               // flower heads of a tuft: u is which half, v runs outward
+const LEAF_SKINS: u32 = 3u;          // skins below this are cut-out leaves
+const BARK: u32 = 3u;
+const STONE: u32 = 4u;
+const BLADE: u32 = 5u;
+const PETAL: u32 = 6u;               // flower heads of a tuft: u is which half, v runs outward
 
 // A plant at this time of year: its colour, and how much of its size is left to see.
 struct Now { color: vec3f, size: f32 };
@@ -39,7 +39,7 @@ fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
     let kind = kind_of(look);
     let size = size_of(look);
     let color = color_of(look);
-    if (kind == 5u || kind == 6u || all(frame.year == vec4f(0.0))) { return Now(color, size); }
+    if (kind == BOULDER || kind == SLAB || kind == LOG || all(frame.year == vec4f(0.0))) { return Now(color, size); }
     let along = dot(foot, frame.up);
     let aside = foot - frame.up * along;
     let height = frame.altitude + along + dot(aside, aside) / (2.0 * RADIUS);
@@ -51,7 +51,7 @@ fn now_of(look: u32, foot: vec3f, up: vec3f) -> Now {
     let stands = size * mix(1.0, smoothstep(-0.5, 3.0, t), smoothstep(0.0, 1.5, frame.year.z));
     if (kind == GRASS) { return Now(straw_now(color, s, t), stands * (1.0 - 0.92 * snow_in(s.air))); }
     let luck = fract(turn_of(look) * 7.31);
-    return Now(leaves_now(color, s, select(needles_at(t), 1.0, kind == 0u), luck), stands);
+    return Now(leaves_now(color, s, select(needles_at(t), 1.0, evergreen(kind)), luck), stands);
 }
 
 // No two sprays of a crown have quite the same green; blades of grass go to straw.
@@ -65,9 +65,10 @@ fn petal_of(sort: u32) -> vec3f {
     return colors[sort];
 }
 fn bark_of(tone: f32) -> vec3f {
-    // Pines are red, the second broadleaf is greyer, the others a warm brown.
-    let tops = array<vec3f, 5>(vec3f(0.130, 0.072, 0.043), vec3f(0.132, 0.096, 0.064), vec3f(0.120, 0.090, 0.062), vec3f(0.132, 0.108, 0.082), vec3f(0.085, 0.060, 0.040));
-    return mix(vec3f(0.017, 0.010, 0.006), tops[min(draw.kind, 4u)], clamp(tone / 0.65, 0.0, 1.5));
+    // Pines are red, beeches greyer, birches white, the others a warm brown; what has fallen is grey.
+    let tops = array<vec3f, 9>(vec3f(0.080, 0.056, 0.042), vec3f(0.132, 0.096, 0.064), vec3f(0.120, 0.090, 0.062), vec3f(0.132, 0.108, 0.082), vec3f(0.215, 0.105, 0.055), vec3f(0.420, 0.390, 0.340), vec3f(0.085, 0.060, 0.040), vec3f(0.0), vec3f(0.125, 0.105, 0.082));
+    let pale = draw.kind == BIRCH;
+    return mix(select(vec3f(0.017, 0.010, 0.006), vec3f(0.030, 0.026, 0.024), pale), tops[min(draw.kind, LOG)], clamp(tone / select(0.65, 0.42, pale), 0.0, select(1.5, 1.15, pale)));
 }
 
 struct Bark { color: vec3f, normal: vec3f, open: f32 };
@@ -77,7 +78,7 @@ fn bark_at(in: Bit, right: vec3f, down: vec3f, n: vec3f, ux: vec2f, uy: vec2f) -
     let distance = length(in.at);
     var uv = in.uv;
     var shut = 0.0;
-    let deep = 0.055 * (1.0 - smoothstep(8.0, 20.0, distance)) * select(1.0, 0.45, draw.kind == 3u);
+    let deep = 0.055 * (1.0 - smoothstep(8.0, 20.0, distance)) * select(select(1.0, 0.45, draw.kind == BEECH), 0.12, draw.kind == BIRCH);
     if (deep > 0.0) {
         // Follow the ray down into the furrows.
         let into = max(-dot(ray, n), 0.18);
@@ -112,7 +113,7 @@ fn bark_at(in: Bit, right: vec3f, down: vec3f, n: vec3f, ux: vec2f, uy: vec2f) -
     let pole = normalize(vec3f(0.0, 0.0, select(-1.0, 1.0, up.z > 0.0)) - up * abs(up.z) + 1e-4);
     let patches = textureSampleGrad(materials, repeat, uv * 0.31 + in.luck, 2u, ux * 0.31, uy * 0.31).a - 0.5;
     let want = 0.20 * dot(n, pole) + 0.55 * exp(-max(in.rise, 0.0) * 2.2) - 0.30 + patches * 1.2 + (in.luck - 0.5) * 0.6;
-    let mossy = select(smoothstep(0.10, 0.45, want) * 0.55, 0.0, draw.kind == 2u || draw.kind == 4u);
+    let mossy = select(smoothstep(0.10, 0.45, want) * 0.55, 0.0, draw.kind == THORN || draw.kind == BIRCH || draw.kind == BUSH);
     if (mossy > 0.0) {
         let m = textureSampleGrad(materials, repeat, uv * 3.0, 6u, ux * 3.0, uy * 3.0);
         let fur = textureSampleGrad(materials, repeat, uv * 2.0, 3u, ux * 2.0, uy * 2.0);
@@ -166,7 +167,7 @@ fn mesh_color(in: Bit) -> Gbuffer {
     let py = dpdy(in.at);
     let ux = dpdx(in.uv);
     let uy = dpdy(in.uv);
-    let t = textureSample(leaf, repeat, in.uv, min(in.skin, 1u));
+    let t = textureSample(leaf, repeat, in.uv, min(in.skin, 2u));
     if (!mine(in.share, interleaved(in.position.xy, frame.frame))) { discard; }
     if (in.skin < LEAF_SKINS && t.g < 0.42) { discard; }
     var c = vec4f(in.color, 1.0);
@@ -180,7 +181,13 @@ fn mesh_color(in: Bit) -> Gbuffer {
         let lean = t.ba * 2.0 - 1.0;
         let size = 1.0 / max(max(length(along), length(down)), 1e-9);
         if (in.skin == BARK) {
-            let b = bark_at(in, normalize(along), normalize(down), n, ux, uy);
+            var b: Bark;
+            if (draw.kind == BIRCH) {
+                // The marks of a birch run around it.
+                var turned = in;
+                turned.uv = in.uv.yx * 0.6;
+                b = bark_at(turned, normalize(down), normalize(along), n, ux.yx * 0.6, uy.yx * 0.6);
+            } else { b = bark_at(in, normalize(along), normalize(down), n, ux, uy); }
             return Gbuffer(vec4f(b.color, max(in.open * b.open, 0.02)), vec4f(b.normal, 0.9));
         }
         n = normalize(n + (along * lean.x - down * lean.y) * size * 0.75);
@@ -282,6 +289,6 @@ fn mesh_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -
 
 @fragment
 fn mesh_cut(in: Shade) {
-    let cover = textureSample(leaf, repeat, in.uv, min(in.skin, 1u)).g;
+    let cover = textureSample(leaf, repeat, in.uv, min(in.skin, 2u)).g;
     if (in.skin < LEAF_SKINS && cover < 0.42) { discard; }
 }

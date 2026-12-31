@@ -9,6 +9,8 @@ use terra_render::{
 };
 
 pub const EYE_M: f64 = 1.7;
+/// What is no higher than this is stepped on, not walked around: fallen trunks, low stones.
+pub const STEP_M: f64 = 0.55;
 /// Highest distance from the ground, metres.
 const CEILING_M: f64 = 40_000_000.0;
 /// Between these distances from the ground, metres, lifting changes into circling the globe.
@@ -155,6 +157,9 @@ impl Pilot {
             (up + step.normalize_or_zero() * step.length().min(1.0).tan()).normalize();
         // Slide around trunks and boulders. Twice, because leaving one may lead into the next.
         for solid in solids.iter().chain(solids) {
+            if solid.height <= STEP_M {
+                continue;
+            }
             let feet = radius - EYE_M - solid.foot.length();
             if feet > solid.height || feet < -solid.height - 3.0 {
                 continue;
@@ -169,6 +174,16 @@ impl Pilot {
             }
         }
         let floor = ground.below(direction);
+        let floor = solids
+            .iter()
+            .filter(|s| s.height <= STEP_M)
+            .map(|s| {
+                let away = direction * s.foot.length() - s.foot;
+                let near = 1.0 - ((away.length() - s.radius) / 0.5).clamp(0.0, 1.0);
+                let top = s.foot.length() - PLANET_RADIUS_M + s.height;
+                floor + (top - floor).max(0.0) * near * near * (3.0 - 2.0 * near)
+            })
+            .fold(floor, f64::max);
         let mut altitude = radius - PLANET_RADIUS_M + climb * dt;
         let height = altitude - floor;
         if height < EYE_M {
@@ -290,6 +305,29 @@ mod tests {
         assert!(nearest > 0.74 && went > 8.0, "{nearest} m, walked {went} m");
         let (nearest, _) = walk(150.0, 0.0);
         assert!(nearest < 0.3, "{nearest} m");
+    }
+
+    #[test]
+    fn a_fallen_trunk_is_stepped_over() {
+        let mut pilot = Pilot::new(DVec3::X, 120.0 + EYE_M, 0.0, 0.0);
+        let log = Solid {
+            foot: (DVec3::X + pilot.heading * (3.0 / PLANET_RADIUS_M)).normalize()
+                * (PLANET_RADIUS_M + 120.0),
+            radius: 0.3,
+            height: 0.4,
+        };
+        let (start, mut highest) = (pilot.position, 0.0_f64);
+        for _ in 0..360 {
+            let input = Input {
+                thrust: DVec3::Z,
+                ..Default::default()
+            };
+            pilot.update(input, FLAT, &[log], 1.0 / 120.0);
+            highest = highest.max(pilot.altitude() - 120.0 - EYE_M);
+        }
+        assert!((0.3..0.45).contains(&highest), "rose {highest} m");
+        assert!((pilot.position - start).length() > 8.0);
+        assert!(pilot.clearance(FLAT) < EYE_M + 0.05);
     }
 
     #[test]

@@ -28,7 +28,7 @@ impl Uploaded {
         let store = |label, bytes: &[u8]| {
             // A world without rivers still needs something to bind.
             let bytes = if bytes.is_empty() { &[0; 64] } else { bytes };
-            gpu.filled(label, bytes, BufferUsages::STORAGE)
+            gpu.trickled_buffer(label, bytes)
         };
         Self {
             textures: upload_maps(gpu, &maps),
@@ -45,7 +45,7 @@ impl Uploaded {
     /// Let its weather come about; `shape` is that of the renderer. Another `salt` makes other weather.
     /// It takes some seconds, with pauses in which a picture can be drawn.
     pub fn breathe(&mut self, gpu: &Gpu, shape: &TextureView, salt: u32) {
-        let rest = Duration::from_millis(2);
+        let rest = Duration::from_millis(1);
         self.air = Some(Air::new(gpu, &self.textures, shape, salt, rest));
     }
 }
@@ -53,7 +53,7 @@ impl Uploaded {
 fn upload_maps(gpu: &Gpu, maps: &Maps) -> [TextureView; 3] {
     let stride = Padded(maps.size).stride() as u32;
     let make = |label, format, bytes: &[u8]| {
-        array_view(&gpu.painted(label, [stride, stride, 6], 1, format, bytes))
+        array_view(&gpu.trickled(label, [stride, stride, 6], format, bytes))
     };
     let halves = |data: &[[f32; 4]]| -> Vec<f16> {
         data.iter().flatten().map(|&v| f16::from_f32(v)).collect()

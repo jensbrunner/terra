@@ -32,10 +32,10 @@ fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Bit
 @fragment
 fn fragment(in: Bit) -> Shot {
     let bark = textureSample(materials, repeat, in.uv, BARK_LAYER).a;
-    var t = textureSample(leaf, repeat, in.uv, min(in.skin, 1u));
-    if (in.skin >= 2u) { t.r = bark; }
-    if (in.skin < 2u && t.g < 0.42) { discard; }
+    var t = textureSample(leaf, repeat, in.uv, min(in.skin, 2u));
+    if (in.skin >= 3u) { t.r = bark; }
+    if (in.skin < 3u && t.g < 0.42) { discard; }
     // The paint spans 0.25 to 1.5 of the leaf colour; luck shifts it as `varied` does.
-    let tone = select(t.r, ((0.25 + 1.25 * t.r) * mix(0.80, 1.22, in.luck) - 0.25) / 1.25, in.skin < 2u);
-    return Shot(vec4f(tone, select(0.0, 1.0, in.skin < 2u), in.open, 1.0), vec4f(normalize(in.normal) * 0.5 + 0.5, 1.0));
+    let tone = select(t.r, ((0.25 + 1.25 * t.r) * mix(0.80, 1.22, in.luck) - 0.25) / 1.25, in.skin < 3u);
+    return Shot(vec4f(tone, select(0.0, 1.0, in.skin < 3u), in.open, 1.0), vec4f(normalize(in.normal) * 0.5 + 0.5, 1.0));
 }

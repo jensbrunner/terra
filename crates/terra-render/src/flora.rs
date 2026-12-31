@@ -29,24 +29,30 @@ pub const PER_GROVE: u64 = 4096;
 const SLOTS: usize = 1024;
 const MAX_GROVES: usize = 768;
 pub const LIST: u64 = 196_608;
-pub const MESHES: u32 = 8;
-pub const CARDS: u32 = 5;
+pub const MESHES: u32 = 12;
+pub const CARDS: u32 = 7;
+/// Kinds that throw a shadow: all but the last, grass.
+const SHADED: u32 = MESHES - 1;
 /// Shadow cascades plants are drawn into.
 const SHADOWS: u32 = 4;
 /// Fine meshes, plain meshes and cards for the eye, then for each shadow cascade the kinds that
 /// throw one as meshes, and as cards.
-const PER_CASCADE: u32 = 7 + CARDS;
+const PER_CASCADE: u32 = SHADED + CARDS;
 const LISTS: u32 = 2 * MESHES + CARDS + SHADOWS * PER_CASCADE;
 const ATLAS: u32 = 2048;
 const ATLAS_LEVELS: u32 = 6;
 const CARD: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Metres up to which fine meshes and plain ones are drawn, and beyond which nothing is.
-pub const REACH: [[f32; 3]; 8] = [
+pub const REACH: [[f32; 3]; MESHES as usize] = [
+    [42.0, 170.0, 3170.0],
+    [42.0, 170.0, 3170.0],
     [42.0, 170.0, 3170.0],
     [42.0, 170.0, 3170.0],
     [42.0, 170.0, 3170.0],
     [42.0, 170.0, 3170.0],
     [18.0, 75.0, 865.0],
+    [14.0, 110.0, 110.0],
+    [18.0, 420.0, 420.0],
     [18.0, 865.0, 865.0],
     [18.0, 865.0, 865.0],
     [13.0, 110.0, 110.0],
@@ -208,7 +214,7 @@ impl Flora {
             blank.push(quad);
         }
         for cascade in 0..SHADOWS {
-            for k in 0..7 {
+            for k in 0..SHADED {
                 lists.push(list(blank.len() as u32, k, cascade));
                 let [first, count] = spans[k as usize][usize::from(cascade > 0)];
                 blank.push([count, 0, first, 0, 0]);
@@ -390,14 +396,29 @@ impl Flora {
             let count = (words[0][0] as usize).min(NEAR_SOLIDS);
             let solids = words[2..2 + count]
                 .iter()
-                .filter_map(|w| {
-                    let [radius, height] = plants::SOLID[(w[3] & 15) as usize]?;
+                .flat_map(|w| {
+                    let kind = w[3] & 15;
                     let size = f64::from(w[3] >> 4 & 63) / 63.0 * 2.0;
                     let at = |k: usize| f64::from(f32::from_bits(w[k]));
-                    Some(Solid {
-                        foot: camera + DVec3::new(at(0), at(1), at(2)),
-                        radius: radius * size,
-                        height: height * size,
+                    let foot = camera + DVec3::new(at(0), at(1), at(2));
+                    // What lies is a row of short posts.
+                    let (posts, along) = if kind == plants::LOG {
+                        let turn = f64::from(w[3] >> 10 & 63) / 64.0 * std::f64::consts::TAU;
+                        (
+                            -4..=4,
+                            lying(foot.normalize(), turn) * plants::LOG_HALF_M / 4.0,
+                        )
+                    } else {
+                        (0..=0, DVec3::ZERO)
+                    };
+                    let solid = plants::SOLID[kind as usize];
+                    posts.filter_map(move |k| {
+                        let [radius, height] = solid?;
+                        Some(Solid {
+                            foot: foot + along * f64::from(k) * size,
+                            radius: radius * size,
+                            height: height * size,
+                        })
                     })
                 })
                 .collect();
@@ -564,9 +585,9 @@ impl Flora {
         pass.set_bind_group(1, &self.draw_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
         pass.set_pipeline(&self.pipelines.card_shadow);
-        self.run(pass, first + 7, 0..CARDS, true);
+        self.run(pass, first + SHADED, 0..CARDS, true);
         pass.set_pipeline(&self.pipelines.mesh_shadow);
-        self.run(pass, first, 0..7, false);
+        self.run(pass, first, 0..SHADED, false);
     }
 }
 
@@ -597,6 +618,13 @@ impl Pipelines {
             card_shadow: raster("card_shadow", Some("card_cut"), &[]),
         }
     }
+}
+
+/// The way a model's x axis points once it is planted; mirrors `stand` in flora.wgsl.
+fn lying(up: DVec3, turn: f64) -> DVec3 {
+    let pole = if up.z.abs() < 0.8 { DVec3::Z } else { DVec3::X };
+    let x = up.cross(pole).normalize();
+    x * turn.cos() + x.cross(up) * turn.sin()
 }
 
 fn leaf_texture(gpu: &Gpu) -> TextureView {
