@@ -96,7 +96,7 @@ const SHOTS: &[Row] = &[
     ("08-forest", Site::Forest, [0.0, -3000.0], 2500.0, 20.0, -14.0, [38.0, 130.0]),
     ("09-forest-ground", Site::Forest, [-3000.0, 6000.0], 1.7, 200.0, 2.0, [28.0, -60.0]),
     ("10-peak-ground", Site::Peak, [2600.0, -9600.0], 1.7, 300.0, 4.0, [24.0, -80.0]),
-    ("11-shore-ground", Site::Coast, [0.0, 0.0], 1.7, 0.0, 0.0, [14.0, -60.0]),
+    ("11-shore-ground", Site::Beach, [0.0, 0.0], 1.7, 340.0, -2.0, [14.0, -60.0]),
     ("12-desert", Site::Desert, [0.0, 0.0], 300.0, 120.0, -6.0, [12.0, 70.0]),
     ("13-clouds-high", Site::Forest, [0.0, -300e3], 400e3, 0.0, -35.0, [25.0, -60.0]),
     ("14-river", Site::River, [0.0, -6000.0], 2600.0, 0.0, -20.0, [40.0, 120.0]),
@@ -110,6 +110,9 @@ const SHOTS: &[Row] = &[
     ("21-coast-orbit", Site::Coast, [0.0, 0.0], 1.5e6, 0.0, -70.0, [45.0, 0.0]),
     ("22-open-woodland", Site::Open, [0.0, 0.0], 900.0, 0.0, -20.0, [38.0, 110.0]),
 ];
+
+/// Views of what lies below the clouds, which would hide it.
+const CLOUDLESS: [&str; 2] = ["14-river", "15-rivers-high"];
 
 impl Shot {
     fn from_row(&(name, site, offset, clearance, heading, pitch, sun): &Row) -> Self {
@@ -537,7 +540,7 @@ pub fn run(
             wind: shot.time,
             scale,
             show: Show {
-                cloud: if clear { 0.0 } else { 1.0 },
+                cloud: f32::from(u8::from(!clear && !CLOUDLESS.contains(&shot.name.as_str()))),
                 year,
                 ..Show::LAND
             },
