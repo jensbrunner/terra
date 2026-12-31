@@ -291,11 +291,18 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
     // Small bays and spits, which no smooth line has.
     var nibble = 0.0;
     if (spacing < 8.0) { nibble = octave(p, 8u, q, 1.0, 521).x * 7.0 + octave(p, 10u, q, 1.0, 523).x * 2.6 + octave(p, 12u, q, 1.0, 527).x * 0.8; }
-    // Every term is continuous in position, whichever river happens to be nearest.
-    var near = 0.0;                  // how much of the ground belongs to a valley here
-    var goal = 0.0;                  // the levels of the rivers around, the closest counting most
-    var sum = 0.0;
+    // Each river sets a ceiling over the land that climbs away from it as a valley side does, and a floor
+    // below it that falls away as a gentle skirt. The land is held between them. The least and the greatest of
+    // any number of slopes are never steeper than those slopes, so no wall can come of it. A mean of the
+    // levels of the rivers nearby, weighted by closeness, is continuous too, but as steep as it likes.
+    var ceiling = 1e5;
+    var ground = -1e5;
+    var climb = 1e5;                 // above the nearest water, along the side of its valley
     var lean = vec3f(0.0);
+    var sum = 0.0;
+    let side = mix(mix(0.26, 0.62, rugged), 0.80, shaped * rugged);
+    let toe = mix(mix(420.0, 110.0, rugged), 500.0, shaped * rugged);
+    let flat_ = mix(mix(130.0, 12.0, rugged), 260.0, shaped * rugged);
     for (var i = begin; i < end; i++) {
         let reach = reaches[river_lists[i]];
         let a = (reach.a - patches[p].center.xyz) - patches[p].center_low.xyz;
@@ -320,41 +327,30 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
         let room = max(reach.valley + 200.0 - width * 0.92, 150.0);
         add_channel(&own, bank, width, level, spacing, room);
         add_channel(&above, bank, width, level, 2.0 * spacing, room);
-        // Valley walls keep to about thirty degrees. Where the land lies lower it rises to the river over
-        // a wide skirt. The width must not jump between the two, or a line shows where they meet.
-        let gap = land - level;
-        let narrow = reach.valley * 0.22;
-        let coastal = 1.0 - smoothstep(5.0, 40.0, level);
-        let below = mix(clamp(-gap * 60.0, narrow, reach.valley), reach.valley, coastal);
-        let level_with = mix(narrow, reach.valley, coastal);
-        let valley = min(room, select(mix(level_with, clamp(gap * 2.1, narrow, reach.valley), smoothstep(0.0, 60.0, gap)), below, gap < 0.0));
-        let x = max(bank, 0.0) / valley;
-        if (x < 1.0) {
-            // Ice leaves a broad floor between walls that steepen all the way up.
-            let floor_part = mix(mix(0.16, 0.015, rugged), 0.20, shaped * rugged);
-            let u = max(0.0, x - floor_part) / (1.0 - floor_part);
-            // Broad and flat in lowlands, V-shaped in mountains.
-            let smooth_u = u * u * (3.0 - 2.0 * u);
-            let steep_u = 1.0 - pow(1.0 - u, 1.6);
-            let s = mix(mix(smooth_u, steep_u, rugged * 0.8), u * u, shaped * rugged);
-            r.blend = min(r.blend, s);
-            // Land above the river sinks to it, and lower land rises to meet it over the whole
-            // valley, not as a dike. Out at sea nothing rises: the land ends before that, by itself.
-            let own_ = (1.0 - s) * select(1.0, dry, gap < 0.0);
-            let w = own_ / ((1.001 - own_) * (1.001 - own_));
-            near = max(near, own_);
-            goal += level * w;
-            sum += w;
-            let ds = mix(mix(6.0 * u * (1.0 - u), 1.6 * pow(1.0 - u, 0.6), rugged * 0.8), 2.0 * u, shaped * rugged);
-            lean += away / max(distance, 1.0) * (ds / valley * step(floor_part, x) * max(gap, 0.0) * w);
-        }
+        // Where the list of rivers ends its say must have ended too.
+        let out = max(bank, 0.0);
+        let end = 3000.0 * smoothstep(0.65, 1.0, out / room);
+        let x = max(out - flat_ - width * 0.5, 0.0);
+        let arm = sqrt(x * x + toe * toe);
+        let rise = out * 0.012 + side * (arm - toe) + end;
+        ceiling = min(ceiling, level + rise);
+        climb = min(climb, rise);
+        ground = max(ground, level - out * 0.03 - x * 0.03 - end);
+        let w = exp(clamp((land - level - rise) / 25.0, -30.0, 8.0));
+        lean += away / max(distance, 1.0) * (side * x / arm * w);
+        sum += w;
+        let wide = mix(700.0, 350.0, rugged) + 1.5 * clamp(land - level, 0.0, 500.0);
+        r.blend = min(r.blend, smoothstep(0.0, 1.0, max(out - flat_ * 0.5, 0.0) / wide));
         let floor_width = min(150.0 + width * 1.5, room * 0.3);
         r.clear = min(r.clear, smoothstep(floor_width, min(floor_width + 1500.0 + width * 2.0, room), bank));
     }
-    if (sum > 0.0) {
-        r.height = mix(land, goal / sum, near);
-        r.pull = lean / sum;
-    }
+    // Out at sea nothing rises: the land ends before that, by itself.
+    let held = mix(land, max(land, ground), dry);
+    // Rounded where the side of the valley meets the land above, but never below the water.
+    let round_ = clamp(climb * 0.7, 0.5, 70.0);
+    let near = max(round_ - abs(held - ceiling), 0.0);
+    r.height = min(held, ceiling) - near * near / (4.0 * round_);
+    r.pull = lean / (1.0 + sum);
     own.water = min(own.water / max(own.sum, 1e-9), r.height);
     above.water = min(above.water / max(above.sum, 1e-9), r.height);
     r.own = own;
@@ -398,7 +394,7 @@ fn dune(p: u32, o: u32, q: vec3f, up: vec3f, along: vec3f, steepest: f32, vigour
     let blunt = min(1.6 * patches[p].spacing / (lee * wave), 0.7);
     let near = max(blunt - abs(rise - fall), 0.0) / blunt;
     let shape = max(min(rise, fall) - near * near * blunt * 0.25, 0.0);
-    let sliding = smoothstep(-0.25, 0.0, r) * (1.0 - smoothstep(0.75, 1.0, r)) * high;     // nothing left at the foot, where the next wave begins
+    let sliding = smoothstep(-1.2, 0.0, r) * (1.0 - smoothstep(0.35, 1.0, r)) * high;     // nothing left at the foot, where the next wave begins
     return Dune(shape * high * lee * wave * REPOSE, shape * high, sliding, wave);
 }
 
@@ -500,8 +496,9 @@ fn surface(index: u32, d: vec2f) -> Surface {
             // Folded noise: round above, creased where it crosses zero, as running water leaves land.
             let soft = sqrt(n.x * n.x + 0.006);
             let shape = soft - 0.22;
-            // Hollows dig shallower near the sea, or they would drown the coastal land.
-            let a = max(rolling * tall[o - 1u], downs * knoll[o - 1u]) * select(1.0, smoothstep(60.0, 350.0, base.x), shape < 0.0);
+            // Hollows dig shallower near the sea, or they would drown the coastal land. The change is gradual:
+            // where the slope jumps, though the height does not, the gullies that follow it are torn.
+            let a = max(rolling * tall[o - 1u], downs * knoll[o - 1u]) * mix(smoothstep(60.0, 350.0, base.x), 1.0, smoothstep(-0.10, 0.10, shape));
             h += shape * a;
             slope += (n.yzw - up * dot(n.yzw, up)) * (n.x / soft) * a;
             fine -= shape * a * (1.0 - smoothstep(3.0, 6.0, wave / spacing));
@@ -603,7 +600,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Seas of sand gather on level ground in the driest, warm country, with bare plains between them.
     var sand = (1.0 - smoothstep(0.12, 0.34, climate.rain)) * smoothstep(7.0, 13.0, climate.warmth)
-        * (1.0 - smoothstep(0.10, 0.28, rugged)) * smoothstep(8.0, 30.0, base.x) * calm * (1.0 - iced);
+        * (1.0 - smoothstep(0.10, 0.28, rugged)) * smoothstep(8.0, 30.0, base.x) * river.blend * (1.0 - iced);
     var heap = 0.0;
     var waves = vec2f(0.0);
     if (sand > 0.0) {

@@ -109,9 +109,14 @@ pipelines, images and drawing.
   a constant one gave eight-sided facets with dead-level crests. The
   shader lays turned copies around jittered points and keeps the lowest, so valleys stay
   open and the seams become divides. It only ever adds height to the carved valley floor.
-- **Rivers.** Each reach cuts, or raises, the land around it. Every term is a mean over all reaches
-  nearby, weighted by closeness, so it is continuous; picking "the nearest river" made cliffs, and so did
-  ending a river at a height. `look walls` searches the planet for sudden steps.
+- **Rivers.** Each reach sets a ceiling over the land, which climbs away from the water as a valley side does, and a floor,
+  which falls away as a gentle skirt; the land is held between the lowest ceiling and the highest floor. The least and the
+  greatest of slopes are never steeper than those slopes, so no wall can come of it. Picking "the nearest river" made
+  cliffs, and so did a mean of river levels weighted by closeness: it is continuous, but between two rivers at
+  different heights it flips from one to the other within a few metres. Levels are read where a river really runs, after its bends.
+- **Torn ground.** `look walls` searches for sudden steps and looks closer at each: a tear keeps its height at any scale,
+  what is only steep loses it. Two rules keep ground whole. Limit how steep a blend can get, not only
+  that it is continuous. And whatever steers the gullies needs a slope without jumps, for they turn with it.
   `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
   the distance to the bent line again; without that second step rivers break into pools.
 - **Maps.** `nature_at` reads climate, soil and height with a cubic filter, and noise bends the edge of

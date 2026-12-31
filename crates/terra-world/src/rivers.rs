@@ -244,13 +244,38 @@ pub(crate) fn trace(
             uv + DVec2::new(hash(1), hash(2)) * (2.0 / size as f64) * 0.72,
         )
     };
+    // How even the country is over some 10 km: 0 in mountains, 1 on a plain.
+    let flatness = |at: DVec3| {
+        let (east, north) = cube::tangent(at);
+        let around = [east, -east, north, -north]
+            .map(|way| padded.sample(surface, (at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
+        let relief = around.iter().copied().fold(f32::MIN, f32::max)
+            - around.iter().copied().fold(f32::MAX, f32::min);
+        let t = ((relief - 60.0) / 500.0).clamp(0.0, 1.0);
+        f64::from(1.0 - t * t * (3.0 - 2.0 * t))
+    };
+    // A shift that depends on the place alone, so rivers that meet still meet. It stays gentle
+    // enough not to fold the map over, or a river would cross itself.
+    let wander = |at: DVec3| {
+        let strength = 0.15 + 0.85 * flatness(at);
+        let mut shift = DVec3::ZERO;
+        for (k, wave) in BENDS_M.into_iter().enumerate() {
+            let p = at * (PLANET_RADIUS_M / wave);
+            let n = |k: u32| f64::from(noise::noise(p, k));
+            let seed = 900 + 10 * k as u32;
+            shift += DVec3::new(n(seed), n(seed + 1), n(seed + 2)) * wave * 0.42;
+        }
+        shift -= at * shift.dot(at);
+        (at + shift * (strength / PLANET_RADIUS_M)).normalize()
+    };
     let mut level = vec![f32::INFINITY; height.len()];
     let mut main = vec![u32::MAX; height.len()];
     let sampled: Vec<f32> = (0..height.len())
         .into_par_iter()
         .map(|i| {
             if wet(i) {
-                padded.sample(surface, place(i))
+                // Where the river will run, not where it would without its bends.
+                padded.sample(surface, wander(place(i)))
             } else {
                 0.0
             }
@@ -290,30 +315,6 @@ pub(crate) fn trace(
             ..here.between(knot(flow.receiver[i] as usize))
         };
         [start, here, end]
-    };
-    // How even the country is over some 10 km: 0 in mountains, 1 on a plain.
-    let flatness = |at: DVec3| {
-        let (east, north) = cube::tangent(at);
-        let around = [east, -east, north, -north]
-            .map(|way| padded.sample(surface, (at + way * (5e3 / PLANET_RADIUS_M)).normalize()));
-        let relief = around.iter().copied().fold(f32::MIN, f32::max)
-            - around.iter().copied().fold(f32::MAX, f32::min);
-        let t = ((relief - 60.0) / 500.0).clamp(0.0, 1.0);
-        f64::from(1.0 - t * t * (3.0 - 2.0 * t))
-    };
-    // A shift that depends on the place alone, so rivers that meet still meet. It stays gentle
-    // enough not to fold the map over, or a river would cross itself.
-    let wander = |at: DVec3| {
-        let strength = 0.15 + 0.85 * flatness(at);
-        let mut shift = DVec3::ZERO;
-        for (k, wave) in BENDS_M.into_iter().enumerate() {
-            let p = at * (PLANET_RADIUS_M / wave);
-            let n = |k: u32| f64::from(noise::noise(p, k));
-            let seed = 900 + 10 * k as u32;
-            shift += DVec3::new(n(seed), n(seed + 1), n(seed + 2)) * wave * 0.42;
-        }
-        shift -= at * shift.dot(at);
-        (at + shift * (strength / PLANET_RADIUS_M)).normalize()
     };
     // Meanders: every river swings from side to side along its own length. Turns are counted from
     // the mouth, so they run on from one curve to the next.
@@ -369,10 +370,7 @@ pub(crate) fn trace(
         let level = mix(a.level, b.level, c.level);
         Knot {
             at,
-            // Sink into hollows between knots where that still runs downhill.
-            level: level
-                .min(padded.sample(surface, at) - 1.5)
-                .max(c.level.min(level)),
+            level,
             flow: mix(a.flow, b.flow, c.flow),
             lake: mix(a.lake, b.lake, c.lake),
         }
@@ -388,6 +386,11 @@ pub(crate) fn trace(
         // The second term leans the loops over until they nearly close.
         let shift = point.at.cross(along) * angle.sin() + along * (0.21 * (2.0 * angle).sin());
         point.at = wander((point.at + shift * (reach / PLANET_RADIUS_M)).normalize());
+        // Sink into hollows between knots where that still runs downhill.
+        point.level = point
+            .level
+            .min(padded.sample(surface, point.at) - 1.5)
+            .max(knots[2].level.min(point.level));
         point
     };
     let reaches: Vec<Reach> = (0..height.len())

@@ -127,7 +127,7 @@ const SHOTS: &[Row] = &[
     ("27-hills", Site::Hills, [0.0, 0.0], 40.0, 90.0, -7.0, [20.0, 80.0]),
     ("28-alp", Site::Alp, [0.0, 0.0], 1.7, 0.0, 6.0, [16.0, 110.0]),
     ("29-alp-high", Site::Alp, [0.0, 0.0], 900.0, 0.0, -8.0, [30.0, 100.0]),
-    ("30-lake", Site::Lake, [0.0, 0.0], 1.7, 60.0, -6.0, [35.0, 120.0]),
+    ("30-lake", Site::Lake, [0.0, 0.0], 1.7, 120.0, -6.0, [35.0, 120.0]),
     ("31-glacier", Site::Glacier, [0.0, 0.0], 40.0, 0.0, -12.0, [38.0, 100.0]),
 ];
 
@@ -1181,6 +1181,27 @@ pub fn walls(
         over(15.0),
         over(8.0)
     );
+    // A tear keeps its height however closely one looks; what is only steep loses it.
+    let worst: Vec<_> = found.iter().copied().take_while(|f| f.0 > 12.0).collect();
+    let spots: Vec<_> = worst.iter().map(|f| f.1).collect();
+    let closer: Vec<_> = [8.0, 64.0, 512.0]
+        .iter()
+        .map(|zoom| renderer.tiles.walls(gpu, &spots, HALF / zoom))
+        .collect();
+    let torn = (0..worst.len())
+        .filter(|&i| closer[2][i].0 > 0.3 * worst[i].0)
+        .count();
+    println!(
+        "of the {} over 12 m, {torn} are torn, the others steep",
+        worst.len()
+    );
+    let mut list = String::from("step,at 2.4 m,at 0.3 m,at 0.04 m,lon,lat\n");
+    for (i, (step, at)) in worst.iter().enumerate() {
+        let (lon, lat) = (at.y.atan2(at.x).to_degrees(), at.z.asin().to_degrees());
+        let [a, b, c] = [0, 1, 2].map(|k: usize| closer[k][i].0);
+        list += &format!("{step:.1},{a:.2},{b:.3},{c:.4},{lon:.6},{lat:.6}\n");
+    }
+    std::fs::write(out.join("steps.csv"), list).expect("write the steps");
     let mut shown: Vec<DVec3> = Vec::new();
     for (step, at) in found.into_iter().skip(skip) {
         if shown.len() == show {
@@ -1191,9 +1212,15 @@ pub fn walls(
             continue;
         }
         shown.push(at);
-        let ground = renderer.probe(gpu, &[at])[0].max(0.0);
+        // Over whatever stands between.
         let from = beside(at, [0.0, -900.0]);
-        let camera = Camera::looking(from, ground + 450.0, 0.0, -24.0);
+        let between: Vec<_> = (0..8)
+            .map(|k| beside(at, [0.0, -150.0 * f64::from(k)]))
+            .collect();
+        let heights = renderer.probe(gpu, &between);
+        let ground = heights[0].max(0.0);
+        let above = heights.into_iter().fold(ground + 300.0, f64::max) + 150.0;
+        let camera = Camera::looking(from, above, 0.0, -24.0);
         let mut view = still(camera, sun_for(at, 0.0, [35.0, 110.0]), 450.0);
         view.show.cloud = 0.0;
         renderer.settle(gpu, &view.camera, 450.0);
