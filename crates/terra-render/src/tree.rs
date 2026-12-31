@@ -94,7 +94,22 @@ pub struct Patch {
     center_low: [f32; 4],
 }
 
+/// The three sizes of dune: the octave each lies in, wavelengths a year it wanders downwind, and the
+/// most it may cover in a second. Small ones are quick. However fast time runs they go no faster than
+/// the eye can follow, for by then all one sees is that they move.
+const DUNES: [(usize, f64, f64); 3] = [(3, 0.004, 0.02), (5, 0.07, 0.05), (7, 0.7, 0.08)];
+/// Wavelengths a dune covers before it is drawn anew.
+const STRIDE: f64 = 0.006;
+
 impl Patch {
+    /// With its dunes where they have wandered to.
+    pub fn wandered(mut self, drift: &[f64; 3]) -> Self {
+        for ((octave, _, _), way) in DUNES.iter().zip(drift) {
+            self.fractions[*octave][3] = way.fract() as f32;
+        }
+        self
+    }
+
     pub fn new(face: usize, uv: DVec2, half: f64, spacing: f64, layer: u32, maps: usize) -> Self {
         let [n, u, v] = cube::FACES[face];
         let point = cube::direction(face, uv) * PLANET_RADIUS_M;
@@ -164,8 +179,9 @@ struct Slot {
     used: u64,
     /// Lowest and highest ground; `None` until the GPU reports back.
     range: Option<[f64; 2]>,
-    /// Which state of the land it shows.
+    /// Which state of the land it shows, and which of its dunes.
     edition: u32,
+    drifted: u32,
 }
 
 pub struct Leaf {
@@ -193,6 +209,10 @@ pub struct TileTree {
     free: Vec<u32>,
     clock: u64,
     edition: u32,
+    /// Where the dunes of each size have got to, in wavelengths, as drawn and by now.
+    pub drift: [f64; 3],
+    drifting: [f64; 3],
+    drifted: u32,
     pub leaves: Vec<Leaf>,
     pub stands: Vec<Stand>,
     wanted: Vec<(f64, TileKey)>,
@@ -206,6 +226,9 @@ impl TileTree {
             free: (0..layers).rev().collect(),
             clock: 0,
             edition: 0,
+            drift: [0.0; 3],
+            drifting: [0.0; 3],
+            drifted: 0,
             leaves: Vec::new(),
             stands: Vec::new(),
             wanted: Vec::new(),
@@ -216,6 +239,37 @@ impl TileTree {
     pub fn renew(&mut self, maps: Maps) {
         self.maps = maps;
         self.edition += 1;
+    }
+
+    /// Let `years` of wind pass over the dunes within `dt` seconds.
+    pub fn blow(&mut self, years: f64, dt: f64) {
+        for (now, (_, pace, most)) in self.drifting.iter_mut().zip(DUNES) {
+            *now += (years * pace).min(most * dt);
+        }
+        // One state after another, or tiles side by side would show dunes of different days.
+        let far = self.drift.iter().zip(&self.drifting);
+        let due = far.map(|(a, b)| b - a).fold(0.0, f64::max) > STRIDE;
+        let busy = self
+            .slots
+            .iter()
+            .any(|(key, s)| s.used == self.clock && s.drifted != self.drifted && self.sandy(*key));
+        if due && !busy {
+            self.drift = self.drifting;
+            self.drifted += 1;
+        }
+    }
+
+    /// Whether dunes may show on a tile, by the rule of `terrain.wgsl`.
+    fn sandy(&self, key: TileKey) -> bool {
+        if key.edge_m() / 256.0 > 60.0 {
+            return false;
+        }
+        let at = self.maps.index(key.face as usize, key.center());
+        let climate = self.maps.climate[at];
+        climate.rain < 0.36
+            && climate.warmth > 6.0
+            && climate.relief < 0.32
+            && self.maps.height[at] > 0.0
     }
 
     /// Rebuild the leaf list for a camera; missing tiles land in the request queue.
@@ -343,6 +397,7 @@ impl TileTree {
                     used: self.clock,
                     range: None,
                     edition: self.edition,
+                    drifted: self.drifted,
                 },
             );
             jobs.push((key, self.patch(key, layer)));
@@ -353,8 +408,9 @@ impl TileTree {
             old.extend(
                 self.slots
                     .iter()
-                    .filter(|(_, s)| {
-                        s.used == self.clock && s.edition != self.edition && s.range.is_some()
+                    .filter(|(_, s)| s.used == self.clock && s.range.is_some())
+                    .filter(|(key, s)| {
+                        s.edition != self.edition || s.drifted != self.drifted && self.sandy(**key)
                     })
                     .map(|(key, _)| *key),
             );
@@ -363,6 +419,7 @@ impl TileTree {
         for key in old.into_iter().take(budget - jobs.len()) {
             let slot = self.slots.get_mut(&key).expect("just listed");
             slot.edition = self.edition;
+            slot.drifted = self.drifted;
             let layer = slot.layer;
             jobs.push((key, self.patch(key, layer)));
         }
@@ -378,6 +435,7 @@ impl TileTree {
             layer,
             self.maps.size,
         )
+        .wandered(&self.drift)
     }
 
     fn evict(&mut self) -> Option<u32> {

@@ -45,6 +45,8 @@ pub struct Land {
     pub relief: Vec<f32>,
     pub trees: Vec<f32>,
     pub grass: Vec<f32>,
+    /// Share of the trees of a mild age that stand now.
+    pub wood: Vec<f32>,
     /// How far from the equator each cell is, as a sine.
     pub(crate) slant: Vec<f32>,
     /// Ice of a mild age, as metres over a cell each.
@@ -65,6 +67,16 @@ pub struct Start {
     pub relief: Vec<f32>,
     pub trees: Vec<f32>,
     pub grass: Vec<f32>,
+}
+
+/// Two numbers from 0 to 1 that belong to a cell and a time.
+fn luck(cell: u32, when: u32) -> [f32; 2] {
+    let mut h = cell.wrapping_mul(0x9e37_79b9) ^ when.wrapping_mul(0x85eb_ca6b);
+    [0x2c1b_3c6d_u32, 0x297a_2d39].map(|k| {
+        h = (h ^ (h >> 15)).wrapping_mul(k);
+        h ^= h >> 13;
+        h as f32 / u32::MAX as f32
+    })
 }
 
 fn slant(size: usize) -> Vec<f32> {
@@ -106,6 +118,7 @@ impl Land {
             relief,
             trees,
             grass,
+            wood: vec![1.0; count],
             slant: slant(size),
             usual: None,
             seas: bed.par_iter().filter(|h| **h <= 0.0).count().max(1) as f64,
@@ -117,7 +130,31 @@ impl Land {
     /// Let `years` pass, `chill` degrees colder than a mild age.
     pub fn live(&mut self, chill: f32, years: f32) {
         self.flow_ice(chill, years, Cells(self.size).width_m() as f32);
+        self.grow_woods(chill, years);
         self.years += f64::from(years);
+    }
+
+    /// Woods follow the climate within a few centuries. They burn, the more often the drier they stand,
+    /// and grow again, so that old and young ones lie side by side.
+    fn grow_woods(&mut self, chill: f32, years: f32) {
+        let when = (self.years / 10.0) as u32;
+        let warm = |mean: f32| ((mean + 5.0) / 7.0).clamp(0.05, 1.0);
+        self.wood.par_iter_mut().enumerate().for_each(|(i, wood)| {
+            if self.trees[i] <= 0.0 {
+                return;
+            }
+            let mean = self.warmth[i] - climate::LAPSE * self.bed[i].max(0.0);
+            let cooler = climate::chill_at(chill, self.slant[i]);
+            // Cold air is dry air, too.
+            let full = (warm(mean - cooler) / warm(mean) * (1.0 - 0.035 * cooler)).clamp(0.0, 1.0);
+            *wood += (full - *wood) * (1.0 - (-years / 250.0).exp());
+            let between = 500.0 + 1500.0 * self.rain[i].min(2.0);
+            let [luck, moment] = luck(i as u32, when);
+            if luck < 1.0 - (-years / between).exp() {
+                let since = moment * years.min(between);
+                *wood = (*wood).min(full * (1.0 - (-since / 130.0).exp()));
+            }
+        });
     }
 
     /// The maps of it as it is now: water runs over what the ice has left, hollows fill to lakes,
@@ -154,7 +191,7 @@ impl Land {
             .collect();
         let padded = Padded(size);
         let bed = padded.pad(&height);
-        let rivers = rivers::trace(size, &height, &bed, &flow, &self.ice, &lakes);
+        let rivers = rivers::trace(size, &height, &bed, &flow, &self.ice, &lakes, self.years);
         // The valleys are lower, and so warmer, than the land they were cut into.
         let warmth: Vec<f32> = (0..count)
             .into_par_iter()
@@ -167,8 +204,17 @@ impl Land {
             .collect();
         let [warmth, rain, shaped, relief] =
             [&warmth, &self.rain, &shaped, &self.relief].map(|p| padded.pad(p));
+        // Where woods are gone grass comes, if it is not too cold for that as well.
+        let trees: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| self.trees[i] * self.wood[i])
+            .collect();
+        let grass: Vec<f32> = (0..count)
+            .into_par_iter()
+            .map(|i| (self.grass[i] + 0.8 * (self.trees[i] - trees[i])).min(1.0))
+            .collect();
         let [trees, grass, ice, hardness] =
-            [&self.trees, &self.grass, &self.ice, &self.hardness].map(|p| padded.pad(p));
+            [&trees, &grass, &self.ice, &self.hardness].map(|p| padded.pad(p));
         Maps {
             size,
             climate: (0..padded.count())
@@ -212,6 +258,7 @@ impl Land {
             &mut self.relief,
             &mut self.trees,
             &mut self.grass,
+            &mut self.wood,
         ] {
             tape.list(field)?;
         }
@@ -248,6 +295,7 @@ impl Land {
             relief: Vec::new(),
             trees: Vec::new(),
             grass: Vec::new(),
+            wood: Vec::new(),
             slant: Vec::new(),
             usual: None,
             seas: 1.0,
@@ -259,7 +307,7 @@ impl Land {
             && [&land.bed, &land.rest, &land.ice, &land.worn, &land.till]
                 .iter()
                 .chain(&[&land.warmth, &land.rain, &land.hardness, &land.relief])
-                .chain(&[&land.trees, &land.grass])
+                .chain(&[&land.trees, &land.grass, &land.wood])
                 .all(|f| f.len() == count);
         if !whole {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "not a land"));

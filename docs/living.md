@@ -18,6 +18,17 @@ The plan of 31 December 2026: the land is never made, it is always there and alw
 | 5 | Mountains differ by rock, rain, ice and age | pictures |
 | 6 | One river plain simulated locally, as a trial | kept only if it looks better than the formula |
 
+## Where it stands
+
+- **1 is done.** 33-39 ms a moment, in 24 slices ahead of the clock. Over 1,000 million years 82-90 % of rivers stay in
+  their bed from one moment to the next, as many as when carved afresh, and land stays at 29-33 %.
+- **2 is done in part.** Landing starts from the living land, but takes 5.8 s instead of 6.4: ice and the filing of
+  reaches take most of it. The planet is *not* told what the finer land lost. Answers from the card come late and
+  differ between cards, and the same planet number must always live the same life. Instead the planet now carries its
+  own debris down whole rivers to the sea, so that both build the same coasts.
+- **4 is done** but for shores, which move with the sea of the ice ages only.
+- **Matter is not strictly conserved yet:** filling a hollow raises land that no river has paid for.
+
 ## How a step works
 
 The globe is shown by carrying two moments of the planet along with their rock and blending them (`epoch.wgsl`).

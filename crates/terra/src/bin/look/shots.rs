@@ -1302,12 +1302,17 @@ pub fn hours(
         let gone = f64::from(frame) / 60.0;
         let view = View {
             time: gone,
-            wind: 100.0 + gone * pace,
+            wind: 100.0 + gone * pace.min(1200.0),
             snap: frame == 0,
             cut: frame == 0,
             ..still(camera, sun, shot.clearance)
         };
         let started = Instant::now();
+        renderer
+            .tiles
+            .tree
+            .blow(pace / 60.0 / pace::YEAR, 1.0 / 60.0);
+        renderer.stream(gpu, &camera, shot.clearance, terra_render::TILES_PER_FRAME);
         renderer.render(gpu, &studio.view, size, &view);
         gpu.device
             .poll(PollType::wait_indefinitely())

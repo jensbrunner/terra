@@ -87,10 +87,10 @@ pipelines, images and drawing.
   the ground, so light, sea and air are shared. Making the tiles again every frame would cost far
   more and show nothing extra from that high. Clouds are thinned to a veil: weather has no meaning
   at twenty million years a second, and it hid the continents.
-- **One definition of the land.** Carving reads its uplift target back from the maps on screen, so
-  the carved world is the one that was being watched.
-- **Carving.** Land is pulled toward that target while an implicit stream-power solver cuts it toward
-  each river's outlet, from coarse to fine. Rivers are weighted by simulated rainfall.
+- **One definition of the land.** Landing reads the land back from the maps on screen, so
+  the world one lands on is the one that was being watched.
+- **Rivers of the globe.** `living.wgsl` works out, for each moment of the planet, what rivers have taken from the
+  land and added to it, on the card ([living.md](living.md)). Landing only opens the river beds and adds the ice.
 - **Ice.** Glaciers use the grid and the downhill routing of the rivers. In each step snow falls and
   melts by `climate::snow_left`, the rule the simulated ice sheets follow too; the thickness at which
   ice yields is worked out from the margin inward; then ice moves from the top down, mass conserved. It
@@ -102,6 +102,10 @@ pipelines, images and drawing.
   years, so old marks fade and ice never grinds a land flat.
 - **Living land.** At a pace of ice ages the landed world grows older on a thread of its own (`Ages` in
   `journey.rs`). Each new state brings new maps; tiles and plants are made again a few each frame.
+  With it river loops wander down their valleys (`rivers.rs`), and woods burn, grow again, and give way to
+  grass in the cold (`Land::grow_woods`).
+- **Dunes** wander at a pace of months. Each tile is told how far its dunes have got (`TileTree::blow`), and sandy
+  tiles are drawn anew a few each frame, one state after the other so that neighbours match.
 - **Seasons** (`season.wgsl`) are laid over the picture: snow, autumn, bare trees, sea ice. Planting
   goes by the yearly mean alone.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
@@ -114,11 +118,11 @@ pipelines, images and drawing.
   greatest of slopes are never steeper than those slopes, so no wall can come of it. Picking "the nearest river" made
   cliffs, and so did a mean of river levels weighted by closeness: it is continuous, but between two rivers at
   different heights it flips from one to the other within a few metres. Levels are read where a river really runs, after its bends.
+  `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
+  the distance to the bent line again; without that second step rivers break into pools.
 - **Torn ground.** `look walls` searches for sudden steps and looks closer at each: a tear keeps its height at any scale,
   what is only steep loses it. Two rules keep ground whole. Limit how steep a blend can get, not only
   that it is continuous. And whatever steers the gullies needs a slope without jumps, for they turn with it.
-  `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
-  the distance to the bent line again; without that second step rivers break into pools.
 - **Maps.** `nature_at` reads climate, soil and height with a cubic filter, and noise bends the edge of
   the ice. Read linearly, the cells of the maps showed as facets on ice sheets.
 - **Lowlands.** Where the land is neither mountain nor ice, folded noise from 8 km to 1 km makes
@@ -200,9 +204,8 @@ pipelines, images and drawing.
   output resolution.
 - **Stopping and landing.** A `Journey` (`journey.rs`) is in one of five states: watching the globe;
   carving the moment on it; arriving, the globe still up while tiles of the land come in behind it;
-  landed; or lost, if the moment could not be carved. Rivers are carved on most of the processor in
-  some 4 s; only the first pass floods hollows, because after it the land has none and sorting by
-  height gives the same answer on all threads. One renderer lives all along and only its maps are
+  landed; or lost, if the moment could not be carved. Landing takes some 5.5 s, most of it ice
+  and the filing of river reaches. One renderer lives all along and only its maps are
   exchanged, so nothing fades to black. Its maps go to the card in slices of 2 MB, and its weather settles in
   small portions: at once, they held up one frame by 90 ms and then every other one. Below 280 km the globe is too coarse, so descent waits there
   until the ground is ready. A `Clock` (`clock.rs`) turns the slider into hours, season, ice age and

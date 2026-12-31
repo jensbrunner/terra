@@ -321,7 +321,9 @@ impl Tiles {
             let located: Vec<_> = batch.iter().map(|d| cube::locate(*d)).collect();
             let patches: Vec<_> = located
                 .iter()
-                .map(|(face, uv)| Patch::new(*face, *uv, half, spacing, layer, maps))
+                .map(|(face, uv)| {
+                    Patch::new(*face, *uv, half, spacing, layer, maps).wandered(&self.tree.drift)
+                })
                 .collect();
             gpu.queue
                 .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));

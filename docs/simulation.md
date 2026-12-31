@@ -47,7 +47,8 @@ same mapping as the maps, tiles and shaders.
 ## Land and sea (`planet.rs`)
 
 Thick light crust floats high; sea floor sinks as it cools. Water is poured in,
-less what ice has locked up, and the sea finds its level. Rain and ice wear land down, the debris travels downhill and builds shelves,
+less what ice has locked up, and the sea finds its level. Rain and ice wear land down. Rivers carry the debris to the sea, leaving a
+little on the way; at the mouth it builds shelves,
 and crust that is too thick creeps outward, which is what makes plateaus and limits peaks.
 
 Inside a continent, broad swells, basins and rifts that failed to open travel with the rock. The sea
@@ -81,10 +82,10 @@ cargo run --release -p terra-world --example life -- 7 48 10000 1250 build/look/
 
 lives planet 7 for 10,000 million years on a coarse grid, prints the lowest, middle and highest value of
 all that matters, and writes flat maps with plates below: ridges yellow, trenches blue, collisions
-red. Run several numbers at once. Lowest and highest of six planets over that time (29 December 2026),
-with today's Earth in brackets: land 24-33 % (29), above 2 km 0.6-13 %, in the middle 3.1-3.6 % (3), largest
-continent 20-100 % of all (57), plates 6-19 (15), mean 5-28 °C (15), ice 0-25 %, in the middle 2-3 % (10). From
-before the glaciers, not measured again: 2.6-8.1 cm a year (5), forest 14-61 % of land (31), desert
-6-71 % (33).
+red. Run several numbers at once. Lowest and highest of six planets over that time (31 December 2026),
+with today's Earth in brackets: land 23-33 % (29), above 2 km 1-16 %, in the middle 3.2-3.6 % (3), largest
+continent 15-100 % of all (57), plates 6-16 (15), mean 7-30 °C (15), ice 0-20 %, in the middle 2-7 % (10),
+2.2-8.2 cm a year (5), forest 25-99 % of land, in the middle 52-56 % (31), desert 3-68 %, in the middle
+24-27 % (33).
 
 Known to be wrong: mild ages have less ice than Earth has today, no rivers or lakes in the simulation itself, no asteroid impacts, no moon and no tides.

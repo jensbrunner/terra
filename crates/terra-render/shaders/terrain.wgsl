@@ -374,7 +374,8 @@ fn dune(p: u32, o: u32, q: vec3f, up: vec3f, along: vec3f, steepest: f32, vigour
     let g = along / cell;
     // Bends of four, two and one wavelengths, each as strong as it may be without folding a crest over.
     let bend = octave(p, o - 1u, q, 1.0, seed) * 1.05 + octave(p, o, q, 1.0, seed + 5) * 0.62 + octave(p, o + 1u, q, 1.0, seed + 9) * 0.17;
-    let phase = dot(patches[p].fractions[o].xyz + q / cell, along) + bend.x;
+    // The wind drives them on; how far, in waves, comes with the patch.
+    let phase = dot(patches[p].fractions[o].xyz + q / cell, along) + bend.x - patches[p].fractions[o].w;
     // Where crests crowd together dunes are lower, or their lee sides would be walls.
     let close = g + bend.yzw;
     let wave = 1.0 / max(length(close - up * dot(close, up)), 0.8 * length(g));
@@ -397,6 +398,9 @@ fn dune(p: u32, o: u32, q: vec3f, up: vec3f, along: vec3f, steepest: f32, vigour
     let sliding = smoothstep(-1.2, 0.0, r) * (1.0 - smoothstep(0.35, 1.0, r)) * high;     // nothing left at the foot, where the next wave begins
     return Dune(shape * high * lee * wave * REPOSE, shape * high, sliding, wave);
 }
+
+// The slope to the next lower power of two, so that crevasses keep their distance while it changes.
+fn grade_step(grade: f32) -> f32 { return exp2(floor(log2(grade))); }
 
 fn shown(wave: f32, spacing: f32) -> f32 { return smoothstep(4.0, 9.0, wave / spacing); }
 
@@ -532,6 +536,7 @@ fn surface(index: u32, d: vec2f) -> Surface {
 
     // Mountains stand on that base, so their valleys never sink below the rivers.
     let floor_m = h;
+    let fall_line = slope;
     var relief_m = relief_at(p, q, spacing);
     // Glaciers dig their valleys broad and leave the crests between them sharp.
     let dug = 380.0 * shaped;
@@ -586,11 +591,18 @@ fn surface(index: u32, d: vec2f) -> Surface {
         let fine_lines = sin(inward * 260.0 + ripple * 3.0);
         hummock = vec2f(streak * 9.0 * smoothstep(3.0, 7.0, 60.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 14.0 / spacing),
             streak * 9.0 * smoothstep(3.0, 7.0, 30.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 7.0 / spacing));
-        // Where it is stretched the ice cracks across its way.
-        let torn = smoothstep(0.05, 0.30, octave(p, 4u, q, 1.0, 6021).x) * valley * (1.0 - rim) * smoothstep(0.25, 0.5, inward);
+        // Where it is stretched, over a steeper bed, the ice cracks across its way: along lines of equal height.
+        let torn = smoothstep(-0.05, 0.20, octave(p, 4u, q, 1.0, 6021).x) * valley * (1.0 - rim) * smoothstep(0.25, 0.5, inward);
         if (torn > 0.0 && spacing < 4.0) {
-            let c = octave(p, 9u, q, 1.0, 6029).x * 0.6 + octave(p, 8u, q, 1.0, 6031).x;
-            let crack = 1.0 - smoothstep(0.015, 0.075, abs(c));
+            let grade = max(length(fall_line), 0.012);
+            let bent = octave(p, 7u, q, 1.0, 6029);
+            // One every 22 metres or so, each open for part of its way.
+            let lines = ice_top / (grade_step(grade) * 22.0) + bent.x * 0.55;
+            let id = floor(lines);
+            let aside = abs(lines - id - 0.5) * grade_step(grade) * 22.0 / grade;
+            let part = octave(p, 6u, q, 1.0, 6031 + (i32(id) & 7)).x;
+            let wide = 2.6 * smoothstep(0.0, 0.25, part);
+            let crack = (1.0 - smoothstep(wide * 0.5, wide + spacing, aside)) * step(0.02, wide);
             hummock -= vec2f(1.0, smoothstep(4.0, 2.0, spacing * 2.0)) * crack * torn * 7.0 * smoothstep(4.0, 2.0, spacing);
         }
     }

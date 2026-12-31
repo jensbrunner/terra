@@ -25,6 +25,10 @@ const GROWN: [f32; 2] = [700.0, 1600.0];
 const BENDS_M: [f64; 3] = [19e3, 8.3e3, 4.1e3];
 /// How far the shader's meander warp can shift a lookup, metres.
 const MEANDER_M: f64 = 900.0;
+/// Years in which the loops of a river wander down the valley by one of their own length, and in which
+/// lazy stretches become straight ones.
+const WANDERS: f64 = 40e3;
+const LOOPS: f64 = 60e3;
 
 /// Mirror of `Reach` in `terrain.wgsl`.
 #[repr(C)]
@@ -241,6 +245,7 @@ pub(crate) fn trace(
     flow: &Flow,
     ice: &[f32],
     lakes: &[f32],
+    years: f64,
 ) -> Rivers {
     let cells = Cells(size);
     let padded = Padded(size);
@@ -350,7 +355,9 @@ pub(crate) fn trace(
             }
             let at = place(i);
             // Some stretches are lazier than others.
-            let mood = noise::noise(at * (PLANET_RADIUS_M / 31e3), 77);
+            // They grow and are cut off again.
+            let age = DVec3::splat(years / LOOPS);
+            let mood = noise::noise(at * (PLANET_RADIUS_M / 31e3) + age, 77);
             flatness(at) * f64::from((0.8 + mood).clamp(0.25, 1.25))
         })
         .collect();
@@ -405,7 +412,9 @@ pub(crate) fn trace(
         let along = ((knots[1].at - knots[0].at) * (1.0 - t) + (knots[2].at - knots[1].at) * t)
             .normalize_or_zero();
         let sway = swing(i, t);
-        let (reach, angle) = (sway.reach_m * share, sway.turns * std::f64::consts::TAU);
+        // Loops wander down the valley.
+        let turns = sway.turns + years / WANDERS;
+        let (reach, angle) = (sway.reach_m * share, turns * std::f64::consts::TAU);
         // The second term leans the loops over until they nearly close.
         let shift = point.at.cross(along) * angle.sin() + along * (0.21 * (2.0 * angle).sin());
         point.at = wander((point.at + shift * (reach / PLANET_RADIUS_M)).normalize());

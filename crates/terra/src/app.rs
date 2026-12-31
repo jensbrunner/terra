@@ -337,6 +337,10 @@ impl App {
         if let Some(world) = self.travel.pass(dt, self.clock.chill, self.clock.aged) {
             session.renderer.renew(&session.gpu, world);
         }
+        if self.travel.landed() {
+            let years = pace::rate(self.state.pace.hand) * dt / pace::YEAR;
+            session.renderer.tiles.tree.blow(years, dt);
+        }
         self.state.carving = self.travel.expecting();
     }
 

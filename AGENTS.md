@@ -29,6 +29,7 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release --bin look -- walk                                            # from trunk to trunk: does what is drawn block?
    cargo run --release --bin look -- clouds                                          # the clouds from all sides, with their cost (docs/clouds.md)
    cargo run --release --bin look -- weather --seed 7 --days 60 --every 10            # the planet's air as maps and numbers: awake, and not wild?
+   cargo run --release --bin look -- land --seed 7 --until 1000 --every 25           # the living land: cost, health, do rivers stay?
    cargo run --release --bin look -- hours --pace 1200                               # time passing over one place
    cargo run --release --bin look -- sound                                           # what it sounds like, as WAV files with levels
    cargo run --release --bin look -- flight --size 3840x2160 --scale 0.667           # motion and frame times

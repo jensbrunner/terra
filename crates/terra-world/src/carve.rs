@@ -295,7 +295,7 @@ mod tests {
         let flow = route(Cells(size), &height, &rain, false);
         let bed = Padded(size).pad(&height);
         let none = vec![0.0; height.len()];
-        let rivers = rivers::trace(size, &height, &bed, &flow, &none, &none);
+        let rivers = rivers::trace(size, &height, &bed, &flow, &none, &none, 0.0);
         assert!(!rivers.reaches.is_empty());
         assert!(rivers.reaches.iter().all(|r| r.falls()));
         assert_eq!(rivers.bins.len(), height.len() + 1);

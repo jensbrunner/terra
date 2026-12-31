@@ -50,6 +50,9 @@ fn country(home: DVec3, seed: u32) -> f32 {
     swell - 2.1 * trough * torn
 }
 
+/// Share of the mud in a river that comes to rest in each cell it crosses, some 90 km.
+const SETTLES: f32 = 0.05;
+
 impl Planet {
     /// A planet at the end of its youth, at time zero.
     pub fn new(seed: i32, n: usize) -> Self {
@@ -260,28 +263,33 @@ impl Planet {
             })
             .collect();
         let mut change: Vec<f32> = load.iter().map(|l| -l).collect();
-        // Downhill in a few long strides a step; what does not arrive settles on the way.
-        for stride in 0..10 {
-            let mut next = vec![0.0_f32; grid.len()];
-            for i in 0..grid.len() {
-                if load[i] <= 0.0 {
-                    continue;
-                }
-                let low = *grid.next[i]
-                    .iter()
-                    .min_by(|a, b| height[**a as usize].total_cmp(&height[**b as usize]))
-                    .expect("eight neighbours") as usize;
-                // Under water a shelf fills to just below the surface before mud goes over its edge.
-                let room = (-height[i] * 0.001 - 0.05).max(0.0) * 0.5;
-                let stays = if stride == 9 || height[low] >= height[i] {
-                    load[i]
-                } else {
-                    load[i].min(room)
-                };
-                change[i] += stays;
-                next[low] += (load[i] - stays) * grid.area[i] / grid.area[low];
+        // Down the rivers to the sea, from the top: a little settles on the way, most at the mouth. It is
+        // the way the rivers of the finer land run, so both build the same coasts.
+        let mut order: Vec<u32> = (0..grid.len() as u32).collect();
+        order.par_sort_unstable_by(|a, b| {
+            let of = |i: &u32| height[*i as usize];
+            of(b).total_cmp(&of(a)).then(a.cmp(b))
+        });
+        for &i in &order {
+            let i = i as usize;
+            if load[i] <= 0.0 {
+                continue;
             }
-            load = next;
+            let low = *grid.next[i]
+                .iter()
+                .min_by(|a, b| height[**a as usize].total_cmp(&height[**b as usize]))
+                .expect("eight neighbours") as usize;
+            // Under water a shelf fills to just below the surface before mud goes over its edge.
+            let room = (-height[i] * 0.001 - 0.05).max(0.0) * 0.5;
+            let stays = if height[low] >= height[i] {
+                load[i]
+            } else if height[i] > 0.0 {
+                load[i] * SETTLES
+            } else {
+                load[i].min(room)
+            };
+            change[i] += stays;
+            load[low] += (load[i] - stays) * grid.area[i] / grid.area[low];
         }
         for i in 0..grid.len() {
             for &j in &grid.next[i][..4] {
