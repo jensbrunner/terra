@@ -106,6 +106,7 @@ struct App {
 }
 
 pub fn run(options: Options) {
+    terra_world::meander::prepare();
     let site = DVec3::new(0.7, 0.5, 0.35).normalize();
     let events = EventLoop::new().expect("create event loop");
     events.set_control_flow(ControlFlow::Poll);

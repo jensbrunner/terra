@@ -26,11 +26,17 @@ The plan of 31 December 2026: the land is never made, it is always there and alw
   reaches take most of it. The planet is *not* told what the finer land lost. Answers from the card come late and
   differ between cards, and the same planet number must always live the same life. Instead the planet now carries its
   own debris down whole rivers to the sea, so that both build the same coasts.
-- **3 is done** as far as pictures ask for it: the sides of valleys rise from the rivers of the living land, and loops
-  wander. Loops are a function of the river and the year, though, not something the land remembers.
+- **3 is done.** The sides of valleys rise from the rivers of the living land, and the bends are those of 6.
 - **4 is done** but for shores, which move with the sea of the ice ages only.
 - **5 is done.** Four kinds of mountains, views 05 and 31 to 34. Relief stands in for age, which the maps do not hold.
+- **6 is kept.** Simulated bends look far better than the sine waves they replace, which left stubs, corners and pools. To
+  simulate every river took minutes, so one river lives once, in widths of itself, with sixty pictures over 120,000 years (`meander.rs`), and pieces of it
+  are laid along every large river on level ground (`rivers.rs`). They move with the years, are cut off, and leave lakes. A piece
+  starts over after 120,000 years, which shows as a sudden change of course. Landing takes some 2 s longer for it.
 - **Matter is not strictly conserved yet:** filling a hollow raises land that no river has paid for.
+
+A planet must give the same land on every run. `look check --keep` and then `look check` show whether it does: places in the
+list of land change from run to run, so nothing in `living.wgsl` may choose by them.
 
 ## How a step works
 

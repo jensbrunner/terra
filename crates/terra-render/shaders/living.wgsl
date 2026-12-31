@@ -160,7 +160,8 @@ fn search(c: u32, what: u32) {
         let top = select(j, i, h > there || (h == there && i > j));
         if (what == 1u) { atomicMin(&way_out[living.room + own], top); continue; }
         if (top != atomicLoad(&way_out[living.room + own])) { continue; }
-        atomicMin(&way_out[2u * living.room + own], c * 8u + k);
+        // By the number of the cell on the globe: places in the list change from run to run, a planet must not.
+        atomicMin(&way_out[2u * living.room + own], i * 8u + k);
     }
 }
 @compute @workgroup_size(256)
@@ -178,13 +179,13 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     if (atomicLoad(&basin[c]) != c) { return; }
     let edge = atomicLoad(&way_out[2u * living.room + c]);
     if (edge == NONE) { return; }
-    let source = edge / 8u;
-    let j = neighbor(cells[source], edge % 8u);
+    let source = place[edge / 8u];
+    let j = neighbor(edge / 8u, edge % 8u);
     let there = basin_of(j);
     if (there != DRAINED) {
         // Two hollows that spill into each other: one of them stays the bottom.
         let back = atomicLoad(&way_out[2u * living.room + there]);
-        if (back != NONE && basin_of(neighbor(cells[back / 8u], back % 8u)) == c && cells[c] < cells[there]) { return; }
+        if (back != NONE && basin_of(neighbor(back / 8u, back % 8u)) == c && cells[c] < cells[there]) { return; }
     }
     if (source != c) { down[c] = source; }
     down[source] = select(place[j], SEA | j, place[j] == NONE);

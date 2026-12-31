@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Bump whenever carving, the maps of a land or the layout of either file changes.
-const CACHE_VERSION: u32 = 26;
+const CACHE_VERSION: u32 = 31;
 /// Lands kept on disk.
 const KEPT: usize = 5;
 

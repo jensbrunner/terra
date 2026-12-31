@@ -120,7 +120,8 @@ pipelines, images and drawing.
   greatest of slopes are never steeper than those slopes, so no wall can come of it. Picking "the nearest river" made
   cliffs, and so did a mean of river levels weighted by closeness: it is continuous, but between two rivers at
   different heights it flips from one to the other within a few metres. Levels are read where a river really runs, after its bends.
-  `river_at` swings a reach into loops about 13 widths long, less in rugged land, then measures
+  Large rivers on level ground take their bends from a simulated one (`meander.rs`, [living.md](living.md)), and side
+  streams meet them where they really run. The others `river_at` swings into loops about 13 widths long, less in rugged land, then measures
   the distance to the bent line again; without that second step rivers break into pools.
 - **Torn ground.** `look walls` searches for sudden steps and looks closer at each: a tear keeps its height at any scale,
   what is only steep loses it. Two rules keep ground whole. Limit how steep a blend can get, not only
@@ -206,7 +207,7 @@ pipelines, images and drawing.
   output resolution.
 - **Stopping and landing.** A `Journey` (`journey.rs`) is in one of five states: watching the globe;
   carving the moment on it; arriving, the globe still up while tiles of the land come in behind it;
-  landed; or lost, if the moment could not be carved. Landing takes some 5.5 s, most of it ice
+  landed; or lost, if the moment could not be carved. From slowing down to arriving takes some 9.5 s, most of it ice
   and the filing of river reaches. One renderer lives all along and only its maps are
   exchanged, so nothing fades to black. Its maps go to the card in slices of 2 MB, and its weather settles in
   small portions: at once, they held up one frame by 90 ms and then every other one. Below 280 km the globe is too coarse, so descent waits there

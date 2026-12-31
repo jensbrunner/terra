@@ -10,6 +10,7 @@ pub mod grid;
 pub mod ice;
 pub mod land;
 pub mod life;
+pub mod meander;
 pub mod noise;
 pub mod planet;
 pub mod plates;

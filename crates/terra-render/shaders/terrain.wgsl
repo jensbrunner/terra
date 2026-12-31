@@ -18,7 +18,7 @@ struct Patch {
 struct Reach {
     a: vec3f, level_a: f32,
     b: vec3f, level_b: f32,
-    width: vec2f, valley: f32, spare: f32,
+    width: vec2f, valley: f32, lives: f32,           // lives: its loops are in its course already
 };
 
 @group(0) @binding(0) var land_height: texture_2d_array<f32>;
@@ -325,11 +325,14 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
         let run = reach.b - reach.a;
         let t = clamp(dot(at - a, run) / max(dot(run, run), 1.0), 0.0, 1.0);
         let width = mix(reach.width.x, reach.width.y, t);
+        // Most of the list is too far off to matter, whichever way the loops and bays below shift it.
+        let room = max(reach.valley + 200.0 - width * 0.92, 150.0);
+        if (length(at - a - run * t) > room + width * mix(8.0, 2.0, reach.lives) + 20.0) { continue; }
         let scale = clamp(log2(COARSEST / (width * 13.0)), 2.0, 7.0);
         let low = min(u32(scale), 6u);
         // Steep country holds its rivers straight.
         // The large bends of wide rivers are already in their course; more would tear off pools.
-        let swing = mix(0.20, 0.05, rugged) * (1.0 - smoothstep(90.0, 260.0, width));
+        let swing = mix(0.20, 0.05, rugged) * (1.0 - smoothstep(90.0, 260.0, width)) * (1.0 - reach.lives);
         let bent = at - a + mix(loops[low - 1u], loops[low], scale - f32(low)) * swing;
         let away = bent - run * clamp(dot(bent, run) / max(dot(run, run), 1.0), 0.0, 1.0);
         let distance = length(away);
@@ -339,8 +342,6 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
         let size_ = u32(bay);
         let shore = mix(knolls[size_ - 1u] + 0.5 * knolls[size_], knolls[size_] + 0.5 * knolls[min(size_ + 1u, 6u)], bay - f32(size_));
         let bank = distance - width * (0.5 + 0.42 * shore * smoothstep(90.0, 400.0, width)) + nibble * smoothstep(5.0, 60.0, width) * smoothstep(8.0, 3.0, spacing);
-        // The cells of the maps list a river no further out than its valley and a little more.
-        let room = max(reach.valley + 200.0 - width * 0.92, 150.0);
         add_channel(&own, bank, width, level, spacing, room);
         add_channel(&above, bank, width, level, 2.0 * spacing, room);
         // Where the list of rivers ends its say must have ended too.
