@@ -6,6 +6,7 @@ version.workspace = true
 default-run = "terra"
 
 [dependencies]
+half = "2.7"
 terra-world.workspace = true
 terra-render.workspace = true
 glam = { workspace = true, features = ["bytemuck"] }

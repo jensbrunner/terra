@@ -64,11 +64,6 @@ pub struct Rivers {
 }
 
 impl Reach {
-    /// Both ends, metres from the planet's centre, and the level of the water there.
-    pub(crate) fn ends(&self) -> ([[f32; 3]; 2], [f32; 2]) {
-        ([self.a, self.b], [self.level_a, self.level_b])
-    }
-
     /// The middle of it, the level of its water and its width, if it lies in a lake.
     pub fn lake(&self) -> Option<(DVec3, f32, f32)> {
         let width = self.width[0].min(self.width[1]);

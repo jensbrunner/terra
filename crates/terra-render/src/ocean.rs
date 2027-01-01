@@ -8,6 +8,7 @@ use wgpu::*;
 
 use crate::{
     gpu::{Gpu, Layout, Slot, array_view, dispatch, mip_view},
+    tiles::Tiles,
     tree::Patch,
 };
 
@@ -289,15 +290,7 @@ impl Ocean {
     }
 
     /// Redraw whichever shore chart the camera has left furthest behind. Submits its own work.
-    fn chart(
-        &mut self,
-        gpu: &Gpu,
-        patches: &Buffer,
-        ground: &BindGroup,
-        maps: usize,
-        up: DVec3,
-        all: bool,
-    ) {
+    fn chart(&mut self, gpu: &Gpu, tiles: &Tiles, maps: usize, up: DVec3, all: bool) {
         let camera = up * PLANET_RADIUS_M;
         let mut stale: Vec<(f64, usize)> = (0..3)
             .map(|k| {
@@ -323,7 +316,10 @@ impl Ocean {
                 axes: [b.cross(n) / scale, n.cross(a) / scale],
             });
             let place = self.places[k].as_ref().expect("just set");
-            let patch = Patch::new(place.face, place.uv, half, REACH[k] / 128.0, 0, maps);
+            let spacing = REACH[k] / 128.0;
+            let worn = tiles.stand(gpu, up, spacing * 2.0, 0);
+            let patch = Patch::new(place.face, place.uv, half, spacing, 0, maps).on(worn);
+            let (patches, ground) = tiles.patches();
             gpu.queue
                 .write_buffer(patches, 0, bytemuck::bytes_of(&patch));
             gpu.submit(|encoder| {
@@ -348,8 +344,7 @@ impl Ocean {
     pub fn update(
         &mut self,
         gpu: &Gpu,
-        patches: &Buffer,
-        ground: &BindGroup,
+        tiles: &Tiles,
         maps: usize,
         camera: DVec3,
         clearance: f64,
@@ -365,7 +360,7 @@ impl Ocean {
         let north = up.cross(self.east);
         self.at += DVec2::new(moved.dot(self.east), moved.dot(north));
         if clearance < CEILING {
-            self.chart(gpu, patches, ground, maps, up, jumped);
+            self.chart(gpu, tiles, maps, up, jumped);
         }
         let sea = Sea {
             east: self.east.as_vec3(),

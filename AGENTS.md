@@ -7,7 +7,7 @@ What it looks and feels like to explore wins over scientific fidelity.
 
 - [docs/design.md](docs/design.md): how it works and why it is built this way.
 - [docs/simulation.md](docs/simulation.md): how the planet lives, and how to judge it.
-- [docs/region.md](docs/region.md): a trial: one country worn down by water, laid over the land.
+- [docs/worn.md](docs/worn.md): the land below 10 km, worn down by water tile by tile as one flies.
 - [docs/clouds.md](docs/clouds.md): the clouds: why they are built so, and the stages still to come.
 
 ## Loop
@@ -32,7 +32,7 @@ What it looks and feels like to explore wins over scientific fidelity.
    cargo run --release --bin look -- weather --seed 7 --days 60 --every 10            # the planet's air as maps and numbers: awake, and not wild?
    cargo run --release --bin look -- land --seed 7 --until 1000 --every 25           # the living land: cost, health, do rivers stay?
    cargo run --release --bin look -- hours --pace 1200                               # time passing over one place
-   cargo run --release --bin look -- region --site desert                            # wear down one country by water (7 min); then shots, walls, flight --region desert
+   cargo run --release --bin look -- worn --site -77.1/16.6                           # worn tiles: cost, do neighbours agree, the steepest step; a named site or degrees
    cargo run --release --bin look -- sound                                           # what it sounds like, as WAV files with levels
    cargo run --release --bin look -- flight --size 3840x2160 --scale 0.667           # motion and frame times
    ```

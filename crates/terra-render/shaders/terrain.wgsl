@@ -12,7 +12,8 @@ struct Patch {
     fraction: vec2f, spacing: f32, size: f32,
     cells: array<vec4<i32>, OCTAVES>,
     fractions: array<vec4f, OCTAVES>,
-    center: vec4f, center_low: vec4f,    // w: metres east and north of the middle of the region
+    center: vec4f, center_low: vec4f,
+    worn: vec4f, worn_above: vec4f,  // where the centre lies among the cells of a worn tile, its layer (none below 0), cells per radian
 };
 
 struct Reach {
@@ -29,11 +30,8 @@ struct Reach {
 @group(0) @binding(5) var<storage, read> river_bins: array<u32>;
 @group(0) @binding(6) var<storage, read> river_lists: array<u32>;
 @group(0) @binding(7) var massif: texture_2d_array<f32>;
-// Country worn down by water, laid over the rest: see `region.rs`. East and half its extent; north and half the
-// extent of its middle; cells along an edge, and the edges of a cell. Metres.
-@group(0) @binding(8) var<storage, read> region: array<vec4f, 3>;
-@group(0) @binding(9) var region_height: texture_2d_array<f32>;
-@group(0) @binding(10) var region_water: texture_2d_array<f32>;
+// Land worn down by water: see `wear.rs`. Height, and how much water runs there which way.
+@group(0) @binding(8) var worn_cells: texture_2d_array<u32>;
 
 struct Surface {
     height: f32,                     // ground, or water where it lies above
@@ -243,6 +241,26 @@ fn relief_at(p: u32, q: vec3f, spacing: f32, kinds: vec4f) -> Relief {
     return Relief(r.height / sum.x, r.coarse / sum.y, r.slope / sum.x, r.flow / sum.x);
 }
 
+// Mountains as high as a country of this kind has them, standing on the floors of its valleys.
+fn ranges(p: u32, q: vec3f, spacing: f32, kinds: vec4f, rugged: f32, shaped: f32) -> Relief {
+    var relief_m = relief_at(p, q, spacing, kinds);
+    // Glaciers dig their valleys broad and leave the crests between them sharp.
+    let dug = 380.0 * shaped;
+    let m2 = relief_m.height * relief_m.height;
+    let c2 = relief_m.coarse * relief_m.coarse;
+    let d2 = dug * dug + 1e-3;
+    relief_m.slope *= m2 * (m2 + 3.0 * d2) / ((m2 + d2) * (m2 + d2));
+    relief_m.height *= m2 / (m2 + d2);
+    relief_m.coarse *= c2 / (c2 + d2);
+    // Ranges steepen toward their summits and flatten toward their valleys.
+    let horn = vec2f(relief_m.height, relief_m.coarse) / 1500.0;
+    relief_m.slope *= 0.78 + 0.56 * min(horn.x, 1.7);
+    relief_m.height *= 0.78 + 0.28 * min(horn.x, 1.7);
+    relief_m.coarse *= 0.78 + 0.28 * min(horn.y, 1.7);
+    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * (1.0 + 2.4 * kinds.y);   // what is left of old ranges is low, yet it is hills
+    return Relief(relief_m.height * scale, relief_m.coarse * scale, relief_m.slope * scale, relief_m.flow);
+}
+
 struct River {
     height: f32,                     // the land with every valley cut into it
     blend: f32,                      // 0 on a river, 1 outside its valley
@@ -250,6 +268,7 @@ struct River {
     clear: f32,                      // 0 on a valley floor, 1 where mountains stand free
     own: Bed,                        // the channels, as this level of tiles sees them
     above: Bed,                      // and the next coarser one
+    bank: f32, width: f32, level: f32,   // of the nearest: metres to its bank, negative in the water
 };
 
 // The channels near a point, all of them together: whichever is nearest may change from one step to
@@ -285,7 +304,7 @@ fn add_channel(bed: ptr<function, Bed>, bank_: f32, width: f32, level: f32, spac
 
 fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shaped: f32, dry: f32) -> River {
     let none = Bed(0.0, 0.0, 0.0, -1.0);
-    var r = River(land, 1.0, vec3f(0.0), 1.0, none, none);
+    var r = River(land, 1.0, vec3f(0.0), 1.0, none, none, 1e9, 0.0, 0.0);
     var own = none;
     var above = none;
     let spacing = patches[p].spacing;
@@ -347,6 +366,7 @@ fn river_at(p: u32, q: vec3f, up: vec3f, l: Lookup, land: f32, rugged: f32, shap
         let size_ = u32(bay);
         let shore = mix(knolls[size_ - 1u] + 0.5 * knolls[size_], knolls[size_] + 0.5 * knolls[min(size_ + 1u, 6u)], bay - f32(size_));
         let bank = distance - width * (0.5 + 0.42 * shore * smoothstep(90.0, 400.0, width)) + nibble * smoothstep(5.0, 60.0, width) * smoothstep(8.0, 3.0, spacing);
+        if (bank < r.bank) { r.bank = bank; r.width = width; r.level = level; }
         add_channel(&own, bank, width, level, spacing, room);
         add_channel(&above, bank, width, level, 2.0 * spacing, room);
         // Where the list of rivers ends its say must have ended too.
@@ -500,93 +520,181 @@ fn grain(p: u32, q: vec3f, up: vec3f, h: f32, steep: f32, where_: vec4f, first: 
     return vec2f(fine, coarse);
 }
 
-// Height in x and its slope per metre in yz, of one of the two pieces at one of its levels.
-fn region_level(piece: i32, at: vec2f, level: i32) -> vec3f {
-    let cell = region[2][piece + 1] * exp2(f32(level));
-    let side = i32(region[2].x) >> u32(level);
-    let q = at / cell + f32(side) * 0.5 - 0.5;
-    let base = floor(q);
-    let f = q - base;
-    let wx = cubic(f.x); let wy = cubic(f.y);
-    let dx = cubic_derivative(f.x); let dy = cubic_derivative(f.y);
+// Ice that fills valleys: how much it covers, its surface, what that changes as the next coarser level sees it,
+// the rubble on it, and its ridges and cracks for both levels.
+struct Ice { share: f32, top: f32, coarse: f32, streak: f32, hummock: vec2f };
+fn icing(p: u32, q: vec3f, up: vec3f, h: f32, coarse: f32, floor_m: f32, thick: f32, rugged: f32, slope: vec3f, fall_line: vec3f) -> Ice {
+    let spacing = patches[p].spacing;
+    let ice_top = floor_m + thick;
+    let bury = 6.0 + thick * 0.06;
+    let iced = smoothstep(-bury, bury, ice_top - h) * smoothstep(8.0, 30.0, thick);
+    let sunk = (ice_top - h) * (smoothstep(-bury, bury, ice_top - (h + coarse)) * smoothstep(8.0, 30.0, thick) - iced) * step(1e-3, iced);
+    // Lines of equal depth run along a glacier, as the ice does, so rubble lies in bands along them: heaped
+    // at the rim, and as a few dark ridges further in where two streams have met.
+    var streak = 0.0;
+    var hummock = vec2f(0.0);
+    if (iced > 0.0 && rugged > 0.1) {
+        let under = max(ice_top - h, 0.0);
+        let drift = octave(p, 2u, q, 1.0, 6001);
+        let wavy = octave(p, 4u, q, 1.0, 6007);
+        let ripple = octave(p, 7u, q, 1.0, 6011).x;
+        // How far in one is, 0 at the rim to 1 over the deepest ice, with bends of its own.
+        let inward = under / (under + 320.0) + drift.x * 0.30 + wavy.x * 0.03;
+        let across = drift.yzw * 0.30 + wavy.yzw * 0.03 - slope * (320.0 / ((under + 320.0) * (under + 320.0)));
+        let quick = 9.0 * max(length(across - up * dot(across, up)), 2e-5);
+        let lines = inward * 9.0;
+        let id = floor(lines);
+        let part = lines - id;
+        let luck = hash3(vec3(i32(id), 17, 3)).x;
+        // Metres to the middle of the band, so that all are some fifty wide.
+        let aside = abs(part - 0.5) / quick;
+        let ridge = (1.0 - smoothstep(6.0, 34.0 + ripple * 45.0, aside)) * step(0.35, luck) * smoothstep(-0.65, -0.20, wavy.x + ripple * 0.5);
+        let rim = (1.0 - smoothstep(8.0, 50.0, under + ripple * 45.0)) * smoothstep(-0.75, -0.30, wavy.x + ripple * 0.4);
+        let valley = smoothstep(0.1, 0.35, rugged) * (1.0 - smoothstep(900.0, 1500.0, thick));
+        streak = clamp(max(ridge * (0.8 + ripple), rim * 0.9), 0.0, 1.0) * valley;
+        // Rubble keeps the sun off, so it stands on ridges; between them the ice is furrowed along its way.
+        let fine_lines = sin(inward * 260.0 + ripple * 3.0);
+        hummock = vec2f(streak * 9.0 * smoothstep(3.0, 7.0, 60.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 14.0 / spacing),
+            streak * 9.0 * smoothstep(3.0, 7.0, 30.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 7.0 / spacing));
+        // Where it is stretched, over a steeper bed, the ice cracks across its way: along lines of equal height.
+        let torn = smoothstep(-0.05, 0.20, octave(p, 4u, q, 1.0, 6021).x) * valley * (1.0 - rim) * smoothstep(0.25, 0.5, inward);
+        if (torn > 0.0 && spacing < 4.0) {
+            let grade = max(length(fall_line), 0.012);
+            let bent = octave(p, 7u, q, 1.0, 6029);
+            // One every 22 metres or so, each open for part of its way.
+            let lines = ice_top / (grade_step(grade) * 22.0) + bent.x * 0.55;
+            let id = floor(lines);
+            let aside = abs(lines - id - 0.5) * grade_step(grade) * 22.0 / grade;
+            let part = octave(p, 6u, q, 1.0, 6031 + (i32(id) & 7)).x;
+            let wide = 2.6 * smoothstep(0.0, 0.25, part);
+            let crack = (1.0 - smoothstep(wide * 0.5, wide + spacing, aside)) * step(0.02, wide);
+            hummock -= vec2f(1.0, smoothstep(4.0, 2.0, spacing * 2.0)) * crack * torn * 7.0 * smoothstep(4.0, 2.0, spacing);
+        }
+    }
+    return Ice(iced, ice_top, sunk, streak, hummock);
+}
+
+// Dunes where `share_` of the ground may be sand: what is, their height for both levels, and how high on one it is.
+struct Sand { share: f32, heap: f32, waves: vec2f };
+fn sanding(p: u32, q: vec3f, up: vec3f, share_: f32) -> Sand {
+    let spacing = patches[p].spacing;
+    var sand = share_;
+    var heap = 0.0;
+    var waves = vec2f(0.0);
+    if (sand > 0.0) {
+        let where_ = octave(p, 0u, q, 1.0, 4001).x + octave(p, 1u, q, 1.0, 4003).x * 0.5;
+        sand *= smoothstep(-0.28, 0.02, where_);
+        let deep = smoothstep(-0.20, 0.25, where_);
+        let n2 = octave(p, 2u, q, 1.0, 4007).x;
+        let n4 = octave(p, 4u, q, 1.0, 4013).x;
+        let great = dune(p, 3u, q, up, vec3f(0.0, 0.0, 2.0), 0.19, deep * mix(0.30, 1.0, smoothstep(-0.30, 0.30, n2)), 4101);
+        let open_ = 1.0 - great.lee;
+        let middle = dune(p, 5u, q, up, vec3f(1.0, 0.0, 2.0), 0.27, open_ * smoothstep(-0.30, 0.30, n4 + 0.10) * mix(1.0, 0.65, great.tall), 4201);
+        let n6 = octave(p, 6u, q, 1.0, 4019).x;
+        let little = dune(p, 7u, q, up, vec3f(0.0, 1.0, 2.0), 0.13, open_ * (1.0 - middle.lee) * smoothstep(-0.05, 0.45, n6), 4301);
+        let all = great.height + middle.height + little.height;
+        waves = vec2f(great.height * shown(great.wave, spacing) + middle.height * shown(middle.wave, spacing) + little.height * shown(little.wave, spacing),
+            great.height * shown(great.wave, 2.0 * spacing) + middle.height * shown(middle.wave, 2.0 * spacing) + little.height * shown(little.wave, 2.0 * spacing)) * sand;
+        // Means of what is too small to show, so that far tiles stand as high as near ones.
+        waves += (all * sand - waves) * 0.45;
+        heap = clamp(great.tall * 0.55 + middle.tall * 0.45, 0.0, 1.0);
+    }
+    return Sand(sand, heap, waves);
+}
+
+// Weights of the four cells around a point that keep what the cells say, and with it a crest.
+fn sharp(t: f32) -> vec4f {
+    let t2 = t * t; let t3 = t2 * t;
+    return vec4f(-t + 2.0 * t2 - t3, 2.0 - 5.0 * t2 + 3.0 * t3, t + 4.0 * t2 - 3.0 * t3, t3 - t2) * 0.5;
+}
+fn sharp_derivative(t: f32) -> vec4f {
+    let t2 = t * t;
+    return vec4f(-1.0 + 4.0 * t - 3.0 * t2, -10.0 * t + 9.0 * t2, 1.0 + 8.0 * t - 9.0 * t2, 3.0 * t2 - 2.0 * t) * 0.5;
+}
+
+// Worn ground: height, slope per metre along the face, how far it lies above its surroundings in cells, and
+// log2 of the square metres drained.
+struct Worn { height: f32, slope: vec2f, bulge: f32, drained: f32 };
+fn worn_at(seat: vec4f, d: vec2f) -> Worn {
+    var at = seat.xy + d * seat.w;
+    // Samples that are meant to fall on a cell do.
+    let near = round(at);
+    at = select(at, near, abs(at - near) < vec2f(3e-3));
+    let base = floor(at);
+    let f = at - base;
+    let wx = sharp(f.x); let wy = sharp(f.y);
+    let dx = sharp_derivative(f.x); let dy = sharp_derivative(f.y);
+    let bx = cubic(f.x); let by = cubic(f.y);
     var r = vec3f(0.0);
+    var mean = 0.0;
+    var drained = 0.0;
     for (var j = 0; j < 4; j++) {
         var row = vec4f(0.0);
         for (var i = 0; i < 4; i++) {
-            let c = clamp(vec2<i32>(base) + vec2(i - 1, j - 1), vec2(0), vec2(side - 1));
-            row[i] = textureLoad(region_height, c, piece, level).x;
+            let c = clamp(vec2<i32>(base) + vec2(i - 1, j - 1), vec2(0), vec2(WORN_KEPT - 1));
+            let v = textureLoad(worn_cells, c, i32(seat.z), 0);
+            row[i] = bitcast<f32>(v.x);
+            drained += unpack2x16float(v.y).x * bx[i] * by[j];
         }
-        r += vec3f(dot(row, wx) * wy[j], dot(row, dx) * wy[j] / cell, dot(row, wx) * dy[j] / cell);
+        r += vec3f(dot(row, wx) * wy[j], dot(row, dx) * wy[j], dot(row, wx) * dy[j]);
+        mean += dot(row, bx) * by[j];
     }
-    return r;
+    let cell = RADIUS / seat.w;
+    return Worn(r.x, r.yz / cell, (r.x - mean) / cell, drained);
 }
 
-fn region_piece(piece: i32, at: vec2f, spacing: f32) -> vec3f {
-    let level = clamp(log2(spacing / region[2][piece + 1]), 0.0, 9.0);
-    let whole = floor(level);
-    var r = region_level(piece, at, i32(whole));
-    if (level > whole) { r = mix(r, region_level(piece, at, i32(whole) + 1), level - whole); }
-    return r;
-}
-
-fn region_ground(at: vec2f, inner: f32, spacing: f32) -> vec3f {
-    if (inner >= 1.0) { return region_piece(1, at, spacing); }
-    let wide = region_piece(0, at, spacing);
-    if (inner <= 0.0) { return wide; }
-    return mix(wide, region_piece(1, at, spacing), inner);
-}
-
-// Metres to the bank of the nearest water, its width, its level, and log2 of the drained square metres.
-fn region_wet(piece: i32, at: vec2f) -> vec4f {
-    let side = i32(region[2].x) / 2;
-    let q = at / (region[2][piece + 1] * 2.0) + f32(side) * 0.5 - 0.5;
-    let base = floor(q);
-    let f = q - base;
-    var sum = vec4f(0.0);
-    var level = vec2f(0.0);
-    for (var k = 0; k < 4; k++) {
-        let o = vec2(k & 1, k >> 1u);
-        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
-        let v = textureLoad(region_water, clamp(vec2<i32>(base) + o, vec2(0), vec2(side - 1)), piece, 0);
-        sum += v * w;
-        // Only where there is water does its level mean anything.
-        if (v.y > 0.0) { level += vec2f(v.z, 1.0) * (w + 1e-4); }
-    }
-    return vec4f(sum.xy, level.x / max(level.y, 1e-6), sum.w);
-}
-
-// Ground the water has made.
-fn worn(p: u32, q: vec3f, up: vec3f, at: vec2f) -> Surface {
+// Land the water has made. `base` is that of the maps, `far` what the next coarser level of tiles shows where
+// that has no worn ground.
+fn hewn(p: u32, d: vec2f, q: vec3f, up: vec3f, l: Lookup, base: vec3f, nature: Nature, far: f32) -> Surface {
     let spacing = patches[p].spacing;
-    let inner = smoothstep(250.0, 1200.0, region[1].w - max(abs(at.x), abs(at.y)));
-    let here = region_ground(at, inner, spacing);
-    let above_ = region_ground(at, inner, spacing * 2.0);
-    let around = region_ground(at, inner, max(spacing, 1.5) * 6.0);
-    let piece = select(0, 1, inner > 0.5);
-    let wet = region_wet(piece, at);
-    let cell = max(region[2][piece + 1], spacing);
-    let calm = smoothstep(2.0, 25.0, wet.x);
-    let dry = smoothstep(-80.0, 160.0, here.x);
+    let climate = nature.climate;
+    let rugged = clamp(climate.relief * 1.25 - 0.05, 0.0, 1.0);
+    let dry = smoothstep(-80.0, 160.0, base.x);
+    let texel_m = RADIUS * 2.0 * QUARTER_PI / patches[p].size;
+    let tu = normalize(patches[p].u - up * dot(patches[p].u, up));
+    let tv = normalize(patches[p].v - up * dot(patches[p].v, up));
+    let here = worn_at(patches[p].worn, d);
+    let given = patches[p].worn_above.z >= 0.0;
+    var over = here;
+    if (given) { over = worn_at(patches[p].worn_above, d); }
+    var h = here.height;
+    var coarse = select(0.0, over.height - h, given);
+    var fine = 0.0;
+    let slope = tu * here.slope.x + tv * here.slope.y;
+    var river = river_at(p, q, up, l, h, rugged, clamp(climate.shaped, 0.0, 1.0), smoothstep(-60.0, -5.0, base.x));
+    let ashore = smoothstep(-60.0, -5.0, base.x);
+    river.own.pull *= ashore;
+    river.above.pull *= ashore;
+    // Where the land wore down below the river, the river went with it: see `wear.wgsl`.
+    river.own.water = min(river.own.water, max(h + 2.0, 0.0));
+    river.above.water = min(river.above.water, max(h + coarse + 2.0, 0.0));
+    let calm = smoothstep(2.0, 40.0, river.bank);
+
+    var stray = vec3f(0.0);
+    for (var o = 0u; o < 5u; o++) { stray += octave(p, o, q, 1.0, 3301).yzw * (COARSEST * COARSEST * exp2(-f32(o) * 1.8)); }
+    stray *= 0.16 / texel_m;
+    let thick = ice_at(patches[p].face, l, vec2f(dot(stray, tu), dot(stray, tv))) * smoothstep(0.0, 400.0, river.bank);
+    let fall_line = (tu * base.y + tv * base.z) / texel_m;
+    let ice = icing(p, q, up, h, coarse, base.x, thick, rugged, slope, fall_line);
+    let iced = ice.share;
+    coarse = (coarse + ice.coarse) ;
+    h = mix(h, ice.top, iced);
+
+    let sands = sanding(p, q, up, (1.0 - smoothstep(0.12, 0.34, climate.rain)) * smoothstep(7.0, 13.0, climate.warmth)
+        * (1.0 - smoothstep(0.06, 0.18, climate.relief)) * smoothstep(8.0, 30.0, base.x) * smoothstep(20.0, 500.0, river.bank) * (1.0 - iced));
+    let sand = sands.share;
+
     // Finer than the cells the ground goes on as rock and soil do anywhere.
-    let rough = grain(p, q, up, here.x, length(here.yz), vec4f(dry, calm, 0.0, 0.0), select(8u, 9u, inner > 0.5));
-    var own = Bed(0.0, 0.0, 0.0, -1.0);
-    var above = own;
-    if (wet.y > 0.5) {
-        var nibble = 0.0;
-        if (spacing < 4.0) { nibble = octave(p, 11u, q, 1.0, 523).x * 1.4 + octave(p, 13u, q, 1.0, 527).x * 0.5; }
-        let bank = wet.x + nibble * smoothstep(2.0, 12.0, wet.y);
-        let room = 5.0 + wet.y * 0.35;
-        add_channel(&own, bank, wet.y, wet.z, spacing, room);
-        add_channel(&above, bank, wet.y, wet.z, 2.0 * spacing, room);
-        own.water /= max(own.sum, 1e-9);
-        above.water /= max(above.sum, 1e-9);
-    }
+    let rough = grain(p, q, up, h, length(slope), vec4f(dry, calm, iced, sand), 9u);
+    fine += rough.x + sands.waves.x + ice.hummock.x * iced;
+    coarse += rough.y + sands.waves.y + ice.hummock.y * iced;
     // Hollows and the beds of brooks are damp, crests are bare.
-    let hollow = (around.x - here.x) / (cell * 1.1);
-    let crease = clamp(-hollow - 0.8 * smoothstep(12.5, 17.0, wet.w), -1.0, 1.0) * dry;
-    let ground = channel(here.x + rough.x, own);
-    let parent = channel(above_.x + rough.y, above);
-    return Surface(ground.x, parent.x, crease, ground.y);
+    var crease = clamp(over.bulge * 6.0 - 0.8 * smoothstep(13.0, 18.0, here.drained), -1.0, 1.0) * dry;
+    crease = mix(crease, -2.0 - sands.heap, smoothstep(0.35, 0.65, sand));
+    crease = mix(crease, 3.0 + ice.streak, iced);
+    let own = channel(h + fine, river.own);
+    let above = channel(h + coarse, river.above);
+    return Surface(own.x, select(far, above.x, given), crease, own.y);
 }
 
 fn vast(p: u32, d: vec2f, q: vec3f, up: vec3f) -> Surface {
@@ -667,7 +775,7 @@ fn vast(p: u32, d: vec2f, q: vec3f, up: vec3f) -> Surface {
     }
 
     let none = Bed(0.0, 0.0, 0.0, -1.0);
-    var river = River(h, 1.0, vec3f(0.0), 1.0, none, none);
+    var river = River(h, 1.0, vec3f(0.0), 1.0, none, none, 1e9, 0.0, 0.0);
     let ashore = smoothstep(-60.0, -5.0, base.x);
     if (ashore > 0.0) {
         river = river_at(p, q, up, l, h, rugged, shaped, ashore);
@@ -689,21 +797,8 @@ fn vast(p: u32, d: vec2f, q: vec3f, up: vec3f) -> Surface {
     let floor_m = h;
     let fall_line = slope;
     let kinds = kinds_at(p, q, climate);
-    var relief_m = relief_at(p, q, spacing, kinds);
-    // Glaciers dig their valleys broad and leave the crests between them sharp.
-    let dug = 380.0 * shaped;
-    let m2 = relief_m.height * relief_m.height;
-    let c2 = relief_m.coarse * relief_m.coarse;
-    let d2 = dug * dug + 1e-3;
-    relief_m.slope *= m2 * (m2 + 3.0 * d2) / ((m2 + d2) * (m2 + d2));
-    relief_m.height *= m2 / (m2 + d2);
-    relief_m.coarse *= c2 / (c2 + d2);
-    // Ranges steepen toward their summits and flatten toward their valleys.
-    let horn = vec2f(relief_m.height, relief_m.coarse) / 1500.0;
-    relief_m.slope *= 0.78 + 0.56 * min(horn.x, 1.7);
-    relief_m.height *= 0.78 + 0.28 * min(horn.x, 1.7);
-    relief_m.coarse *= 0.78 + 0.28 * min(horn.y, 1.7);
-    let scale = mix(0.035, 1.05, pow(rugged, 1.4)) * mix(0.02, 1.0, dry) * river.clear * (1.0 + 2.4 * kinds.y);   // what is left of old ranges is low, yet it is hills
+    let relief_m = ranges(p, q, spacing, kinds, rugged, shaped);
+    let scale = mix(0.02, 1.0, dry) * river.clear;
     h += relief_m.height * scale;
     slope += (relief_m.slope - up * dot(relief_m.slope, up)) * scale;
     coarse += (relief_m.coarse - relief_m.height) * scale;
@@ -712,82 +807,20 @@ fn vast(p: u32, d: vec2f, q: vec3f, up: vec3f) -> Surface {
     // Ice fills the valleys from their floors up; what stands higher stays rock. Where a river runs
     // in the open the ice has ended.
     thick *= river.clear;
-    let ice_top = floor_m + thick;
-    let bury = 6.0 + thick * 0.06;
-    let iced = smoothstep(-bury, bury, ice_top - h) * smoothstep(8.0, 30.0, thick);
-    coarse += (ice_top - h) * (smoothstep(-bury, bury, ice_top - (h + coarse)) * smoothstep(8.0, 30.0, thick) - iced) * step(1e-3, iced);
-    // Lines of equal depth run along a glacier, as the ice does, so rubble lies in bands along them: heaped
-    // at the rim, and as a few dark ridges further in where two streams have met.
-    var streak = 0.0;
-    var hummock = vec2f(0.0);
-    if (iced > 0.0 && rugged > 0.1) {
-        let under = max(ice_top - h, 0.0);
-        let drift = octave(p, 2u, q, 1.0, 6001);
-        let wavy = octave(p, 4u, q, 1.0, 6007);
-        let ripple = octave(p, 7u, q, 1.0, 6011).x;
-        // How far in one is, 0 at the rim to 1 over the deepest ice, with bends of its own.
-        let inward = under / (under + 320.0) + drift.x * 0.30 + wavy.x * 0.03;
-        let across = drift.yzw * 0.30 + wavy.yzw * 0.03 - slope * (320.0 / ((under + 320.0) * (under + 320.0)));
-        let quick = 9.0 * max(length(across - up * dot(across, up)), 2e-5);
-        let lines = inward * 9.0;
-        let id = floor(lines);
-        let part = lines - id;
-        let luck = hash3(vec3(i32(id), 17, 3)).x;
-        // Metres to the middle of the band, so that all are some fifty wide.
-        let aside = abs(part - 0.5) / quick;
-        let ridge = (1.0 - smoothstep(6.0, 34.0 + ripple * 45.0, aside)) * step(0.35, luck) * smoothstep(-0.65, -0.20, wavy.x + ripple * 0.5);
-        let rim = (1.0 - smoothstep(8.0, 50.0, under + ripple * 45.0)) * smoothstep(-0.75, -0.30, wavy.x + ripple * 0.4);
-        let valley = smoothstep(0.1, 0.35, rugged) * (1.0 - smoothstep(900.0, 1500.0, thick));
-        streak = clamp(max(ridge * (0.8 + ripple), rim * 0.9), 0.0, 1.0) * valley;
-        // Rubble keeps the sun off, so it stands on ridges; between them the ice is furrowed along its way.
-        let fine_lines = sin(inward * 260.0 + ripple * 3.0);
-        hummock = vec2f(streak * 9.0 * smoothstep(3.0, 7.0, 60.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 14.0 / spacing),
-            streak * 9.0 * smoothstep(3.0, 7.0, 30.0 / spacing) + fine_lines * 0.7 * valley * smoothstep(3.0, 7.0, 7.0 / spacing));
-        // Where it is stretched, over a steeper bed, the ice cracks across its way: along lines of equal height.
-        let torn = smoothstep(-0.05, 0.20, octave(p, 4u, q, 1.0, 6021).x) * valley * (1.0 - rim) * smoothstep(0.25, 0.5, inward);
-        if (torn > 0.0 && spacing < 4.0) {
-            let grade = max(length(fall_line), 0.012);
-            let bent = octave(p, 7u, q, 1.0, 6029);
-            // One every 22 metres or so, each open for part of its way.
-            let lines = ice_top / (grade_step(grade) * 22.0) + bent.x * 0.55;
-            let id = floor(lines);
-            let aside = abs(lines - id - 0.5) * grade_step(grade) * 22.0 / grade;
-            let part = octave(p, 6u, q, 1.0, 6031 + (i32(id) & 7)).x;
-            let wide = 2.6 * smoothstep(0.0, 0.25, part);
-            let crack = (1.0 - smoothstep(wide * 0.5, wide + spacing, aside)) * step(0.02, wide);
-            hummock -= vec2f(1.0, smoothstep(4.0, 2.0, spacing * 2.0)) * crack * torn * 7.0 * smoothstep(4.0, 2.0, spacing);
-        }
-    }
-    h = mix(h, ice_top, iced);
+    let ice = icing(p, q, up, h, coarse, floor_m, thick, rugged, slope, fall_line);
+    let iced = ice.share;
+    coarse += ice.coarse;
+    h = mix(h, ice.top, iced);
     slope *= 1.0 - iced * 0.9;
     fine *= 1.0 - iced;
 
     // Seas of sand gather on level ground in the driest, warm country, with bare plains between them.
-    var sand = (1.0 - smoothstep(0.12, 0.34, climate.rain)) * smoothstep(7.0, 13.0, climate.warmth)
-        * (1.0 - smoothstep(0.10, 0.28, rugged)) * smoothstep(8.0, 30.0, base.x) * river.blend * (1.0 - iced);
-    var heap = 0.0;
-    var waves = vec2f(0.0);
-    if (sand > 0.0) {
-        let where_ = octave(p, 0u, q, 1.0, 4001).x + octave(p, 1u, q, 1.0, 4003).x * 0.5;
-        sand *= smoothstep(-0.28, 0.02, where_);
-        let deep = smoothstep(-0.20, 0.25, where_);
-        let n2 = octave(p, 2u, q, 1.0, 4007).x;
-        let n4 = octave(p, 4u, q, 1.0, 4013).x;
-        let great = dune(p, 3u, q, up, vec3f(0.0, 0.0, 2.0), 0.19, deep * mix(0.30, 1.0, smoothstep(-0.30, 0.30, n2)), 4101);
-        let open_ = 1.0 - great.lee;
-        let middle = dune(p, 5u, q, up, vec3f(1.0, 0.0, 2.0), 0.27, open_ * smoothstep(-0.30, 0.30, n4 + 0.10) * mix(1.0, 0.65, great.tall), 4201);
-        let n6 = octave(p, 6u, q, 1.0, 4019).x;
-        let little = dune(p, 7u, q, up, vec3f(0.0, 1.0, 2.0), 0.13, open_ * (1.0 - middle.lee) * smoothstep(-0.05, 0.45, n6), 4301);
-        let all = great.height + middle.height + little.height;
-        waves = vec2f(great.height * shown(great.wave, spacing) + middle.height * shown(middle.wave, spacing) + little.height * shown(little.wave, spacing),
-            great.height * shown(great.wave, 2.0 * spacing) + middle.height * shown(middle.wave, 2.0 * spacing) + little.height * shown(little.wave, 2.0 * spacing)) * sand;
-        // Means of what is too small to show, so that far tiles stand as high as near ones.
-        waves += (all * sand - waves) * 0.45;
-        heap = clamp(great.tall * 0.55 + middle.tall * 0.45, 0.0, 1.0);
-    }
+    let sands = sanding(p, q, up, (1.0 - smoothstep(0.12, 0.34, climate.rain)) * smoothstep(7.0, 13.0, climate.warmth)
+        * (1.0 - smoothstep(0.10, 0.28, rugged)) * smoothstep(8.0, 30.0, base.x) * river.blend * (1.0 - iced));
+    let sand = sands.share;
 
     // Erosion: each octave cuts gullies down the slope left by the previous ones.
-    var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
+    var crease = -smoothstep(5.0, 9.0, flow) * smoothstep(0.03, 0.3, scale * mix(0.035, 1.05, pow(rugged, 1.4)) * (1.0 + 2.4 * kinds.y)) * (1.0 - smoothstep(9.0, 13.0, flow) * 0.6);
     // Draws between low hills hold water a little longer, and trees find it.
     crease -= 0.7 * hollow * calm;
     // The tops of downs are dry and open.
@@ -816,25 +849,34 @@ fn vast(p: u32, d: vec2f, q: vec3f, up: vec3f) -> Surface {
     let rubble = grain(p, q, up, h, length(slope), vec4f(dry, calm, iced, sand), 6u);
     fine += rubble.x;
     coarse += rubble.y;
-    fine += waves.x + hummock.x * iced;
-    coarse += waves.y + hummock.y * iced;
+    fine += sands.waves.x + ice.hummock.x * iced;
+    coarse += sands.waves.y + ice.hummock.y * iced;
     // Below any gully: this is sand, and how high on its dune.
-    crease = mix(crease, -2.0 - heap, smoothstep(0.35, 0.65, sand));
+    crease = mix(crease, -2.0 - sands.heap, smoothstep(0.35, 0.65, sand));
     // Beyond any crease of the ground: this is ice, and how much rubble lies on it.
-    crease = mix(crease, 3.0 + streak, iced);
+    crease = mix(crease, 3.0 + ice.streak, iced);
     let own = channel(h + fine, river.own);
     let above = channel(h + coarse, river.above);
     return Surface(own.x, above.x, crease, own.y);
 }
 
+// How much of a place is worn land: not the deep sea, not lakes, nor near the edges of the cube, where the
+// cells of two faces do not meet.
+fn hewn_share(p: u32, d: vec2f, q: vec3f, l: Lookup, base: f32) -> f32 {
+    if (patches[p].worn.z < 0.0) { return 0.0; }
+    let edge = (QUARTER_PI - max(abs(patches[p].au + d.x), abs(patches[p].av + d.y))) * RADIUS;
+    return smoothstep(500.0, 8000.0, edge) * smoothstep(-160.0, -50.0, base);
+}
+
 fn surface(p: u32, d: vec2f) -> Surface {
     let q = sphere_offset(p, d);
     let up = normalize(patch_up(p) + q / RADIUS);
-    let at = vec2f(patches[p].center.w + dot(q, region[0].xyz), patches[p].center_low.w + dot(q, region[1].xyz));
-    let share = smoothstep(400.0, 6000.0, region[0].w - max(abs(at.x), abs(at.y)));
-    if (share >= 1.0) { return worn(p, q, up, at); }
-    let far = vast(p, d, q, up);
+    let l = lookup(p, d);
+    let base = parent_height(patches[p].face, l);
+    let share = hewn_share(p, d, q, l, base.x);
+    var far = Surface(0.0, 0.0, 0.0, 0.0);
+    if (share < 1.0 || patches[p].worn_above.z < 0.0) { far = vast(p, d, q, up); }
     if (share <= 0.0) { return far; }
-    let near = worn(p, q, up, at);
+    let near = hewn(p, d, q, up, l, base, nature_at(patches[p].face, l), far.parent);
     return Surface(mix(far.height, near.height, share), mix(far.parent, near.parent, share), mix(far.crease, near.crease, share), mix(far.water, near.water, share));
 }

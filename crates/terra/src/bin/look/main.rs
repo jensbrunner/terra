@@ -4,13 +4,14 @@ mod check;
 mod image;
 mod land;
 mod shots;
+mod worn;
 
 use std::{fmt::Debug, path::PathBuf, str::FromStr};
 
 use glam::DVec2;
 use terra::{pace, sound};
 use terra_render::{Renderer, gpu, massif};
-use terra_world::{life::Life, region, store::LandId};
+use terra_world::{life::Life, store::LandId};
 
 const HELP: &str = "\
 look runs without a window: cargo run --release --bin look -- <command>
@@ -30,11 +31,10 @@ look panel           the interface, to build/look/panel.png
 look film            a planet changing, from orbit, to build/look/film   [--ages a,b,c] [--from lon,lat|peak] [--height m] [--pitch down] [--plates] [--still]
 look land            the living land over time: cost, health and steadiness, to build/look/land   [--until myr] [--every moments]
 look map | massif | meander   debug pictures             [--window lon,lat,span]
-look region          wear down the country around a site by running water, with a map of it: a trial   [--site forest] [--draft cells]
+look worn             the worn tiles over a site, coarse to fine, as shaded maps in build/look/worn: cost, and do neighbours fit?   [--site forest]
 look sheet A B ...   lay pictures side by side       [--crop x,y,w,h] [--zoom n] [--columns n]
 
 --seed N  --age MYR   which planet, and how long after it was first seen --size WxH  --scale S   picture size and shading scale
---region NAME         with the region `look region` made around that site laid over the land
 --out PATH            where to write";
 
 struct Args(Vec<String>);
@@ -83,7 +83,7 @@ fn main() {
         "massif" => return massif::pictures("build/look".as_ref()),
         "sound" => return sound::record("build/look/sound".as_ref()).expect("write sounds"),
         "shots" | "weather" | "hours" | "clouds" | "walls" | "check" | "ages" | "flight"
-        | "region" | "walk" | "panel" | "film" | "map" | "land" => {}
+        | "worn" | "walk" | "panel" | "film" | "map" | "land" => {}
         _ => return println!("{HELP}"),
     }
     let mut id = LandId::default();
@@ -117,18 +117,9 @@ fn main() {
         }
         _ => {}
     }
-    if let Some(name) = args.value("--region") {
-        let region = region::Region::read(&region::Region::path(name))
-            .unwrap_or_else(|e| panic!("no region {name} yet ({e}): look region --site {name}"));
-        renderer.lay(&gpu, Some(&region));
-    }
     let land = shots::land(&gpu, renderer, id, args.has("--rebake"));
     match command {
-        "region" => {
-            let site = args.value("--site").unwrap_or("forest");
-            let side = args.number("--draft", region::SIDE);
-            shots::region(renderer, site, side, id.seed);
-        }
+        "worn" => worn::run(&gpu, renderer, args.value("--site").unwrap_or("forest")),
         "map" => {
             let window: Vec<f64> = args.list("--window", "0,0,360");
             image::debug_map(

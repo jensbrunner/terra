@@ -1,7 +1,7 @@
 //! The ground near the eye: the tile tree, the pass chain that makes its tiles, their drawing,
 //! and asking how high the ground is.
 
-use std::sync::mpsc;
+use std::{cell::RefCell, sync::mpsc};
 
 use glam::{DVec2, DVec3, Vec3};
 use terra_world::{PLANET_RADIUS_M, cube};
@@ -12,14 +12,13 @@ use super::{
     read_buffer,
     scene::Uploaded,
 };
-use terra_world::carve::Maps;
 
 use crate::{
-    gpu::{Gpu, Layout, Raster, Slot, dispatch, on_read},
+    gpu::{Gpu, Layout, Raster, Slot, array_view, dispatch, on_read},
     massif,
     probe::{Ground, Sounding},
-    region::Laid,
     tree::{Leaf, Patch, TileKey, TileTree},
+    wear::Wear,
 };
 
 const TILE_SAMPLES: u32 = 259;
@@ -93,7 +92,8 @@ pub struct Tiles {
     groups: [Layout; 3],
     pipelines: Pipelines,
     massif: TextureView,
-    region: Laid,
+    /// Land worn down by water, which most tiles stand on.
+    worn: RefCell<Wear>,
     indices: Buffer,
     /// Where the grids with every vertex, every second and every fourth begin, and the last ends.
     grids: [u32; 4],
@@ -132,9 +132,7 @@ impl Tiles {
                 ("river_bins", Slot::Read),
                 ("river_lists", Slot::Read),
                 ("massif", Slot::FloatArray),
-                ("region", Slot::Read),
-                ("region_height", Slot::DataArray),
-                ("region_water", Slot::DataArray),
+                ("worn_cells", Slot::WholeArray),
             ]),
             gpu.layout(&[
                 ("heights_out", Slot::StoreArray(TextureFormat::Rg32Float)),
@@ -202,8 +200,8 @@ impl Tiles {
             ],
         );
         let probe_group = gpu.bind(&groups[2], &[("result", probe_out.as_entire_binding())]);
-        let region = Laid::none(gpu);
-        let patch_group = patch_group(gpu, &groups[0], &world, &patches, &massif, &region);
+        let worn = Wear::new(gpu, &groups[0]);
+        let patch_group = patch_group(gpu, &groups[0], &world, &patches, &massif, &worn.cells);
         Self {
             tree: TileTree::new(world.maps, TILE_LAYERS),
             blank: world.textures,
@@ -213,7 +211,7 @@ impl Tiles {
             groups,
             pipelines,
             massif,
-            region,
+            worn: RefCell::new(worn),
             indices,
             grids,
             patches,
@@ -230,6 +228,7 @@ impl Tiles {
 
     pub fn reload(&mut self, gpu: &Gpu, scene: &Layout) {
         self.pipelines = Pipelines::new(gpu, scene, &self.groups);
+        self.worn.get_mut().reload(gpu, &self.groups[0]);
     }
 
     /// How the ground is bound to whatever else works it out: see `terrain.wgsl`.
@@ -250,19 +249,32 @@ impl Tiles {
             world,
             &self.patches,
             &self.massif,
-            &self.region,
+            &self.worn.get_mut().cells,
         );
     }
 
-    /// Lay a region over the land from the next `settle_on` on, or take it away.
-    pub fn lay(&mut self, region: Laid) {
-        self.region = region;
-    }
-
     /// Start over on other land.
-    pub fn settle_on(&mut self, maps: Maps) {
+    pub fn settle_on(&mut self, gpu: &Gpu, world: Uploaded) {
+        // While a worn tile is written none can be read as ground.
+        let blank = gpu.texture(
+            "no worn tile",
+            [1; 3],
+            TextureFormat::Rg32Uint,
+            TextureUsages::TEXTURE_BINDING,
+        );
+        let worn = self.worn.get_mut();
+        let blank = array_view(&blank);
+        let land = patch_group(
+            gpu,
+            &self.groups[0],
+            &world,
+            &worn.patches,
+            &self.massif,
+            &blank,
+        );
+        worn.settle_on(land, world.maps.size);
+        let maps = world.maps;
         self.tree = TileTree::new(maps, TILE_LAYERS);
-        self.tree.region = self.region.center;
         // Tiles of the old world still on their way must not land in the new one.
         self.finished = mpsc::channel();
         self.probed = mpsc::channel();
@@ -284,7 +296,16 @@ impl Tiles {
     /// Ask for up to `budget` missing tiles. Returns how many were asked for and how many are
     /// still on their way.
     pub fn generate(&mut self, gpu: &Gpu, budget: usize) -> (usize, usize) {
-        let jobs = self.tree.generate(budget);
+        // A still picture waits for all at once. On the move one worn tile a frame has to do.
+        let still = budget > 4 * crate::TILES_PER_FRAME;
+        let worn = self.worn.get_mut();
+        let before = worn.made;
+        let busy = worn.go_on(gpu);
+        let mut more = if still { budget } else { usize::from(!busy) };
+        let (jobs, waiting) = self
+            .tree
+            .generate(budget, |key| worn.under(gpu, key, key.center(), &mut more));
+        let made = worn.made - before;
         self.in_flight += jobs.len();
         for batch in jobs.chunks(BATCH) {
             let (keys, patches): (Vec<_>, Vec<_>) = batch.iter().copied().unzip();
@@ -310,7 +331,7 @@ impl Tiles {
                 let _ = send.send(keys.into_iter().zip(ranges).collect());
             });
         }
-        (jobs.len(), self.in_flight)
+        (jobs.len() + made, self.in_flight + waiting)
     }
 
     /// Draw runs of leaves into a pass that has its pipeline and groups set.
@@ -337,22 +358,26 @@ impl Tiles {
         self.draw_runs(pass, runs, false);
     }
 
-    /// The worst sudden step within `half` of each direction (in face coordinates), metres, and
-    /// where it is. Works the ground out anew without touching the tiles on screen; for checks only.
-    pub fn walls(&self, gpu: &Gpu, places: &[DVec3], half: f64) -> Vec<(f32, DVec3)> {
+    /// The worst sudden step in the tile of a level around each direction, metres, and where it is. Works the ground out anew without touching the tiles on screen; for checks only.
+    pub fn walls(&self, gpu: &Gpu, places: &[DVec3], level: u8) -> Vec<(f32, DVec3)> {
         let maps = self.tree.maps.size;
-        let spacing = half * 2.0 * std::f64::consts::FRAC_PI_4 * PLANET_RADIUS_M / 256.0;
         // The heights pass also stores a tile; the last layer is the last to be handed out.
         let layer = TILE_LAYERS - 1;
         let mut found = Vec::new();
         for batch in places.chunks(BATCH) {
-            let located: Vec<_> = batch.iter().map(|d| cube::locate(*d)).collect();
+            let located: Vec<_> = batch.iter().map(|d| TileKey::of(*d, level)).collect();
             let patches: Vec<_> = located
                 .iter()
-                .map(|(face, uv)| {
-                    Patch::new(*face, *uv, half, spacing, layer, maps)
+                .map(|key| {
+                    let worn = self.worn.borrow_mut().under(
+                        gpu,
+                        *key,
+                        key.center(),
+                        &mut usize::MAX.clone(),
+                    );
+                    key.patch(layer, maps)
                         .wandered(&self.tree.drift)
-                        .within(self.tree.region)
+                        .on(worn.expect("no limit"))
                 })
                 .collect();
             gpu.queue
@@ -370,23 +395,36 @@ impl Tiles {
             let read = gpu.copy_out(&mut encoder, &self.bounds);
             gpu.queue.submit([encoder.finish()]);
             let worst = read_buffer(gpu, &read);
-            for (k, (face, uv)) in located.into_iter().enumerate() {
+            for (k, key) in located.into_iter().enumerate() {
                 let at = worst[k * 2 + 1] as u32;
                 let cell = DVec2::new(
                     f64::from(at % TILE_SAMPLES) - 1.0,
                     f64::from(at / TILE_SAMPLES) - 1.0,
                 );
-                let uv = uv + (cell / 256.0 * 2.0 - 1.0) * half;
-                found.push((worst[k * 2], cube::direction(face, uv)));
+                let uv = key.center() + (cell / 256.0 * 2.0 - 1.0) * key.half();
+                found.push((worst[k * 2], cube::direction(key.face as usize, uv)));
             }
         }
         found
     }
 
-    fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3]) -> Buffer {
+    /// The worn land itself; for checks.
+    pub fn wear(&mut self) -> &mut Wear {
+        self.worn.get_mut()
+    }
+
+    /// The finest worn ground at a place, with cells no smaller than `least` metres. Up to `budget` tiles are
+    /// made for it.
+    pub fn stand(&self, gpu: &Gpu, place: DVec3, least: f64, mut budget: usize) -> [[f32; 4]; 2] {
+        self.worn
+            .borrow_mut()
+            .finest(gpu, place, least, &mut budget)
+    }
+
+    fn submit_probe(&self, gpu: &Gpu, directions: &[DVec3], budget: usize) -> Buffer {
         let patches: Vec<_> = directions
             .iter()
-            .map(|d| Patch::at(*d, self.tree.maps.size).within(self.tree.region))
+            .map(|d| Patch::at(*d, self.tree.maps.size).on(self.stand(gpu, *d, 0.0, budget)))
             .collect();
         gpu.queue
             .write_buffer(&self.patches, 0, bytemuck::cast_slice(&patches));
@@ -409,10 +447,15 @@ impl Tiles {
         found.iter().map(|v| f64::from(v[0])).collect()
     }
 
+    /// The ground below a place as far as it is known, without making any for it. Blocks on the GPU.
+    pub fn known(&self, gpu: &Gpu, place: DVec3) -> f64 {
+        f64::from(read_buffer(gpu, &self.submit_probe(gpu, &[place], 0))[0])
+    }
+
     /// Height, depth of fresh water (negative on land) and crease, over 1.5 on ice. Any number of places.
     pub fn survey(&self, gpu: &Gpu, directions: &[DVec3]) -> Vec<[f32; 4]> {
         let some = |some: &[DVec3]| {
-            let read = read_buffer(gpu, &self.submit_probe(gpu, some));
+            let read = read_buffer(gpu, &self.submit_probe(gpu, some, usize::MAX));
             read.as_chunks::<4>().0[..some.len()].to_vec()
         };
         directions.chunks(PROBES).flat_map(some).collect()
@@ -436,6 +479,7 @@ impl Tiles {
                 spots[1],
                 spots[2],
             ],
+            0,
         );
         let send = self.probed.0.clone();
         on_read(read, move |v: Vec<[f32; 4]>| {
@@ -463,7 +507,7 @@ fn patch_group(
     world: &Uploaded,
     patches: &Buffer,
     massif: &TextureView,
-    region: &Laid,
+    worn: &TextureView,
 ) -> BindGroup {
     let view = BindingResource::TextureView;
     gpu.bind(
@@ -477,9 +521,7 @@ fn patch_group(
             ("river_bins", world.rivers[1].as_entire_binding()),
             ("river_lists", world.rivers[2].as_entire_binding()),
             ("massif", view(massif)),
-            ("region", region.frame.as_entire_binding()),
-            ("region_height", view(&region.height)),
-            ("region_water", view(&region.water)),
+            ("worn_cells", view(worn)),
         ],
     )
 }

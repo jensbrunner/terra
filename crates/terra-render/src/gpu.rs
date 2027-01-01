@@ -487,6 +487,7 @@ pub enum Slot {
     Float,
     FloatArray,
     DataArray,
+    WholeArray,
     Depth,
     DepthArray,
     Store(TextureFormat),
@@ -527,6 +528,10 @@ impl Slot {
             Slot::Float => (all, texture(float, TextureViewDimension::D2)),
             Slot::FloatArray => (all, texture(float, TextureViewDimension::D2Array)),
             Slot::DataArray => (all, texture(data, TextureViewDimension::D2Array)),
+            Slot::WholeArray => (
+                all,
+                texture(TextureSampleType::Uint, TextureViewDimension::D2Array),
+            ),
             Slot::Depth => (
                 all,
                 texture(TextureSampleType::Depth, TextureViewDimension::D2),
@@ -615,6 +620,7 @@ const EMBEDDED: &[(&str, &str)] = embed![
     "tile",
     "volume",
     "waves",
+    "wear",
     "weather",
 ];
 
@@ -717,6 +723,7 @@ pub const MODULES: &[&str] = &[
     "taa",
     "tile",
     "waves",
+    "wear",
     "weather",
 ];
 

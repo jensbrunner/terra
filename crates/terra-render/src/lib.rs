@@ -22,7 +22,6 @@ pub mod photo;
 mod plants;
 mod post;
 pub mod probe;
-mod region;
 mod scene;
 #[cfg(test)]
 mod shader_check;
@@ -33,6 +32,7 @@ mod timer;
 pub mod tree;
 mod view;
 mod volumes;
+pub mod wear;
 
 use std::time::Duration;
 
@@ -196,14 +196,8 @@ impl Renderer {
             .take()
             .unwrap_or_else(|| Air::new(gpu, &world.textures, self.shape(), SALT, Duration::ZERO));
         self.bind_world(gpu, &world);
-        self.tiles.settle_on(world.maps);
+        self.tiles.settle_on(gpu, world);
         self.flora.uproot();
-    }
-
-    /// Have a worn-down region lie over the land from the next [`Self::settle_on`] on, or none.
-    pub fn lay(&mut self, gpu: &Gpu, region: Option<&terra_world::region::Region>) {
-        let laid = region.map_or_else(|| region::Laid::none(gpu), |r| region::Laid::new(gpu, r));
-        self.tiles.lay(laid);
     }
 
     /// The noise that shapes clouds, for [`Uploaded::breathe`].
@@ -350,11 +344,9 @@ impl Renderer {
         self.carried += moved;
         let data = FrameData::new(view, self.count, size, clip, self.previous, &fit, shadowed)
             .under(view, sky, self.carried, moved);
-        let (patches, group) = self.tiles.patches();
         self.ocean.update(
             gpu,
-            patches,
-            group,
+            &self.tiles,
             self.tiles.tree.maps.size,
             camera.position,
             view.clearance,

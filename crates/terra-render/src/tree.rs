@@ -12,7 +12,7 @@ use terra_world::{
 
 use terra_world::carve::Maps;
 
-use crate::flora::LAYERS;
+use crate::{flora::LAYERS, wear};
 
 pub const OCTAVES: usize = 18;
 /// Wavelength of detail octave 0, metres. Matches `terrain.wgsl`.
@@ -35,6 +35,41 @@ pub struct TileKey {
 }
 
 impl TileKey {
+    /// The tile of a level a place lies in.
+    pub fn of(direction: DVec3, level: u8) -> Self {
+        let (face, uv) = cube::locate(direction);
+        let n = f64::from(1_u32 << level);
+        let at = |v: f64| ((v * 0.5 + 0.5) * n).clamp(0.0, n - 1.0) as u32;
+        Self {
+            face: face as u8,
+            level,
+            x: at(uv.x),
+            y: at(uv.y),
+        }
+    }
+
+    /// All of it, to be worked out into a layer, on maps with so many cells along a face.
+    pub fn patch(self, layer: u32, maps: usize) -> Patch {
+        let spacing = self.edge_m() / 256.0;
+        Patch::new(
+            self.face as usize,
+            self.center(),
+            self.half(),
+            spacing,
+            layer,
+            maps,
+        )
+    }
+
+    pub fn parent(self) -> Self {
+        Self {
+            level: self.level - 1,
+            x: self.x / 2,
+            y: self.y / 2,
+            ..self
+        }
+    }
+
     fn child(self, k: u32) -> Self {
         Self {
             face: self.face,
@@ -44,11 +79,11 @@ impl TileKey {
         }
     }
 
-    fn half(self) -> f64 {
+    pub fn half(self) -> f64 {
         1.0 / f64::from(1_u32 << self.level)
     }
 
-    fn center(self) -> DVec2 {
+    pub fn center(self) -> DVec2 {
         let h = self.half();
         DVec2::new(
             (2.0 * f64::from(self.x) + 1.0) * h - 1.0,
@@ -71,9 +106,6 @@ impl TileKey {
     }
 }
 
-/// Where a patch lies that is in no region, metres.
-const FAR_M: f32 = 1e9;
-
 /// Mirror of `Patch` in `terrain.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -95,6 +127,8 @@ pub struct Patch {
     /// Centre on the sphere in metres, split so differences from river points stay exact.
     center: [f32; 4],
     center_low: [f32; 4],
+    /// Its worn ground, and the next coarser level's: see `wear.rs`.
+    pub worn: [[f32; 4]; 2],
 }
 
 /// The three sizes of dune: the octave each lies in, wavelengths a year it wanders downwind, and the
@@ -105,18 +139,9 @@ const DUNES: [(usize, f64, f64); 3] = [(3, 0.004, 0.02), (5, 0.07, 0.05), (7, 0.
 const STRIDE: f64 = 0.006;
 
 impl Patch {
-    /// Where it lies in the region around `center`, if there is one near.
-    pub fn within(mut self, center: Option<DVec3>) -> Self {
-        let point = Vec4::from(self.center).truncate().as_dvec3()
-            + Vec4::from(self.center_low).truncate().as_dvec3();
-        if let Some(center) = center
-            && point.normalize().dot(center) > 0.9
-        {
-            let (east, north) = cube::tangent(center);
-            self.center[3] = point.dot(east) as f32;
-            self.center_low[3] = point.dot(north) as f32;
-        }
-        self
+    /// Standing on worn ground.
+    pub fn on(self, worn: [[f32; 4]; 2]) -> Self {
+        Self { worn, ..self }
     }
 
     /// With its dunes where they have wandered to.
@@ -155,11 +180,12 @@ impl Patch {
             maps: maps as f32,
             cells,
             fractions,
-            center: point.as_vec3().extend(FAR_M).to_array(),
+            center: point.as_vec3().extend(0.0).to_array(),
             center_low: (point - point.as_vec3().as_dvec3())
                 .as_vec3()
-                .extend(FAR_M)
+                .extend(0.0)
                 .to_array(),
+            worn: wear::NONE,
         }
     }
 
@@ -222,8 +248,6 @@ pub struct Stand {
 
 pub struct TileTree {
     pub maps: Maps,
-    /// Middle of the country laid over the maps.
-    pub region: Option<DVec3>,
     slots: HashMap<TileKey, Slot>,
     free: Vec<u32>,
     clock: u64,
@@ -241,7 +265,6 @@ impl TileTree {
     pub fn new(maps: Maps, layers: u32) -> Self {
         Self {
             maps,
-            region: None,
             slots: HashMap::new(),
             free: (0..layers).rev().collect(),
             clock: 0,
@@ -397,8 +420,14 @@ impl TileTree {
         }
     }
 
-    /// Take up to `budget` of the most urgent tiles and give each a texture layer.
-    pub fn generate(&mut self, budget: usize) -> Vec<(TileKey, Patch)> {
+    /// Take up to `budget` of the most urgent tiles and give each a texture layer. `worn` finds the worn ground
+    /// of each, or nothing if that is not there yet: then the tile waits. Tells also how many do.
+    pub fn generate(
+        &mut self,
+        budget: usize,
+        mut worn: impl FnMut(TileKey) -> Option<[[f32; 4]; 2]>,
+    ) -> (Vec<(TileKey, Patch)>, usize) {
+        let mut waiting = 0;
         let mut jobs = Vec::new();
         for (_, key) in std::mem::take(&mut self.wanted) {
             if jobs.len() == budget {
@@ -407,6 +436,10 @@ impl TileTree {
             if self.slots.contains_key(&key) {
                 continue;
             }
+            let Some(ground) = worn(key) else {
+                waiting += 1;
+                continue;
+            };
             let Some(layer) = self.free.pop().or_else(|| self.evict()) else {
                 break;
             };
@@ -420,7 +453,7 @@ impl TileTree {
                     drifted: self.drifted,
                 },
             );
-            jobs.push((key, self.patch(key, layer)));
+            jobs.push((key, self.patch(key, layer).on(ground)));
         }
         // Then what shows an older state of the land, the nearest and finest first.
         let mut old: Vec<TileKey> = Vec::new();
@@ -437,26 +470,21 @@ impl TileTree {
             old.sort_unstable_by_key(|key| (std::cmp::Reverse(key.level), key.face, key.y, key.x));
         }
         for key in old.into_iter().take(budget - jobs.len()) {
+            let Some(ground) = worn(key) else {
+                waiting += 1;
+                continue;
+            };
             let slot = self.slots.get_mut(&key).expect("just listed");
             slot.edition = self.edition;
             slot.drifted = self.drifted;
             let layer = slot.layer;
-            jobs.push((key, self.patch(key, layer)));
+            jobs.push((key, self.patch(key, layer).on(ground)));
         }
-        jobs
+        (jobs, waiting)
     }
 
     fn patch(&self, key: TileKey, layer: u32) -> Patch {
-        Patch::new(
-            key.face as usize,
-            key.center(),
-            key.half(),
-            key.edge_m() / 256.0,
-            layer,
-            self.maps.size,
-        )
-        .wandered(&self.drift)
-        .within(self.region)
+        key.patch(layer, self.maps.size).wandered(&self.drift)
     }
 
     fn evict(&mut self) -> Option<u32> {

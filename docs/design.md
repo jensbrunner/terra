@@ -65,7 +65,9 @@ ice.rs              glaciers over that land: the last ice age, and those that pa
 rivers.rs           the drainage network as smooth curves, binned per map cell
 massif.rs           one 49 km mountain landscape, eroded once and tileable
    │
-terrain.wgsl        everything below 10 km: river valleys, massif, gullies, roughness
+wear.wgsl           land below 10 km worn down by water, a tile at a time (worn.md)
+   │
+terrain.wgsl        the ground: worn land with rivers, ice, sand and roughness on it
    │
 tile.wgsl           256² samples per tile into texture arrays, plus height ranges
    │                for the quadtree (tree.rs)
@@ -108,6 +110,8 @@ pipelines, images and drawing.
   tiles are drawn anew a few each frame, one state after the other so that neighbours match.
 - **Seasons** (`season.wgsl`) are laid over the picture: snow, autumn, bare trees, sea ice. Planting
   goes by the yearly mean alone.
+- **Worn land.** What one sees from the air and on foot is worn down on the card while flying ([worn.md](worn.md)).
+  The massif below gives it its ranges, and is still the whole ground of the first levels and along the cube's edges.
 - **Massif.** Below 10 km, noise never looks drained. `massif.rs` grows a landscape whose
   channel slopes follow drained area and whose hillsides stop at the angle of rest. That angle varies by place and direction;
   a constant one gave eight-sided facets with dead-level crests. The

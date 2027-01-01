@@ -27,7 +27,6 @@ use terra_world::{
     carve::{Climate, Maps, Soil},
     land::Land,
     life::Life,
-    region::Region,
     store::{self, LandId},
 };
 
@@ -70,6 +69,8 @@ pub enum Site {
     Old,
     /// The shore of a lake in the hills. Headings are relative to the water.
     Lake,
+    /// Degrees east and north, written `-77.11/16.62`.
+    Place(f64, f64),
 }
 
 const SITES: [Site; 20] = {
@@ -81,7 +82,11 @@ const SITES: [Site; 20] = {
 };
 
 impl Site {
-    fn named(name: &str) -> Self {
+    pub fn named(name: &str) -> Self {
+        if let Some((east, north)) = name.split_once('/') {
+            let degrees = |v: &str| v.parse().expect("a place is degrees/degrees");
+            return Self::Place(degrees(east), degrees(north));
+        }
         SITES
             .into_iter()
             .find(|s| format!("{s:?}").eq_ignore_ascii_case(name))
@@ -200,7 +205,11 @@ impl Shot {
     }
 }
 
-fn find(maps: &Maps, site: Site) -> DVec3 {
+pub fn find(maps: &Maps, site: Site) -> DVec3 {
+    if let Site::Place(east, north) = site {
+        let (e, n) = (east.to_radians(), north.to_radians());
+        return DVec3::new(n.cos() * e.cos(), n.cos() * e.sin(), n.sin());
+    }
     let n = maps.size;
     let padded = Padded(n);
     let mut best = (f32::NEG_INFINITY, DVec3::X);
@@ -323,22 +332,6 @@ fn find(maps: &Maps, site: Site) -> DVec3 {
         }
     }
     best.1
-}
-
-/// Wear down the country around a site and keep it for `--region`; drafts are only drawn.
-pub fn region(renderer: &Renderer, site: &str, side: usize, seed: i32) {
-    let maps = &renderer.tiles.tree.maps;
-    let center = find(maps, Site::named(site));
-    let region = Region::carve(maps, center, side, seed);
-    for (k, name) in ["wide", "near"].iter().enumerate() {
-        let path = format!("build/look/region-{site}-{name}.png");
-        super::image::country(&region, k, 0, path.as_ref());
-        let path = format!("build/look/region-{site}-{name}-close.png");
-        super::image::country(&region, k, side / 4, path.as_ref());
-    }
-    if side == terra_world::region::SIDE {
-        region.write(&Region::path(site)).expect("keep the region");
-    }
 }
 
 /// Where a new session starts: wooded land that shows green, relief and sea.
@@ -1019,7 +1012,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
     const FRAMES: u32 = 1200;
     let studio = Studio::new(gpu, renderer.output, size);
     let tree = &renderer.tiles.tree;
-    let site = (tree.region).unwrap_or_else(|| find(&tree.maps, Site::Coast));
+    let site = find(&tree.maps, Site::Coast);
     let sun = sun_for(site, 0.0, [38.0, 70.0]);
     let mut cpu = Vec::new();
     let mut prepared = Vec::new();
@@ -1032,7 +1025,7 @@ pub fn flight(gpu: &Gpu, renderer: &mut Renderer, out: &Path, size: [u32; 2], sc
         let goal = 9.0e6_f64.powf(1.0 - fall) * 12.0_f64.powf(fall);
         let along = (t - 0.45).max(0.0) * 20_000.0;
         let direction = beside(site, [along * 0.4, along]);
-        let ground = renderer.probe(gpu, &[direction])[0].max(0.0);
+        let ground = renderer.tiles.known(gpu, direction).max(0.0);
         clearance += (goal - clearance) * 0.2;
         let pitch = -89.0 + 86.0 * (fall * 1.1).min(1.0).powi(2);
         let camera = Camera::looking(direction, ground + clearance, 20.0, pitch);
@@ -1202,7 +1195,7 @@ pub fn walls(
 ) {
     const PLACES: usize = 9_000;
     // Tiles some 5 km across, sampled every 19 m.
-    const HALF: f64 = 1.0 / 2048.0;
+    const LEVEL: u8 = 11;
     let maps = &renderer.tiles.tree.maps;
     let (cells, padded) = (Cells(maps.size), Padded(maps.size));
     // Rivers, coasts and ice are where ground has been torn before.
@@ -1215,20 +1208,9 @@ pub fn walls(
         .map(|i| cells.direction(i))
         .collect();
     let stride = (places.len() / PLACES).max(1);
-    let mut places: Vec<_> = places.into_iter().step_by(stride).collect();
-    // Of a region all of it, with the seams around it and around its middle.
-    if let Some(center) = renderer.tiles.tree.region {
-        places = (0..48 * 48)
-            .map(|k| {
-                beside(
-                    center,
-                    [k % 48, k / 48].map(|c| (f64::from(c) - 23.5) * 2_100.0),
-                )
-            })
-            .collect();
-    }
+    let places: Vec<_> = places.into_iter().step_by(stride).collect();
     let started = Instant::now();
-    let mut found = renderer.tiles.walls(gpu, &places, HALF);
+    let mut found = renderer.tiles.walls(gpu, &places, LEVEL);
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     let over = |least: f32| found.iter().filter(|f| f.0 > least).count();
     println!(
@@ -1243,9 +1225,9 @@ pub fn walls(
     // A tear keeps its height however closely one looks; what is only steep loses it.
     let worst: Vec<_> = found.iter().copied().take_while(|f| f.0 > 12.0).collect();
     let spots: Vec<_> = worst.iter().map(|f| f.1).collect();
-    let closer: Vec<_> = [8.0, 64.0, 512.0]
+    let closer: Vec<_> = [3, 6, 9]
         .iter()
-        .map(|zoom| renderer.tiles.walls(gpu, &spots, HALF / zoom))
+        .map(|finer| renderer.tiles.walls(gpu, &spots, LEVEL + finer))
         .collect();
     let torn = (0..worst.len())
         .filter(|&i| closer[2][i].0 > 0.3 * worst[i].0)

@@ -3,7 +3,7 @@
 
 use terra_world::{PLANET_RADIUS_M, climate, sphere::GUTTER};
 
-use crate::{air, clouds, flora, library, massif, ocean, shadows, tree};
+use crate::{air, clouds, flora, library, massif, ocean, shadows, tree, wear};
 
 pub fn wgsl() -> String {
     let float = |name, v: f64| format!("const {name}: f32 = {v:?};\n");
@@ -14,6 +14,10 @@ pub fn wgsl() -> String {
         float("QUARTER_PI", std::f64::consts::FRAC_PI_4),
         float("LAPSE", f64::from(climate::LAPSE)),
         int("GUTTER", GUTTER),
+        int("MAP_SIZE", terra_world::carve::SIZE),
+        int("WORN_SIDE", wear::SIDE),
+        int("WORN_KEPT", wear::KEPT),
+        int("WORN_LAST", usize::from(wear::LAST)),
         int("AIR_CELLS", air::CELLS),
         count("OCTAVES", tree::OCTAVES as u64),
         float("COARSEST", tree::COARSEST),
